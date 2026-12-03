@@ -130,9 +130,21 @@ for k in sorted(keys):
     print('KEY:' + k)
 ")"
 
+# Map all upstream service hostnames in kong.yml to 127.0.0.1 so Nginx/Kong
+# resolves them cleanly inside --network none without touching live containers.
+ADD_HOSTS="$(KONG_NEW="$KONG_NEW" python3 -c "
+import os, pathlib, re
+cfg = pathlib.Path(os.environ['KONG_NEW']).read_text()
+hosts = sorted(set(re.findall(r'https?://([a-zA-Z0-9_-]+)(?::\d+)?', cfg)))
+for h in hosts:
+    if h not in ('localhost', '127.0.0.1'):
+        print('--add-host=' + h + ':127.0.0.1')
+")"
+
 # Create isolated Kong container BEFORE starting so all SSL & config files are in place at boot
 KONG_IMG="$(docker inspect --format '{{.Config.Image}}' "$KONG_CONTAINER")" || die "Failed to inspect Kong image"
-docker create --name "$TEST_KONG" --network none --env-file "$KONG_ENV_FILE" \
+# shellcheck disable=SC2086
+docker create --name "$TEST_KONG" --network none $ADD_HOSTS --env-file "$KONG_ENV_FILE" \
   -e KONG_DATABASE=off -e "KONG_DECLARATIVE_CONFIG=${KONG_CFG_PATH}" \
   "$KONG_IMG" >/dev/null || die "Failed to create isolated Kong container"
 
@@ -150,13 +162,23 @@ docker cp "$KONG_NEW" "${TEST_KONG}:${KONG_CFG_PATH}" || die "Failed to copy con
 
 docker start "$TEST_KONG" >/dev/null || die "Failed to start isolated Kong container"
 
-# Wait up to 20s for isolated Kong to finish booting
+# Wait up to 20s for isolated Kong to finish booting; surface sanitized logs if it exits
+KONG_READY=false
 for _ in $(seq 1 20); do
+  if ! docker ps --format '{{.Names}}' | grep -qx "$TEST_KONG"; then
+    break
+  fi
   if docker exec "$TEST_KONG" kong health >/dev/null 2>&1; then
+    KONG_READY=true
     break
   fi
   sleep 1
 done
+
+if [[ "$KONG_READY" != true ]]; then
+  docker logs "$TEST_KONG" 2>&1 | sanitize_output | tail -n 25 | while IFS= read -r l; do info "kong log: $l"; done
+  die "Isolated Kong container failed to stay running (see sanitized logs above)"
+fi
 
 PARSE_OUT=""
 if PARSE_OUT="$(docker exec "$TEST_KONG" kong config parse "$KONG_CFG_PATH" 2>&1)"; then
