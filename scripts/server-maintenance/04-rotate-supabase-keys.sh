@@ -23,7 +23,7 @@ docker ps --format '{{.Names}}' | grep -qx "$KONG_CONTAINER" || die "Kong contai
 SB_VER="$(npx --yes supabase --version 2>/dev/null || echo 'unknown')"
 info "Supabase CLI version: ${SB_VER}"
 
-KONG_CFG_PATH="$(docker exec "$KONG_CONTAINER" sh -c 'for p in /home/kong/kong.yml /etc/kong/kong.yml /usr/local/kong/declarative/kong.yml; do [ -f "$p" ] && echo "$p" && break; done' || true)"
+KONG_CFG_PATH="$(docker exec "$KONG_CONTAINER" sh -c 'for p in /home/kong/kong.yml /etc/kong/kong.yml /usr/local/kong/declarative/kong.yml; do [ -f "$p" ] && echo "$p" && break; done')" || die "Failed to inspect Kong config path in ${KONG_CONTAINER}"
 [[ -n "$KONG_CFG_PATH" ]] || die "Could not locate Kong declarative config inside ${KONG_CONTAINER}"
 pass "Located Kong config inside ${KONG_CONTAINER}: ${KONG_CFG_PATH}"
 
@@ -31,15 +31,8 @@ OLD_SECRET="$(grep -E '^SUPABASE_SERVICE_ROLE_KEY=' "$ENV_FILE" | head -n1 | cut
 OLD_PUB="$(grep -E '^NEXT_PUBLIC_SUPABASE_ANON_KEY=' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
 [[ -n "$OLD_SECRET" && -n "$OLD_PUB" ]] || die "Missing SUPABASE_SERVICE_ROLE_KEY or NEXT_PUBLIC_SUPABASE_ANON_KEY in ${ENV_FILE}"
 
-# Verify current keys exist inside Kong config (without printing them)
-SECRET_MATCHES="$(docker exec -i "$KONG_CONTAINER" python3 -c "import sys; d=open('${KONG_CFG_PATH}').read(); print(d.count(sys.stdin.read().strip()))" <<< "$OLD_SECRET" 2>/dev/null || \
-  docker exec -i "$KONG_CONTAINER" sh -c "grep -Fc '$OLD_SECRET' '$KONG_CFG_PATH'" 2>/dev/null || echo 0)"
-PUB_MATCHES="$(docker exec -i "$KONG_CONTAINER" sh -c "grep -Fc '$OLD_PUB' '$KONG_CFG_PATH'" 2>/dev/null || echo 0)"
-[[ "${SECRET_MATCHES:-0}" -gt 0 && "${PUB_MATCHES:-0}" -gt 0 ]] || die "Active .env.local keys not found in ${KONG_CFG_PATH} (secret=${SECRET_MATCHES}, pub=${PUB_MATCHES})"
-pass "Verified Kong config references active keys (secret_refs=${SECRET_MATCHES}, pub_refs=${PUB_MATCHES})"
-
 # Inspect Kong mount persistence
-KONG_MOUNTS="$(docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$KONG_CONTAINER" 2>/dev/null || true)"
+KONG_MOUNTS="$(docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$KONG_CONTAINER")" || die "Failed to inspect mounts on ${KONG_CONTAINER}"
 info "Kong mounts: ${KONG_MOUNTS:-none}"
 
 BACKUP_DIR="/root/businzcalls-backups"
@@ -59,9 +52,22 @@ cleanup_kong_test() {
 }
 trap cleanup_kong_test EXIT
 
-docker cp "${KONG_CONTAINER}:${KONG_CFG_PATH}" "$KONG_BAK"
+docker cp "${KONG_CONTAINER}:${KONG_CFG_PATH}" "$KONG_BAK" || die "Failed to copy ${KONG_CFG_PATH} from ${KONG_CONTAINER}"
 chmod 600 "$KONG_BAK"
 pass "Backed up Kong config to ${KONG_BAK}"
+
+# Count key references locally on the host copy (avoids missing binaries in Kong container)
+COUNTS="$(OLD_SECRET="$OLD_SECRET" OLD_PUB="$OLD_PUB" KONG_BAK="$KONG_BAK" python3 - <<'PY'
+import os, pathlib
+cfg = pathlib.Path(os.environ['KONG_BAK']).read_text()
+print(f"{cfg.count(os.environ['OLD_SECRET'])} {cfg.count(os.environ['OLD_PUB'])}")
+PY
+)" || die "Failed to inspect backed-up Kong config"
+
+read -r SECRET_MATCHES PUB_MATCHES <<< "$COUNTS"
+[[ "${SECRET_MATCHES:-}" =~ ^[0-9]+$ && "${PUB_MATCHES:-}" =~ ^[0-9]+$ ]] || die "Invalid key match count output"
+[[ "$SECRET_MATCHES" -gt 0 && "$PUB_MATCHES" -gt 0 ]] || die "Active .env.local keys not found in ${KONG_CFG_PATH} (secret=${SECRET_MATCHES}, pub=${PUB_MATCHES})"
+pass "Verified Kong config references active keys (secret_refs=${SECRET_MATCHES}, pub_refs=${PUB_MATCHES})"
 
 # Generate replacement sb_secret_ and sb_publishable_ keys (never printed)
 node - <<EOF
@@ -92,9 +98,9 @@ PY
 pass "Prepared updated Kong config in ${KONG_NEW}"
 
 # Isolated Kong container validation (no published ports, validates syntax & reload)
-KONG_IMG="$(docker inspect --format '{{.Config.Image}}' "$KONG_CONTAINER")"
-docker run -d --name "$TEST_KONG" --network none -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG="$KONG_CFG_PATH" "$KONG_IMG" >/dev/null 2>&1 || true
-docker cp "$KONG_NEW" "${TEST_KONG}:${KONG_CFG_PATH}"
+KONG_IMG="$(docker inspect --format '{{.Config.Image}}' "$KONG_CONTAINER")" || die "Failed to inspect Kong image"
+docker run -d --name "$TEST_KONG" --network none -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG="$KONG_CFG_PATH" "$KONG_IMG" >/dev/null || die "Failed to start isolated Kong container"
+docker cp "$KONG_NEW" "${TEST_KONG}:${KONG_CFG_PATH}" || die "Failed to copy config into isolated Kong container"
 if docker exec "$TEST_KONG" kong config parse "$KONG_CFG_PATH" >/dev/null 2>&1; then
   pass "Isolated Kong container validated updated declarative config (${KONG_IMG})"
 else
