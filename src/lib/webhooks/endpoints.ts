@@ -8,7 +8,7 @@
 
 import { randomBytes } from 'node:crypto';
 
-/** Secret prefix — self-identifying, like `wacrm_live_` for keys. */
+/** Secret prefix — self-identifying, like `callz_live_` for keys. */
 export const WEBHOOK_SECRET_PREFIX = 'whsec_';
 
 /**
@@ -49,8 +49,7 @@ export function serializeWebhookEndpoint(
 }
 
 export type WebhookUrlCheck =
-  | { ok: true; url: string }
-  | { ok: false; message: string };
+  { ok: true; url: string } | { ok: false; message: string };
 
 /**
  * Validate a webhook target URL: must be a well-formed absolute

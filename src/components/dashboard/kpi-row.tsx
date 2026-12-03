@@ -1,62 +1,77 @@
-'use client'
+'use client';
 
-import { useFormatter, useTranslations } from 'next-intl'
+import { useFormatter, useTranslations } from 'next-intl';
 
-import { formatCurrency } from '@/lib/currency'
+import { formatCurrency } from '@/lib/currency';
 import {
   compare,
   ratio,
   seriesValues,
   type DashboardOverview,
-} from '@/lib/dashboard/overview'
-import { KpiTile, KpiTileSkeleton, TargetBar } from './kpi-tile'
-import { Sparkline } from './sparkline'
-import { useFormatDuration } from './use-format-duration'
+} from '@/lib/dashboard/overview';
+import { KpiTile, KpiTileSkeleton, TargetBar } from './kpi-tile';
+import { Sparkline } from './sparkline';
+import { useFormatDuration } from './use-format-duration';
 
 export function KpiRow({
   data,
   currency,
 }: {
-  data: DashboardOverview | null
-  currency: string
+  data: DashboardOverview | null;
+  currency: string;
 }) {
-  const t = useTranslations('Dashboard.overview.kpi')
-  const format = useFormatter()
-  const formatDuration = useFormatDuration()
+  const t = useTranslations('Dashboard.overview.kpi');
+  const format = useFormatter();
+  const formatDuration = useFormatDuration();
 
   if (!data) {
     return (
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="bg-card ring-foreground/8 grid grid-cols-1 overflow-hidden rounded-xl shadow-xs ring-1 sm:grid-cols-2 xl:grid-cols-5">
         {Array.from({ length: 5 }).map((_, i) => (
           <KpiTileSkeleton key={i} />
         ))}
       </div>
-    )
+    );
   }
 
-  const { kpis, replies, volume } = data
-  const comparisonLabel = t(`vsPrevious.${data.days}`)
-  const readRate = ratio(kpis.broadcastRead, kpis.broadcastDelivered)
-  const readRatePrevious = ratio(kpis.broadcastReadPrevious, kpis.broadcastDeliveredPrevious)
-  const percent = (v: number) => format.number(v, { style: 'percent', maximumFractionDigits: 0 })
+  const { kpis, replies, volume } = data;
+  const comparisonLabel = t(`vsPrevious.${data.days}`);
+  const readRate = ratio(kpis.broadcastRead, kpis.broadcastDelivered);
+  const readRatePrevious = ratio(
+    kpis.broadcastReadPrevious,
+    kpis.broadcastDeliveredPrevious
+  );
+  const percent = (v: number) =>
+    format.number(v, { style: 'percent', maximumFractionDigits: 0 });
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+    <div className="bg-card ring-foreground/8 grid grid-cols-1 overflow-hidden rounded-xl shadow-xs ring-1 sm:grid-cols-2 xl:grid-cols-5">
       <KpiTile
         title={t('newConversations')}
         info={t('newConversationsInfo')}
         value={format.number(kpis.newConversations)}
         change={compare(kpis.newConversations, kpis.newConversationsPrevious)}
         comparisonLabel={comparisonLabel}
-        footer={<Sparkline values={seriesValues(volume.series, 'newConversations')} />}
+        footer={
+          <Sparkline values={seriesValues(volume.series, 'newConversations')} />
+        }
       />
       <KpiTile
         title={t('medianReply')}
         info={t('medianReplyInfo')}
-        value={replies.medianHuman == null ? t('none') : formatDuration(replies.medianHuman)}
+        value={
+          replies.medianHuman == null
+            ? t('none')
+            : formatDuration(replies.medianHuman)
+        }
         change={compare(replies.medianHuman, replies.medianHumanPrevious, true)}
         comparisonLabel={comparisonLabel}
-        footer={<TargetBar value={replies.medianHuman} target={data.replyTargetMinutes} />}
+        footer={
+          <TargetBar
+            value={replies.medianHuman}
+            target={data.replyTargetMinutes}
+          />
+        }
       />
       <KpiTile
         title={t('resolved')}
@@ -82,7 +97,7 @@ export function KpiRow({
         change={compare(readRate, readRatePrevious)}
         comparisonLabel={comparisonLabel}
         footer={
-          <p className="pt-3 text-xs text-muted-foreground tabular-nums">
+          <p className="text-muted-foreground pt-3 text-xs tabular-nums">
             {kpis.broadcastDelivered
               ? t('readOfDelivered', {
                   read: format.number(kpis.broadcastRead),
@@ -93,5 +108,5 @@ export function KpiRow({
         }
       />
     </div>
-  )
+  );
 }

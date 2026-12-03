@@ -28,10 +28,10 @@ export const OFFLINE_AFTER_MS = 75_000;
 export const IDLE_AFTER_MS = 5 * 60_000;
 
 /** What the active client reports (and what the DB stores). */
-export type StoredPresence = "online" | "away";
+export type StoredPresence = 'online' | 'away';
 
 /** What a viewer sees — adds the derived 'offline' state. */
-export type PresenceStatus = "online" | "away" | "offline";
+export type PresenceStatus = 'online' | 'away' | 'offline';
 
 /** Raw presence row as read from the `member_presence` table. */
 export interface PresenceRow {
@@ -47,12 +47,12 @@ export interface PresenceRow {
 export function derivePresence(
   stored: StoredPresence | undefined,
   lastSeenAt: string | null | undefined,
-  now: number,
+  now: number
 ): PresenceStatus {
-  if (!stored || !lastSeenAt) return "offline";
+  if (!stored || !lastSeenAt) return 'offline';
   const last = new Date(lastSeenAt).getTime();
-  if (Number.isNaN(last)) return "offline";
-  if (now - last > OFFLINE_AFTER_MS) return "offline";
+  if (Number.isNaN(last)) return 'offline';
+  if (now - last > OFFLINE_AFTER_MS) return 'offline';
   return stored;
 }
 
@@ -70,7 +70,7 @@ export function derivePresence(
 export function formatLastSeen(
   lastSeenAt: string | null | undefined,
   now: number,
-  t: Translate = getT('Presence'),
+  t: Translate = getT('Presence')
 ): string {
   if (!lastSeenAt) return t('unknown');
   const last = new Date(lastSeenAt).getTime();
@@ -98,14 +98,14 @@ export function presenceLabel(
   status: PresenceStatus,
   lastSeenAt: string | null | undefined,
   now: number,
-  t: Translate = getT('Presence'),
+  t: Translate = getT('Presence')
 ): string {
   switch (status) {
-    case "online":
+    case 'online':
       return t('online');
-    case "away":
+    case 'away':
       return t('away');
-    case "offline":
+    case 'offline':
       return t('offline', { time: formatLastSeen(lastSeenAt, now, t) });
   }
 }

@@ -48,6 +48,11 @@ describe('looksLikeApiKey', () => {
     expect(looksLikeApiKey(generateApiKey().plaintext)).toBe(true);
   });
 
+  it('still accepts keys issued before the rebrand', () => {
+    expect(looksLikeApiKey('wacrm_live_abc')).toBe(true);
+    expect(looksLikeApiKey('wacrm_live_')).toBe(false);
+  });
+
   it('rejects the bare prefix, empty, and foreign tokens', () => {
     expect(looksLikeApiKey(API_KEY_PREFIX)).toBe(false);
     expect(looksLikeApiKey('')).toBe(false);

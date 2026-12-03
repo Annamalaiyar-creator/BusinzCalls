@@ -62,7 +62,7 @@ function sweepExpired(now: number) {
 
 export function checkRateLimit(
   key: string,
-  { limit, windowMs }: RateLimitOptions,
+  { limit, windowMs }: RateLimitOptions
 ): RateLimitResult {
   const now = Date.now();
 
@@ -76,7 +76,12 @@ export function checkRateLimit(
 
   if (!entry || entry.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return { success: true, remaining: limit - 1, reset: now + windowMs, limit };
+    return {
+      success: true,
+      remaining: limit - 1,
+      reset: now + windowMs,
+      limit,
+    };
   }
 
   if (entry.count >= limit) {
@@ -112,7 +117,10 @@ export function getClientIp(request: Request): string {
 }
 
 export function rateLimitResponse(result: RateLimitResult): NextResponse {
-  const retryAfterSec = Math.max(1, Math.ceil((result.reset - Date.now()) / 1000));
+  const retryAfterSec = Math.max(
+    1,
+    Math.ceil((result.reset - Date.now()) / 1000)
+  );
   return NextResponse.json(
     {
       error: t('rateLimitExceeded'),
@@ -126,7 +134,7 @@ export function rateLimitResponse(result: RateLimitResult): NextResponse {
         'X-RateLimit-Remaining': String(result.remaining),
         'X-RateLimit-Reset': String(Math.ceil(result.reset / 1000)),
       },
-    },
+    }
   );
 }
 
@@ -145,6 +153,10 @@ export const RATE_LIMITS = {
    *  pacing with headroom while still bounding a script in a loop;
    *  Meta's own per-number limits remain the real throughput ceiling. */
   broadcast: { limit: 60, windowMs: 60_000 },
+  /** Outbound phone calls. Each one costs money on the operator's Twilio
+   *  account, so these are far tighter than message sends. */
+  voiceCall: { limit: 5, windowMs: 60_000 },
+  voiceCallAccount: { limit: 30, windowMs: 3_600_000 },
   /** Reaction add/swap/remove. More permissive than send — users
    *  fidget with reactions and a single "swap" is actually two calls
    *  (remove + add) under the hood. */

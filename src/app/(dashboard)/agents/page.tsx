@@ -2,15 +2,16 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Bot, Sparkles, Settings2, BarChart3 } from 'lucide-react';
+import { Bot, Mic, Sparkles, Settings2, BarChart3 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { AiPlayground } from '@/components/agents/ai-playground';
+import { VoiceTest } from '@/components/agents/voice-test';
 import { AiUsageCard } from '@/components/agents/ai-usage';
 import { AiConfig } from '@/components/settings/ai-config';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 
-type Tab = 'playground' | 'setup' | 'usage';
+type Tab = 'playground' | 'voice' | 'setup' | 'usage';
 
 export default function AgentsPage() {
   const t = useTranslations('Agents');
@@ -39,39 +40,58 @@ export default function AgentsPage() {
   }, []);
 
   return (
-    <div>
-      <div className="flex items-center gap-2">
-        <Bot className="h-6 w-6 text-primary" />
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          {t('title')}
-        </h1>
+    <div className="space-y-6">
+      <div className="border-border from-primary/10 via-card to-card flex flex-col gap-3 rounded-2xl border bg-gradient-to-br p-6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-4">
+          <div className="bg-primary/15 text-primary flex h-12 w-12 shrink-0 items-center justify-center rounded-xl">
+            <Bot className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+              {t('title')}
+            </h1>
+            <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
+              {t('description')}
+            </p>
+          </div>
+        </div>
+        <div className="text-muted-foreground flex items-center gap-2 text-xs">
+          <Sparkles className="text-primary h-4 w-4" />
+          <span>Bring your own key · no per-seat fees</span>
+        </div>
       </div>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {t('description')}
-      </p>
 
       {decided && (
         <Tabs
           value={tab}
           onValueChange={(v) => setTab(v as Tab)}
-          className="mt-6"
+          className="mt-2"
         >
-          <TabsList>
-            <TabsTrigger value="playground">
-              <Sparkles className="mr-1.5 h-4 w-4" /> {t('tabPlayground')}
-            </TabsTrigger>
-            <TabsTrigger value="setup">
-              <Settings2 className="mr-1.5 h-4 w-4" /> {t('tabSetup')}
-            </TabsTrigger>
-            {canViewUsage && (
-              <TabsTrigger value="usage">
-                <BarChart3 className="mr-1.5 h-4 w-4" /> {t('tabUsage')}
+          <div className="[scrollbar-width:none] overflow-x-auto">
+            <TabsList>
+              <TabsTrigger value="playground">
+                <Sparkles className="mr-1.5 h-4 w-4" /> {t('tabPlayground')}
               </TabsTrigger>
-            )}
-          </TabsList>
+              <TabsTrigger value="voice">
+                <Mic className="mr-1.5 h-4 w-4" /> {t('tabVoice')}
+              </TabsTrigger>
+              <TabsTrigger value="setup">
+                <Settings2 className="mr-1.5 h-4 w-4" /> {t('tabSetup')}
+              </TabsTrigger>
+              {canViewUsage && (
+                <TabsTrigger value="usage">
+                  <BarChart3 className="mr-1.5 h-4 w-4" /> {t('tabUsage')}
+                </TabsTrigger>
+              )}
+            </TabsList>
+          </div>
 
           <TabsContent value="playground" className="mt-4">
             <AiPlayground onGoToSetup={() => setTab('setup')} />
+          </TabsContent>
+
+          <TabsContent value="voice" className="mt-4">
+            <VoiceTest />
           </TabsContent>
 
           <TabsContent value="setup" className="mt-4">

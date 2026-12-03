@@ -17,7 +17,7 @@
     "linkInvalid": "That link couldn’t be used to sign you in. If you were confirming your email, it may already be verified — just sign in below. For a password reset, request a new link and open it in the same browser you requested it from."
   },
   "Sidebar": {
-    "title": "CRM Template for WhatsApp",
+    "title": "BusinzCalls",
     "primaryNav": "Primary",
     "dashboard": "Dashboard",
     "inbox": "Inbox",
@@ -37,28 +37,29 @@
     "roleAgent": "Agent",
     "roleViewer": "Viewer",
     "closeMenu": "Close menu",
+    "expandMenu": "Expand menu",
+    "collapseMenu": "Collapse menu",
     "defaultUser": "User",
     "defaultAvatar": "Avatar",
     "menuProfile": "Profile",
     "menuSettings": "Settings",
-    "menuSignOut": "Sign out"
+    "menuSignOut": "Sign out",
+    "integrations": "Integrations",
+    "groupWorkspace": "Workspace",
+    "groupGrow": "Grow",
+    "groupAutomate": "Automate"
   },
   "Header": {
-    "dashboard": "Dashboard",
-    "inbox": "Inbox",
-    "notifications": "Notifications",
-    "contacts": "Contacts",
-    "pipelines": "Pipelines",
-    "broadcasts": "Broadcasts",
-    "automations": "Automations",
-    "settings": "Settings",
     "openMenu": "Open menu",
     "openAccountMenu": "Open account menu",
     "defaultUser": "User",
     "defaultAvatar": "Avatar",
     "menuProfile": "Profile",
     "menuSettings": "Settings",
-    "menuSignOut": "Sign out"
+    "menuSignOut": "Sign out",
+    "search": "Go to…",
+    "searchPlaceholder": "Search pages…",
+    "searchEmpty": "No pages match."
   },
   "ModeToggle": {
     "switchMode": "Switch to {mode} mode"
@@ -1608,7 +1609,6 @@
   },
   "Settings": {
     "pageTitle": "Settings",
-    "pageDesc": "Everything in one place — your account and your workspace. Pick a section to manage it.",
     "sectionsNav": "Settings sections",
     "overview": {
       "notSetup": "Not set up yet",
@@ -1625,7 +1625,21 @@
       "fieldsCount": "{count} custom {count, plural, =1 {field} other {fields}}",
       "appearance": "{mode} mode · {theme} accent",
       "yourAccount": "Your account",
-      "loading": "Loading…"
+      "loading": "Loading…",
+      "editProfile": "Edit profile",
+      "summaries": {
+        "profile": "Name, photo and browser alerts",
+        "security": "Password and active sessions",
+        "appearance": "Light or dark mode and accent color",
+        "whatsapp": "Connect your business number",
+        "templates": "Messages approved by Meta",
+        "quick-replies": "Saved answers for the inbox",
+        "inbox": "Reply time target for your team",
+        "fields": "Contact tags and custom fields",
+        "deals": "Currency for deals and reports",
+        "members": "Invite people and set their roles",
+        "api": "Access for your own integrations"
+      }
     },
     "members": {
       "title": "Team members",
@@ -2032,7 +2046,8 @@
       "signOutEverywhere": "Sign out everywhere",
       "signOutFailed": "Sign-out failed: {message}",
       "avatarAlt": "Avatar",
-      "fullNamePlaceholder": "Ada Lovelace"
+      "fullNamePlaceholder": "Ada Lovelace",
+      "photo": "Photo"
     },
     "appearance": {
       "title": "Appearance",
@@ -2068,6 +2083,10 @@
         "rose": {
           "name": "Rose",
           "tagline": "Bold and modern — D2C, creator-economy, lifestyle."
+        },
+        "teal": {
+          "name": "Teal",
+          "tagline": "Clean Apple-style minimal with a blue-green accent."
         }
       }
     },
@@ -2169,6 +2188,7 @@
       "description": "Bring your own OpenAI, Anthropic, or OpenAI-compatible API key. wacrm calls the provider directly with your key — no per-seat AI fees, and your data stays yours. This powers AI-drafted replies in the inbox, the auto-reply bot, and the Playground.",
       "adminOnlyConfig": "Only admins and owners can change the AI configuration.",
       "loadFailed": "Failed to load AI configuration",
+      "loading": "Loading AI configuration…",
       "providerAndKey": "Provider & key",
       "encryptionNotice": "Your key is encrypted at rest (AES-256-GCM) and never shown again after saving.",
       "provider": "Provider",
@@ -2269,7 +2289,7 @@
     "titleJoin": "Create account & join",
     "title": "Create account",
     "descJoin": "Verify your email, then accept the invitation to join your team.",
-    "desc": "Get started with CRM Template for WhatsApp",
+    "desc": "Get started with BusinzCalls",
     "fullNameLabel": "Full name",
     "fullNamePlaceholder": "John Doe",
     "emailLabel": "Email",
@@ -2400,6 +2420,99 @@
       "byModel": "By model",
       "modelCalls": "{tokens} tok · {count, plural, =1 {# call} other {# calls}}",
       "partialWindow": "Showing a partial window — usage is high enough that only the most recent records are summarized here."
+    },
+    "tabVoice": "Voice test",
+    "voiceTest": {
+      "start": "Start talking",
+      "end": "End test",
+      "interrupt": "Interrupt",
+      "emptyTitle": "Talk to your agent as if you were a customer",
+      "emptyDesc": "Press Start talking and ask a question, or type one. Each answer shows how long the caller would wait. Nothing is sent to WhatsApp and no phone call is made.",
+      "samplesTitle": "Or try a common question",
+      "typePlaceholder": "Type a customer question…",
+      "send": "Send",
+      "results": "Response time",
+      "noResults": "Ask a question to see how fast your agent answers.",
+      "answers": "Answers timed",
+      "slowest": "Slowest",
+      "withinTwo": "Within 2 seconds",
+      "wrongAnswers": "Marked wrong",
+      "moreTurns": "Ask at least 20 questions for a reliable result.",
+      "download": "Download results",
+      "reset": "Clear",
+      "language": "Language",
+      "aloud": "Read answers aloud",
+      "privacy": "Your browser may send your voice to its maker, such as Google or Apple, to turn it into text. Answers come from the AI provider in Setup. Don’t say real customer details. Voices marked online send each answer’s text to the browser’s maker.",
+      "handoff": "Would hand off to a human here",
+      "responded": "Responded in {time}",
+      "interrupted": "Interrupted",
+      "rateRight": "Answer was right",
+      "rateWrong": "Answer was wrong",
+      "thought": "{model} thinks before answering, which adds delay. A non-thinking model will respond faster.",
+      "unsupported": "This browser can’t listen. Use Chrome, Edge or Safari, or type your questions.",
+      "seconds": "{value} s",
+      "phase": {
+        "idle": "Ready",
+        "listening": "Listening… ask your question",
+        "thinking": "Agent is thinking…",
+        "speaking": "Agent is speaking…"
+      },
+      "errors": {
+        "mic_blocked": "Microphone access is blocked. Allow it in your browser’s site settings, then try again.",
+        "mic_missing": "No microphone was found.",
+        "speech_service": "Speech recognition isn’t available right now. You can still type your questions.",
+        "service_blocked": "This browser couldn’t reach its speech service. Check your connection, or open this page in Chrome, Edge or Safari. You can still type your questions.",
+        "language": "This browser can’t recognize the selected language. Choose another language or type your questions.",
+        "no_audio": "The browser didn’t open the microphone. Look for a permission prompt near the address bar, allow it, then try again.",
+        "no_sound": "No sound reached the microphone. Choose another input in your system’s Sound settings, such as the built-in microphone, then try again.",
+        "not_understood": "Sound was heard but no words were recognized. Speak closer to the microphone or check the selected language."
+      },
+      "verdict": {
+        "good": "Feels natural on a call",
+        "ok": "Acceptable on a call",
+        "slow": "Too slow for a call"
+      },
+      "step": {
+        "listen": "Hearing",
+        "think": "Thinking",
+        "speak": "Voice",
+        "prepare": "Account checks",
+        "ack": "“One moment”"
+      },
+      "samples": {
+        "1": "Hi, do you have a plan for a team of five?",
+        "2": "How much does it cost per month?",
+        "3": "Can I cancel any time?",
+        "4": "I can’t log in. What should I do?",
+        "5": "Can I talk to a real person?"
+      },
+      "brave": "Brave blocks the speech service this needs. Open this page in Chrome, Edge or Safari to speak, or type your questions here.",
+      "local": "Use local model ({model})",
+      "useLocal": "Test with {model} on this computer",
+      "hearing": {
+        "starting": "Opening the microphone… allow it if asked",
+        "quiet": "Listening… ask your question",
+        "sound": "Hearing sound… keep talking",
+        "speech": "Hearing you…"
+      },
+      "voice": "Voice",
+      "noVoice": "No suitable voice installed",
+      "onlineVoice": "{name} · online",
+      "hearVoice": "Play a sample of this voice",
+      "voiceSample": {
+        "en": "Hi, thanks for calling. How can I help you today?",
+        "hi": "नमस्ते, कॉल करने के लिए धन्यवाद। मैं आपकी क्या मदद कर सकती हूँ?",
+        "ta": "வணக்கம், அழைத்ததற்கு நன்றி. நான் உங்களுக்கு எப்படி உதவலாம்?",
+        "es": "Hola, gracias por llamar. ¿En qué puedo ayudarle?",
+        "pt": "Olá, obrigado por ligar. Como posso ajudar?",
+        "ko": "안녕하세요, 전화 주셔서 감사합니다. 무엇을 도와드릴까요?"
+      },
+      "naturalVoice": "{name} · natural · {lang}",
+      "instant": "Ready-made reply",
+      "facts": "Business information",
+      "noFacts": "The agent knows nothing about your business yet, so it can only offer a call back.",
+      "factsPlaceholder": "Business name:\nOpening hours:\nAddress:\nServices and prices:\nCancellation and refunds:\nPayment:\nCommon questions:",
+      "factsHint": "The agent answers only from this and what’s saved in Setup. Kept in this browser; sent to the AI with each question. Don’t include passwords or customer details."
     }
   },
   "Interactive": {
@@ -2883,7 +2996,8 @@
         "savedIndexFailed": "Saved, but semantic indexing failed ({message}). Lexical search still works; use Reindex to retry.",
         "savedNotIndexed": "Saved, but indexing failed ({message}). The document is not searchable yet; use Reindex to retry.",
         "savedKeywordOnly": "Saved with keyword search only — your embeddings key could not be decrypted (check ENCRYPTION_KEY, then re-enter the key)."
-      }
+      },
+      "emptyReply": "The agent returned no reply."
     },
     "automations": {
       "copyName": "{name} (Copy)",
@@ -2983,5 +3097,13 @@
       "metaApiStatus": "Meta API error: {status}",
       "syncFailed": "Failed to sync templates"
     }
+  },
+  "AuthShell": {
+    "headline": "Every customer chat, one shared workspace.",
+    "subhead": "Reply as a team, follow every deal and automate the repetitive parts of WhatsApp.",
+    "demoCustomer": "Hi! Is the team plan still available?",
+    "demoAssigned": "Assigned to Sales",
+    "demoReply": "It is! I’ll send the details over now.",
+    "demoDeal": "Deal moved to Proposal"
   }
 }

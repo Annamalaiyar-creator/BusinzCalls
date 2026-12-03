@@ -45,3 +45,7 @@ next-env.d.ts
 
 # supabase
 supabase/.temp/
+
+# local voice (npm i + model download)
+/voice-server/node_modules
+/voice-server/models

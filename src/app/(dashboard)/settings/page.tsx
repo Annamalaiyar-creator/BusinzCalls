@@ -19,6 +19,7 @@ import { DealsSettings } from '@/components/settings/deals-settings';
 import { InboxSettings } from '@/components/settings/inbox-settings';
 import { MembersTab } from '@/components/settings/members-tab';
 import { ApiKeysSettings } from '@/components/settings/api-keys-settings';
+import { SettingsSectionContext } from '@/components/settings/settings-section-context';
 import {
   resolveSection,
   type SettingsSection,
@@ -64,10 +65,12 @@ function SettingsPageInner() {
   // already in context.
   const hints: Partial<Record<SettingsSection, ReactNode>> = useMemo(
     () => ({
-      appearance: mode.charAt(0).toUpperCase() + mode.slice(1),
+      appearance: (
+        <span className="capitalize">{t(`appearance.modes.${mode}`)}</span>
+      ),
       deals: defaultCurrency,
     }),
-    [mode, defaultCurrency],
+    [mode, defaultCurrency, t]
   );
 
   const panel: Record<SettingsSection, ReactNode> = {
@@ -86,19 +89,15 @@ function SettingsPageInner() {
   };
 
   return (
-    <div>
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          {t('pageTitle')}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t('pageDesc')}
-        </p>
-      </div>
-
-      <div className="mt-6 grid gap-6 lg:grid-cols-[236px_minmax(0,1fr)] lg:items-start">
+    <div className="mx-auto max-w-6xl">
+      <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+        {t('pageTitle')}
+      </h1>
+      <div className="mt-6 grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start lg:gap-8">
         <SettingsRail active={section} onSelect={go} hints={hints} />
-        <div className="min-w-0">{panel[section]}</div>
+        <SettingsSectionContext.Provider value={section}>
+          <div className="min-w-0 pb-8">{panel[section]}</div>
+        </SettingsSectionContext.Provider>
       </div>
     </div>
   );

@@ -17,7 +17,7 @@
     "linkInvalid": "No se pudo iniciar sesión con ese enlace. Si estabas confirmando tu correo, es posible que ya esté verificado; inicia sesión abajo. Para restablecer la contraseña, pide un enlace nuevo y ábrelo en el mismo navegador desde el que lo solicitaste."
   },
   "Sidebar": {
-    "title": "Plantilla de CRM para WhatsApp",
+    "title": "BusinzCalls",
     "primaryNav": "Principal",
     "dashboard": "Panel",
     "inbox": "Bandeja de entrada",
@@ -37,28 +37,29 @@
     "roleAgent": "Agente",
     "roleViewer": "Observador",
     "closeMenu": "Cerrar menú",
+    "expandMenu": "Expandir menú",
+    "collapseMenu": "Contraer menú",
     "defaultUser": "Usuario",
     "defaultAvatar": "Avatar",
     "menuProfile": "Perfil",
     "menuSettings": "Configuración",
-    "menuSignOut": "Cerrar sesión"
+    "menuSignOut": "Cerrar sesión",
+    "integrations": "Integrations",
+    "groupWorkspace": "Espacio de trabajo",
+    "groupGrow": "Crecimiento",
+    "groupAutomate": "Automatización"
   },
   "Header": {
-    "dashboard": "Panel",
-    "inbox": "Bandeja de entrada",
-    "notifications": "Notificaciones",
-    "contacts": "Contactos",
-    "pipelines": "Pipelines",
-    "broadcasts": "Difusiones",
-    "automations": "Automatizaciones",
-    "settings": "Configuración",
     "openMenu": "Abrir menú",
     "openAccountMenu": "Abrir menú de la cuenta",
     "defaultUser": "Usuario",
     "defaultAvatar": "Avatar",
     "menuProfile": "Perfil",
     "menuSettings": "Configuración",
-    "menuSignOut": "Cerrar sesión"
+    "menuSignOut": "Cerrar sesión",
+    "search": "Ir a…",
+    "searchPlaceholder": "Buscar páginas…",
+    "searchEmpty": "Ninguna página coincide."
   },
   "ModeToggle": {
     "switchMode": "Cambiar al modo {mode}"
@@ -1608,7 +1609,6 @@
   },
   "Settings": {
     "pageTitle": "Configuración",
-    "pageDesc": "Todo en un solo lugar: tu cuenta y tu espacio de trabajo. Elige una sección para administrarla.",
     "sectionsNav": "Secciones de configuración",
     "overview": {
       "notSetup": "Aún sin configurar",
@@ -1625,7 +1625,21 @@
       "fieldsCount": "{count} {count, plural, =1 {campo personalizado} other {campos personalizados}}",
       "appearance": "modo {mode} · acento {theme}",
       "yourAccount": "Tu cuenta",
-      "loading": "Cargando…"
+      "loading": "Cargando…",
+      "editProfile": "Editar perfil",
+      "summaries": {
+        "profile": "Nombre, foto y alertas del navegador",
+        "security": "Contraseña y sesiones activas",
+        "appearance": "Modo claro u oscuro y color de acento",
+        "whatsapp": "Conecta tu número de empresa",
+        "templates": "Mensajes aprobados por Meta",
+        "quick-replies": "Respuestas guardadas para la bandeja",
+        "inbox": "Objetivo de tiempo de respuesta del equipo",
+        "fields": "Etiquetas y campos personalizados",
+        "deals": "Moneda de negocios e informes",
+        "members": "Invita personas y define sus roles",
+        "api": "Acceso para tus propias integraciones"
+      }
     },
     "members": {
       "title": "Miembros del equipo",
@@ -2032,7 +2046,8 @@
       "signOutEverywhere": "Cerrar sesión en todas partes",
       "signOutFailed": "Error al cerrar sesión: {message}",
       "avatarAlt": "Avatar",
-      "fullNamePlaceholder": "María García"
+      "fullNamePlaceholder": "María García",
+      "photo": "Foto"
     },
     "appearance": {
       "title": "Apariencia",
@@ -2068,6 +2083,10 @@
         "rose": {
           "name": "Rosa",
           "tagline": "Atrevido y moderno: para marcas de consumo, creadores y estilo de vida."
+        },
+        "teal": {
+          "name": "Teal",
+          "tagline": "Clean Apple-style minimal with a blue-green accent."
         }
       }
     },
@@ -2169,6 +2188,7 @@
       "description": "Usa tu propia clave de OpenAI, Anthropic o de una API compatible con OpenAI. wacrm llama al proveedor directamente con tu clave, sin cargos de IA por puesto, y tus datos siguen siendo tuyos. Esto impulsa las respuestas redactadas por IA, el bot de respuesta automática y el Playground.",
       "adminOnlyConfig": "Solo los administradores y propietarios pueden cambiar la configuración de IA.",
       "loadFailed": "Error al cargar la configuración de IA",
+      "loading": "Cargando configuración de IA…",
       "providerAndKey": "Proveedor y clave",
       "encryptionNotice": "Tu clave se cifra en reposo (AES-256-GCM) y no se vuelve a mostrar después de guardarla.",
       "provider": "Proveedor",
@@ -2400,6 +2420,99 @@
       "byModel": "Por modelo",
       "modelCalls": "{tokens} tok · {count, plural, =1 {# llamada} other {# llamadas}}",
       "partialWindow": "Se muestra una ventana parcial: el uso es tan alto que aquí solo se resumen los registros más recientes."
+    },
+    "tabVoice": "Prueba de voz",
+    "voiceTest": {
+      "start": "Empezar a hablar",
+      "end": "Terminar prueba",
+      "interrupt": "Interrumpir",
+      "emptyTitle": "Habla con tu agente como si fueras un cliente",
+      "emptyDesc": "Pulsa Empezar a hablar y haz una pregunta, o escríbela. Cada respuesta muestra cuánto esperaría quien llama. No se envía nada a WhatsApp ni se hace ninguna llamada.",
+      "samplesTitle": "O prueba una pregunta común",
+      "typePlaceholder": "Escribe una pregunta de cliente…",
+      "send": "Enviar",
+      "results": "Tiempo de respuesta",
+      "noResults": "Haz una pregunta para ver qué tan rápido responde tu agente.",
+      "answers": "Respuestas medidas",
+      "slowest": "Más lenta",
+      "withinTwo": "En menos de 2 segundos",
+      "wrongAnswers": "Marcadas como incorrectas",
+      "moreTurns": "Haz al menos 20 preguntas para un resultado fiable.",
+      "download": "Descargar resultados",
+      "reset": "Borrar",
+      "language": "Idioma",
+      "aloud": "Leer respuestas en voz alta",
+      "privacy": "Tu navegador puede enviar tu voz a su fabricante, como Google o Apple, para convertirla en texto. Las respuestas vienen del proveedor de IA configurado. No digas datos reales de clientes. Las voces en línea envían el texto de cada respuesta al fabricante del navegador.",
+      "handoff": "Aquí se transferiría a una persona",
+      "responded": "Respondió en {time}",
+      "interrupted": "Interrumpida",
+      "rateRight": "La respuesta fue correcta",
+      "rateWrong": "La respuesta fue incorrecta",
+      "thought": "{model} piensa antes de responder, lo que añade demora. Un modelo sin razonamiento responderá más rápido.",
+      "unsupported": "Este navegador no puede escuchar. Usa Chrome, Edge o Safari, o escribe tus preguntas.",
+      "seconds": "{value} s",
+      "phase": {
+        "idle": "Listo",
+        "listening": "Escuchando… haz tu pregunta",
+        "thinking": "El agente está pensando…",
+        "speaking": "El agente está hablando…"
+      },
+      "errors": {
+        "mic_blocked": "El acceso al micrófono está bloqueado. Permítelo en los ajustes del sitio e inténtalo de nuevo.",
+        "mic_missing": "No se encontró ningún micrófono.",
+        "speech_service": "El reconocimiento de voz no está disponible ahora. Aún puedes escribir tus preguntas.",
+        "service_blocked": "Este navegador no pudo conectar con su servicio de voz. Revisa tu conexión o abre esta página en Chrome, Edge o Safari. Aún puedes escribir tus preguntas.",
+        "language": "Este navegador no reconoce el idioma elegido. Elige otro o escribe tus preguntas.",
+        "no_audio": "El navegador no abrió el micrófono. Busca el aviso de permiso junto a la barra de direcciones, permítelo e inténtalo de nuevo.",
+        "no_sound": "No llegó sonido al micrófono. Elige otra entrada en los ajustes de sonido del sistema e inténtalo de nuevo.",
+        "not_understood": "Se oyó sonido pero no se reconocieron palabras. Habla más cerca del micrófono o revisa el idioma."
+      },
+      "verdict": {
+        "good": "Se siente natural en una llamada",
+        "ok": "Aceptable en una llamada",
+        "slow": "Demasiado lento para una llamada"
+      },
+      "step": {
+        "listen": "Escucha",
+        "think": "Pensamiento",
+        "speak": "Voz",
+        "prepare": "Comprobaciones",
+        "ack": "«Un momento»"
+      },
+      "samples": {
+        "1": "Hola, ¿tienen un plan para un equipo de cinco?",
+        "2": "¿Cuánto cuesta al mes?",
+        "3": "¿Puedo cancelar en cualquier momento?",
+        "4": "No puedo iniciar sesión. ¿Qué hago?",
+        "5": "¿Puedo hablar con una persona?"
+      },
+      "brave": "Brave bloquea el servicio de voz necesario. Abre esta página en Chrome, Edge o Safari para hablar, o escribe tus preguntas aquí.",
+      "local": "Usar modelo local ({model})",
+      "useLocal": "Probar con {model} en este equipo",
+      "hearing": {
+        "starting": "Abriendo el micrófono… permítelo si se solicita",
+        "quiet": "Escuchando… haz tu pregunta",
+        "sound": "Se oye sonido… sigue hablando",
+        "speech": "Te oigo…"
+      },
+      "voice": "Voz",
+      "noVoice": "No hay ninguna voz adecuada instalada",
+      "onlineVoice": "{name} · en línea",
+      "hearVoice": "Escuchar una muestra de esta voz",
+      "voiceSample": {
+        "en": "Hi, thanks for calling. How can I help you today?",
+        "hi": "नमस्ते, कॉल करने के लिए धन्यवाद। मैं आपकी क्या मदद कर सकती हूँ?",
+        "ta": "வணக்கம், அழைத்ததற்கு நன்றி. நான் உங்களுக்கு எப்படி உதவலாம்?",
+        "es": "Hola, gracias por llamar. ¿En qué puedo ayudarle?",
+        "pt": "Olá, obrigado por ligar. Como posso ajudar?",
+        "ko": "안녕하세요, 전화 주셔서 감사합니다. 무엇을 도와드릴까요?"
+      },
+      "naturalVoice": "{name} · natural · {lang}",
+      "instant": "Respuesta preparada",
+      "facts": "Información del negocio",
+      "noFacts": "El agente aún no sabe nada de tu negocio, así que solo puede ofrecer que le devuelvan la llamada.",
+      "factsPlaceholder": "Nombre del negocio:\nHorario:\nDirección:\nServicios y precios:\nCancelaciones y reembolsos:\nPago:\nPreguntas frecuentes:",
+      "factsHint": "El agente solo responde con esto y lo guardado en Configuración. Se guarda en este navegador y se envía a la IA con cada pregunta. No incluyas contraseñas ni datos de clientes."
     }
   },
   "Interactive": {
@@ -2883,7 +2996,8 @@
         "savedIndexFailed": "Guardado, pero la indexación semántica falló ({message}). La búsqueda por palabras clave sigue funcionando; usa Reindexar para reintentar.",
         "savedNotIndexed": "Guardado, pero la indexación falló ({message}). El documento aún no aparece en las búsquedas; usa Reindexar para reintentar.",
         "savedKeywordOnly": "Guardado solo con búsqueda por palabras clave: no se pudo descifrar tu clave de embeddings (revisa ENCRYPTION_KEY y vuelve a ingresar la clave)."
-      }
+      },
+      "emptyReply": "El agente no devolvió ninguna respuesta."
     },
     "automations": {
       "copyName": "{name} (Copia)",
@@ -2983,5 +3097,13 @@
       "metaApiStatus": "Error de la API de Meta: {status}",
       "syncFailed": "Error al sincronizar las plantillas"
     }
+  },
+  "AuthShell": {
+    "headline": "Todos los chats de clientes en un solo espacio.",
+    "subhead": "Responde en equipo, sigue cada negocio y automatiza lo repetitivo de WhatsApp.",
+    "demoCustomer": "¡Hola! ¿Sigue disponible el plan de equipo?",
+    "demoAssigned": "Asignado a Ventas",
+    "demoReply": "¡Sí! Te envío los detalles ahora.",
+    "demoDeal": "Negocio movido a Propuesta"
   }
 }

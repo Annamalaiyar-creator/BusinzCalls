@@ -2,7 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Loader2, Sparkles, CheckCircle2, Trash2, Eye, EyeOff } from 'lucide-react';
+import {
+  Loader2,
+  Sparkles,
+  CheckCircle2,
+  Trash2,
+  Eye,
+  EyeOff,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 import { Button } from '@/components/ui/button';
@@ -10,13 +19,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Select,
   SelectContent,
@@ -24,31 +27,189 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { SettingsPanelHead } from './settings-panel-head';
-import { AiKnowledgeCard } from './ai-knowledge';
-import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
-import type { AiProvider } from '@/lib/ai/types';
-import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
 import { invalidateAiAccountStatus } from '@/lib/ai/account-status-cache';
+import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
+import type { AiProvider } from '@/lib/ai/types';
+import type { AccountMember } from '@/types';
 
 const MASKED_KEY = '••••••••••••••••';
 
-// Radix Select can't use an empty-string item value, so the "leave
-// unassigned" choice gets a sentinel that maps to null in the payload.
-const HANDOFF_QUEUE = '__queue__';
+interface ProviderPreset {
+  id: string;
+  label: string;
+  provider: AiProvider;
+  baseUrl: string | null;
+  models: string[];
+}
 
-const PROVIDER_LABEL: Record<Exclude<AiProvider, 'openai_compatible'>, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic (Claude)',
-};
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    provider: 'openai',
+    baseUrl: null,
+    models: [
+      'gpt-4o',
+      'gpt-4o-mini',
+      'gpt-4-turbo',
+      'gpt-3.5-turbo',
+      'o1',
+      'o1-mini',
+      'o3-mini',
+    ],
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    provider: 'anthropic',
+    baseUrl: null,
+    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    provider: 'openai_compatible',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: [
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite',
+      'gemini-1.5-pro',
+      'gemini-1.5-flash',
+    ],
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    models: [
+      'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-safeguard-20b',
+      'qwen/qwen3.8-27b',
+      'allam-2-7b',
+    ],
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  {
+    id: 'xai',
+    label: 'xAI Grok',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.x.ai/v1',
+    models: ['grok-2', 'grok-2-vision-1212', 'grok-beta'],
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral AI',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.mistral.ai/v1',
+    models: [
+      'mistral-large-latest',
+      'mistral-small-latest',
+      'codestral-latest',
+      'pixtral-large-latest',
+    ],
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    provider: 'openai_compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    models: [],
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (Local AI)',
+    provider: 'openai_compatible',
+    baseUrl: 'http://localhost:11434/v1',
+    models: ['deepseek-r1:latest', 'llama3.2', 'mistral', 'qwen2.5', 'gemma2'],
+  },
+  {
+    id: 'huggingface',
+    label: 'Hugging Face',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api-inference.huggingface.co/v1',
+    models: [],
+  },
+  {
+    id: 'together',
+    label: 'Together AI',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.together.xyz/v1',
+    models: [],
+  },
+  {
+    id: 'cerebras',
+    label: 'Cerebras',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    models: ['llama3.1-8b', 'llama3.1-70b'],
+  },
+  {
+    id: 'perplexity',
+    label: 'Perplexity',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.perplexity.ai',
+    models: ['sonar', 'sonar-pro', 'sonar-reasoning', 'sonar-reasoning-pro'],
+  },
+  {
+    id: 'azure',
+    label: 'Azure OpenAI',
+    provider: 'openai_compatible',
+    baseUrl: '',
+    models: ['gpt-4o', 'gpt-4', 'gpt-35-turbo'],
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA',
+    provider: 'openai_compatible',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    models: [],
+  },
+  {
+    id: 'fireworks',
+    label: 'Fireworks AI',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    models: [],
+  },
+  {
+    id: 'bedrock',
+    label: 'Amazon Bedrock',
+    provider: 'openai_compatible',
+    baseUrl: '',
+    models: [
+      'anthropic.claude-3-5-sonnet-20241022-v2:0',
+      'meta.llama3-1-70b-instruct-v1:0',
+    ],
+  },
+  {
+    id: 'custom',
+    label: 'Custom API',
+    provider: 'openai_compatible',
+    baseUrl: '',
+    models: [],
+  },
+];
 
-const KEY_PLACEHOLDER: Record<AiProvider, string> = {
-  openai: 'sk-...',
-  anthropic: 'sk-ant-...',
-  openai_compatible: 'your-api-key',
-};
+function presetFor(provider: AiProvider, baseUrl: string | null): string {
+  const found = PROVIDER_PRESETS.find(
+    (p) =>
+      p.provider === provider &&
+      (p.baseUrl === null
+        ? baseUrl === null || baseUrl === ''
+        : p.baseUrl === (baseUrl ?? '').trim())
+  );
+  return found ? found.id : 'custom';
+}
 
 export function AiConfig() {
   const { accountId, accountRole, profileLoading } = useAuth();
@@ -59,8 +220,19 @@ export function AiConfig() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [configured, setConfigured] = useState(false);
+  const [presetId, setPresetId] = useState('openai');
+  const [models, setModels] = useState<string[]>([]);
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connResult, setConnResult] = useState<{
+    ok: boolean;
+    model?: string;
+    responseTime?: number;
+    error?: string;
+  } | null>(null);
   const [provider, setProvider] = useState<AiProvider>('openai');
   const [model, setModel] = useState(AI_PROVIDER_DEFAULT_MODEL.openai);
   const [baseUrl, setBaseUrl] = useState('');
@@ -75,15 +247,13 @@ export function AiConfig() {
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
   const [maxPerConversation, setMaxPerConversation] = useState(3);
-  // Empty string = leave unassigned (shared queue).
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
 
-  // Guard keyed on the account (not a bare boolean) so an in-place
-  // account switch — ownership transfer, multi-account membership —
-  // refetches instead of showing the previous account's config. Mirrors
-  // the loadedAccountIdRef pattern in whatsapp-config.tsx.
   const loadedAccountIdRef = useRef<string | null>(null);
+
+  const currentPreset =
+    PROVIDER_PRESETS.find((p) => p.id === presetId) ?? PROVIDER_PRESETS[0];
 
   const fetchConfig = useCallback(async () => {
     setLoading(true);
@@ -110,39 +280,108 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(Boolean(data.has_embeddings_key));
         setEmbeddingsKey(data.has_embeddings_key ? MASKED_KEY : '');
         setEmbeddingsKeyEdited(false);
+        const pid = presetFor(data.provider, data.base_url);
+        setPresetId(pid);
+        setModels(PROVIDER_PRESETS.find((p) => p.id === pid)?.models ?? []);
       }
     } catch {
       toast.error(t('loadFailed'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!accountId || loadedAccountIdRef.current === accountId) return;
     loadedAccountIdRef.current = accountId;
     void fetchConfig();
-    // Members populate the handoff-target picker. Best-effort — on an
-    // older deployment without the endpoint the picker just shows the
-    // queue option.
     void fetchAccountMembers().then(setMembers);
   }, [accountId, fetchConfig]);
 
-  // Swap the model default when the provider changes, unless the user
-  // typed a custom model.
-  const handleProviderChange = (next: AiProvider) => {
-    setProvider(next);
+  const handlePresetChange = (id: string) => {
+    const p = PROVIDER_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    setPresetId(id);
+    setProvider(p.provider);
+    setBaseUrl(p.baseUrl ?? '');
     const isDefaultModel =
       model === AI_PROVIDER_DEFAULT_MODEL.openai ||
       model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
       model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
       model.trim() === '';
-    if (isDefaultModel) setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+    if (isDefaultModel && p.models.length) setModel(p.models[0]);
+    setModels(p.models);
   };
 
-  const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
+  const handleRefreshModels = useCallback(async () => {
+    setRefreshingModels(true);
+    try {
+      const res = await fetch('/api/ai/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: presetId,
+          base_url: baseUrl.trim() || null,
+          api_key: keyEdited ? apiKey.trim() : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.models) && data.models.length > 0) {
+        setModels(data.models);
+        if (!data.models.includes(model) && data.models.length > 0) {
+          setModel(data.models[0]);
+        }
+        toast.success(`Loaded ${data.models.length} model(s)`);
+      } else {
+        toast.error(data.error ?? 'No models found');
+      }
+    } catch {
+      toast.error('Failed to fetch models');
+    } finally {
+      setRefreshingModels(false);
+    }
+  }, [presetId, baseUrl, keyEdited, apiKey, model]);
 
-  // undefined = leave unchanged; '' typed = null (clear); text = set.
+  const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
+  const handleTestConnection = useCallback(async () => {
+    setTestingConn(true);
+    setConnResult(null);
+    const start = Date.now();
+    try {
+      const res = await fetch('/api/ai/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          model: model.trim(),
+          base_url: provider === 'openai_compatible' ? baseUrl.trim() : null,
+          api_key: keyPayload(),
+        }),
+      });
+      const elapsed = Date.now() - start;
+      const data = await res.json();
+      setConnResult({
+        ok: res.ok,
+        model: model.trim(),
+        responseTime: elapsed,
+        error: res.ok ? undefined : (data.error ?? 'Connection failed'),
+      });
+      if (res.ok) toast.success('Connection successful');
+      else toast.error(data.error ?? 'Connection failed');
+    } catch (err) {
+      const elapsed = Date.now() - start;
+      setConnResult({
+        ok: false,
+        model: model.trim(),
+        responseTime: elapsed,
+        error: 'Network error',
+      });
+      toast.error('Network error');
+    } finally {
+      setTestingConn(false);
+    }
+  }, [provider, model, baseUrl, keyPayload]);
+
   const embeddingsKeyPayload = () =>
     embeddingsKeyEdited ? embeddingsKey.trim() || null : undefined;
 
@@ -236,6 +475,9 @@ export function AiConfig() {
         setAutoReplyEnabled(false);
         setSystemPrompt('');
         setHandoffAgentId('');
+        setPresetId('openai');
+        setProvider('openai');
+        setModel(AI_PROVIDER_DEFAULT_MODEL.openai);
       } else {
         const data = await res.json();
         toast.error(data.error ?? t('removeFailed'));
@@ -249,148 +491,301 @@ export function AiConfig() {
 
   if (loading || profileLoading) {
     return (
-      <div className="flex items-center justify-center py-16 text-muted-foreground">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('loadFailed')} {/* Re-using label or a global one, wait, loading is better. Let's use useTranslations from overview or just hardcode Loading... actually I should add loading to aiConfig */}
-        {/* Wait, I didn't add loading to aiConfig. I'll just use loading. */}
+      <div className="text-muted-foreground flex items-center justify-center py-16">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('loading')}
       </div>
     );
   }
 
   const disabled = !canEdit || saving;
+  const isCompatible = provider === 'openai_compatible';
 
   return (
-    <div>
-      <SettingsPanelHead
-        title={t('title')}
-        description={t('description')}
-      />
+    <div className="space-y-4">
+      {/* Provider picker */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Sparkles className="text-primary h-4 w-4" /> Provider
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1.5">
+            <Label>Provider</Label>
+            <Select
+              value={presetId}
+              onValueChange={(v) => {
+                if (v) handlePresetChange(v);
+              }}
+              disabled={disabled}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="Select provider" />
+              </SelectTrigger>
+              <SelectContent>
+                {PROVIDER_PRESETS.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
-      {!canEdit && (
-        <p className="mb-4 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-          {t('adminOnlyConfig')}
-        </p>
-      )}
-
-      <div className="space-y-6">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Sparkles className="h-4 w-4 text-primary" /> {t('providerAndKey')}
-            </CardTitle>
-            <CardDescription>
-              {t('encryptionNotice')}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label>{t('provider')}</Label>
-                <Select
-                  value={provider}
-                  onValueChange={(v) => handleProviderChange(v as AiProvider)}
-                  disabled={disabled}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="openai">{PROVIDER_LABEL.openai}</SelectItem>
-                    <SelectItem value="anthropic">
-                      {PROVIDER_LABEL.anthropic}
-                    </SelectItem>
-                    <SelectItem value="openai_compatible">
-                      {t('providerOpenAiCompatible')}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="ai-model">{t('model')}</Label>
-                <Input
-                  id="ai-model"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder={AI_PROVIDER_DEFAULT_MODEL[provider]}
-                  disabled={disabled}
-                />
-              </div>
-
-              {provider === 'openai_compatible' && (
-                <div className="space-y-2">
-                  <Label htmlFor="ai-base-url">{t('baseUrl')}</Label>
-                  <Input
-                    id="ai-base-url"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.example.com/v1"
-                    disabled={disabled}
-                    autoComplete="off"
-                  />
-                  <p className="text-xs text-muted-foreground">{t('baseUrlHint')}</p>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="ai-key">{t('apiKey')}</Label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Input
-                    id="ai-key"
-                    type={showKey ? 'text' : 'password'}
-                    value={apiKey}
-                    onChange={(e) => {
-                      setApiKey(e.target.value);
-                      setKeyEdited(true);
-                    }}
-                    onFocus={() => {
-                      if (!keyEdited && hasStoredKey) {
-                        setApiKey('');
-                        setKeyEdited(true);
-                      }
-                    }}
-                    placeholder={KEY_PLACEHOLDER[provider]}
-                    disabled={disabled}
-                    autoComplete="off"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey((s) => !s)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    tabIndex={-1}
-                  >
-                    {showKey ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label>Model</Label>
                 <Button
-                  variant="outline"
-                  onClick={handleTest}
-                  disabled={disabled || testing}
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleRefreshModels}
+                  disabled={disabled || refreshingModels}
+                  className="h-7 px-2 text-xs"
                 >
-                  {testing ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="mr-2 h-4 w-4" />
-                  )}
-                  {t('testKey')}
+                  {refreshingModels ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : null}
+                  Refresh Models
                 </Button>
               </div>
+              <Select
+                value={models.includes(model) ? model : '__custom__'}
+                onValueChange={(v) => {
+                  if (!v) return;
+                  if (v === '__custom__') {
+                    setModel('');
+                  } else {
+                    setModel(v);
+                  }
+                }}
+                disabled={disabled}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select a model" />
+                </SelectTrigger>
+                <SelectContent>
+                  {models.map((m) => (
+                    <SelectItem key={m} value={m}>
+                      {m}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="__custom__">Custom…</SelectItem>
+                </SelectContent>
+              </Select>
+              {(!models.includes(model) || model === '') && (
+                <Input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="Enter model name"
+                  disabled={disabled}
+                  className="mt-2"
+                />
+              )}
             </div>
+            {isCompatible && (
+              <div className="space-y-1.5">
+                <Label>Base URL</Label>
+                <Input
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://api.example.com/v1"
+                  disabled={disabled}
+                  autoComplete="off"
+                />
+              </div>
+            )}
+          </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="ai-embeddings-key">
-                {t('embeddingsKey')}{' '}
-                <span className="font-normal text-muted-foreground">
-                  {t('optionalSemanticSearch')}
-                </span>
-              </Label>
+          <div className="space-y-1.5">
+            <Label>API key</Label>
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Input
+                  type={showKey ? 'text' : 'password'}
+                  value={apiKey}
+                  onChange={(e) => {
+                    setApiKey(e.target.value);
+                    setKeyEdited(true);
+                  }}
+                  onFocus={() => {
+                    if (!keyEdited && hasStoredKey) {
+                      setApiKey('');
+                      setKeyEdited(true);
+                    }
+                  }}
+                  placeholder="sk-..."
+                  disabled={disabled}
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((s) => !s)}
+                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
+                  tabIndex={-1}
+                >
+                  {showKey ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+              <Button
+                variant="outline"
+                onClick={handleTest}
+                disabled={disabled || testing}
+              >
+                {testing ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="mr-2 h-4 w-4" />
+                )}
+                Test
+              </Button>
+            </div>
+          </div>
+
+          <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
+            <div>
+              <p className="text-foreground text-sm font-medium">
+                Enable assistant
+              </p>
+              <p className="text-muted-foreground text-xs">
+                Turn on AI-drafted replies and auto-reply.
+              </p>
+            </div>
+            <Switch
+              checked={isActive}
+              onCheckedChange={setIsActive}
+              disabled={disabled}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Button
+              variant="outline"
+              onClick={handleTestConnection}
+              disabled={disabled || testingConn}
+              className="w-full"
+            >
+              {testingConn ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="mr-2 h-4 w-4" />
+              )}
+              Test Connection
+            </Button>
+            {connResult && (
+              <div
+                className={`rounded-md border p-3 text-xs ${connResult.ok ? 'border-green-500/30 bg-green-500/5' : 'border-red-500/30 bg-red-500/5'}`}
+              >
+                <div className="flex items-center gap-2 font-medium">
+                  {connResult.ok ? (
+                    <CheckCircle2 className="text-status-good h-3.5 w-3.5" />
+                  ) : (
+                    <span className="text-status-critical">✕</span>
+                  )}
+                  {connResult.ok ? 'Connected' : 'Failed'}
+                </div>
+                {connResult.model && (
+                  <div className="text-muted-foreground mt-1">
+                    Model: {connResult.model}
+                  </div>
+                )}
+                {connResult.responseTime !== undefined && (
+                  <div className="text-muted-foreground">
+                    Response time: {connResult.responseTime} ms
+                  </div>
+                )}
+                {connResult.error && (
+                  <div className="text-status-critical mt-1">
+                    {connResult.error}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Advanced (collapsible) */}
+      <Card>
+        <CardHeader
+          className="cursor-pointer pb-3 select-none"
+          onClick={() => setShowAdvanced((s) => !s)}
+        >
+          <CardTitle className="flex items-center justify-between text-base">
+            <span>Advanced</span>
+            {showAdvanced ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </CardTitle>
+        </CardHeader>
+        {showAdvanced && (
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>System prompt</Label>
+              <Textarea
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                placeholder="Describe your business, tone, and rules…"
+                rows={4}
+                disabled={disabled}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Handoff to</Label>
+              <select
+                value={handoffAgentId || ''}
+                onChange={(e) => setHandoffAgentId(e.target.value)}
+                disabled={disabled || !autoReplyEnabled}
+                className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm"
+              >
+                <option value="">Shared queue</option>
+                {members.map((m) => (
+                  <option key={m.user_id} value={m.user_id}>
+                    {memberLabel(m)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
+              <div>
+                <p className="text-foreground text-sm font-medium">
+                  Auto-reply
+                </p>
+                <p className="text-muted-foreground text-xs">
+                  Automatically reply to inbound messages (max per
+                  conversation).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={maxPerConversation}
+                  onChange={(e) =>
+                    setMaxPerConversation(
+                      Math.min(20, Math.max(1, Number(e.target.value) || 1))
+                    )
+                  }
+                  disabled={disabled || !autoReplyEnabled}
+                  className="w-16"
+                />
+                <Switch
+                  checked={autoReplyEnabled}
+                  onCheckedChange={setAutoReplyEnabled}
+                  disabled={disabled || !isActive}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Embeddings key (optional)</Label>
               <Input
-                id="ai-embeddings-key"
                 type="password"
                 value={embeddingsKey}
                 onChange={(e) => {
@@ -407,154 +802,33 @@ export function AiConfig() {
                 disabled={disabled}
                 autoComplete="off"
               />
-              <p className="text-xs text-muted-foreground">
-                {t('embeddingsHint', {
-                  sameKeyText: provider === 'openai' ? t('sameKeyText') : '',
-                })}
-              </p>
             </div>
           </CardContent>
-        </Card>
+        )}
+      </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">{t('behaviour')}</CardTitle>
-            <CardDescription>
-              {t('behaviourDesc')}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="ai-prompt">{t('businessContext')}</Label>
-              <Textarea
-                id="ai-prompt"
-                value={systemPrompt}
-                onChange={(e) => setSystemPrompt(e.target.value)}
-                placeholder={t('promptPlaceholder')}
-                rows={5}
-                disabled={disabled}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
-              <div>
-                <p className="text-sm font-medium text-foreground">
-                  {t('enableAssistant')}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {t('enableAssistantDesc')}
-                </p>
-              </div>
-              <Switch
-                checked={isActive}
-                onCheckedChange={setIsActive}
-                disabled={disabled}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
-              <div>
-                <p className="text-sm font-medium text-foreground">
-                  {t('autoReply')}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {t('autoReplyDesc')}
-                </p>
-              </div>
-              <Switch
-                checked={autoReplyEnabled}
-                onCheckedChange={setAutoReplyEnabled}
-                disabled={disabled || !isActive}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <Label htmlFor="ai-max">{t('maxAutoReplies')}</Label>
-                <p className="text-xs text-muted-foreground">
-                  {t('maxAutoRepliesDesc')}
-                </p>
-              </div>
-              <Input
-                id="ai-max"
-                type="number"
-                min={1}
-                max={20}
-                value={maxPerConversation}
-                onChange={(e) =>
-                  setMaxPerConversation(
-                    Math.min(20, Math.max(1, Number(e.target.value) || 1)),
-                  )
-                }
-                disabled={disabled || !autoReplyEnabled}
-                className="w-20"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="ai-handoff">{t('handoffTo')}</Label>
-              <p className="text-xs text-muted-foreground">
-                {t('handoffToDesc')}
-              </p>
-              <Select
-                value={handoffAgentId || HANDOFF_QUEUE}
-                onValueChange={(v) =>
-                  setHandoffAgentId(!v || v === HANDOFF_QUEUE ? '' : v)
-                }
-                disabled={disabled || !autoReplyEnabled}
-              >
-                <SelectTrigger id="ai-handoff">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={HANDOFF_QUEUE}>
-                    {t('handoffQueue')}
-                  </SelectItem>
-                  {members.map((m) => (
-                    <SelectItem key={m.user_id} value={m.user_id}>
-                      {memberLabel(m)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </CardContent>
-        </Card>
-
-        <AiKnowledgeCard
-          accountId={accountId}
-          canEdit={canEdit}
-          hasEmbeddingsKey={
-            embeddingsKeyEdited
-              ? embeddingsKey.trim().length > 0
-              : hasStoredEmbeddingsKey
-          }
-        />
-
-        <div className="flex items-center justify-between">
-          {configured ? (
-            <Button
-              variant="ghost"
-              onClick={handleRemove}
-              disabled={!canEdit || removing}
-              className="text-destructive hover:text-destructive"
-            >
-              {removing ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Trash2 className="mr-2 h-4 w-4" />
-              )}
-              {t('remove')}
-            </Button>
-          ) : (
-            <span />
-          )}
-
-          <Button onClick={handleSave} disabled={disabled}>
-            {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {t('save')}
+      <div className="flex items-center justify-between">
+        {configured ? (
+          <Button
+            variant="ghost"
+            onClick={handleRemove}
+            disabled={!canEdit || removing}
+            className="text-destructive hover:text-destructive"
+          >
+            {removing ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <Trash2 className="mr-2 h-4 w-4" />
+            )}
+            Remove
           </Button>
-        </div>
+        ) : (
+          <span />
+        )}
+        <Button onClick={handleSave} disabled={disabled}>
+          {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          Save
+        </Button>
       </div>
     </div>
   );

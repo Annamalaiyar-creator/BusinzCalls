@@ -9,11 +9,14 @@ import { useAuth } from '@/hooks/use-auth';
 import { useTheme } from '@/hooks/use-theme';
 import { CURRENCIES } from '@/lib/currency';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { Card } from '@/components/ui/card';
-import { cn } from '@/lib/utils';
 
-import { SECTION_META, type SettingsSection } from './settings-sections';
-import { SettingsChip, StatusDot } from './settings-chip';
+import {
+  RAIL_GROUPS,
+  SECTION_META,
+  SETTINGS_SECTIONS,
+  type SettingsSection,
+} from './settings-sections';
+import { StatusDot } from './settings-chip';
 import { ROLE_META } from './role-meta';
 
 interface OverviewCounts {
@@ -30,17 +33,29 @@ interface WhatsAppStatus {
   connected: boolean;
 }
 
+function capitalize(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function SettingsOverview({
   onSelect,
 }: {
   onSelect: (section: SettingsSection) => void;
 }) {
-  const { user, profile, accountId, accountRole, defaultCurrency, canManageMembers } =
-    useAuth();
+  const {
+    user,
+    profile,
+    account,
+    accountId,
+    accountRole,
+    defaultCurrency,
+    canManageMembers,
+  } = useAuth();
   const { mode, theme } = useTheme();
   const t = useTranslations('Settings.overview');
   const tRoles = useTranslations('Settings.roles');
   const tSections = useTranslations('Settings.sections');
+  const tGroups = useTranslations('Settings.groups');
   const tAppearance = useTranslations('Settings.appearance');
 
   const [counts, setCounts] = useState<OverviewCounts | null>(null);
@@ -61,34 +76,45 @@ export function SettingsOverview({
     // Cheap counts — resolve fast, render immediately.
     (async () => {
       setCountsLoading(true);
-      const [membersRes, invitesRes, templatesTotal, templatesPending, tagsRes, fieldsRes] =
-        await Promise.allSettled([
-          fetch('/api/account/members', { cache: 'no-store' }).then((r) => r.json()),
-          canManageMembers
-            ? fetch('/api/account/invitations', { cache: 'no-store' }).then((r) =>
-                r.json(),
-              )
-            : Promise.resolve(null),
-          supabase
-            .from('message_templates')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId),
-          supabase
-            .from('message_templates')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId)
-            .eq('status', 'PENDING'),
-          supabase
-            .from('tags')
-            .select('id', { count: 'exact', head: true })
-            .eq('account_id', acctId),
-          supabase.from('custom_fields').select('id', { count: 'exact', head: true }),
-        ]);
+      const [
+        membersRes,
+        invitesRes,
+        templatesTotal,
+        templatesPending,
+        tagsRes,
+        fieldsRes,
+      ] = await Promise.allSettled([
+        fetch('/api/account/members', { cache: 'no-store' }).then((r) =>
+          r.json()
+        ),
+        canManageMembers
+          ? fetch('/api/account/invitations', { cache: 'no-store' }).then((r) =>
+              r.json()
+            )
+          : Promise.resolve(null),
+        supabase
+          .from('message_templates')
+          .select('id', { count: 'exact', head: true })
+          .eq('account_id', acctId),
+        supabase
+          .from('message_templates')
+          .select('id', { count: 'exact', head: true })
+          .eq('account_id', acctId)
+          .eq('status', 'PENDING'),
+        supabase
+          .from('tags')
+          .select('id', { count: 'exact', head: true })
+          .eq('account_id', acctId),
+        supabase
+          .from('custom_fields')
+          .select('id', { count: 'exact', head: true }),
+      ]);
 
       if (cancelled) return;
 
       const members =
-        membersRes.status === 'fulfilled' && Array.isArray(membersRes.value?.members)
+        membersRes.status === 'fulfilled' &&
+        Array.isArray(membersRes.value?.members)
           ? membersRes.value.members.length
           : null;
       const pendingInvites =
@@ -103,15 +129,18 @@ export function SettingsOverview({
         pendingInvites,
         templates:
           templatesTotal.status === 'fulfilled'
-            ? templatesTotal.value.count ?? null
+            ? (templatesTotal.value.count ?? null)
             : null,
         templatesPending:
           templatesPending.status === 'fulfilled'
-            ? templatesPending.value.count ?? null
+            ? (templatesPending.value.count ?? null)
             : null,
-        tags: tagsRes.status === 'fulfilled' ? tagsRes.value.count ?? null : null,
+        tags:
+          tagsRes.status === 'fulfilled' ? (tagsRes.value.count ?? null) : null,
         customFields:
-          fieldsRes.status === 'fulfilled' ? fieldsRes.value.count ?? null : null,
+          fieldsRes.status === 'fulfilled'
+            ? (fieldsRes.value.count ?? null)
+            : null,
       });
       setCountsLoading(false);
     })();
@@ -125,11 +154,14 @@ export function SettingsOverview({
           .select('phone_number_id')
           .eq('account_id', acctId)
           .maybeSingle(),
-        fetch('/api/whatsapp/config', { cache: 'no-store' }).then((r) => r.json()),
+        fetch('/api/whatsapp/config', { cache: 'no-store' }).then((r) =>
+          r.json()
+        ),
       ]);
       if (cancelled) return;
       setWhatsapp({
-        configured: row.status === 'fulfilled' && !!row.value.data?.phone_number_id,
+        configured:
+          row.status === 'fulfilled' && !!row.value.data?.phone_number_id,
         connected: health.status === 'fulfilled' && !!health.value?.connected,
       });
       setWhatsappLoading(false);
@@ -141,40 +173,41 @@ export function SettingsOverview({
   }, [user?.id, accountId, canManageMembers]);
 
   const displayName = profile?.full_name || profile?.email || t('yourAccount');
-  const initial = (profile?.full_name || profile?.email || 'U').charAt(0).toUpperCase();
+  const initial = (profile?.full_name || profile?.email || 'U')
+    .charAt(0)
+    .toUpperCase();
   const roleMeta = accountRole ? ROLE_META[accountRole] : null;
   const RoleIcon = roleMeta?.icon;
 
   const currencyLabel =
-    CURRENCIES.find((c) => c.code === defaultCurrency)?.label ?? defaultCurrency;
+    CURRENCIES.find((c) => c.code === defaultCurrency)?.label ??
+    defaultCurrency;
   const themeName = tAppearance(`themes.${theme}.name`);
 
-  // Per-tile loading + subtitle. `null` counts render as a graceful
-  // fallback so a single failed query never blanks a tile.
-  const tiles: {
-    section: SettingsSection;
-    loading: boolean;
-    subtitle: ReactNode;
-  }[] = [
-    {
-      section: 'whatsapp',
+  // Live status per row. A failed count falls back to neutral text so one
+  // bad query never blanks the list.
+  const status: Partial<
+    Record<SettingsSection, { loading: boolean; value: ReactNode }>
+  > = {
+    whatsapp: {
       loading: whatsappLoading,
-      subtitle: !whatsapp?.configured ? (
-        t('notSetup')
+      value: !whatsapp?.configured ? (
+        <>
+          <StatusDot tone="warn" /> {t('notSetup')}
+        </>
       ) : whatsapp.connected ? (
         <>
           <StatusDot tone="ok" /> {t('connected')}
         </>
       ) : (
         <>
-          <StatusDot tone="muted" /> {t('needsReconnecting')}
+          <StatusDot tone="warn" /> {t('needsReconnecting')}
         </>
       ),
     },
-    {
-      section: 'members',
+    members: {
       loading: countsLoading,
-      subtitle:
+      value:
         counts?.members == null
           ? t('viewTeamMembers')
           : `${t('membersCount', { count: counts.members })}${
@@ -183,10 +216,9 @@ export function SettingsOverview({
                 : ''
             }`,
     },
-    {
-      section: 'templates',
+    templates: {
       loading: countsLoading,
-      subtitle:
+      value:
         counts?.templates == null
           ? t('manageTemplates')
           : `${t('templatesCount', { count: counts.templates })}${
@@ -195,95 +227,122 @@ export function SettingsOverview({
                 : ''
             }`,
     },
-    {
-      section: 'deals',
-      loading: false,
-      subtitle: `${defaultCurrency} — ${currencyLabel}`,
-    },
-    {
-      section: 'fields',
+    deals: { loading: false, value: `${defaultCurrency} — ${currencyLabel}` },
+    fields: {
       loading: countsLoading,
-      subtitle:
+      value:
         counts?.tags == null && counts?.customFields == null
           ? t('tagsAndFields')
-          : `${t('tagsCount', { count: counts?.tags ?? 0 })} · ${t('fieldsCount', {
-              count: counts?.customFields ?? 0,
-            })}`,
+          : `${t('tagsCount', { count: counts?.tags ?? 0 })} · ${t(
+              'fieldsCount',
+              {
+                count: counts?.customFields ?? 0,
+              }
+            )}`,
     },
-    {
-      section: 'appearance',
+    appearance: {
       loading: false,
-      subtitle: t('appearance', { mode: tAppearance(`modes.${mode}`), theme: themeName }),
+      value: capitalize(
+        t('appearance', {
+          mode: tAppearance(`modes.${mode}`),
+          theme: themeName,
+        })
+      ),
     },
-  ];
+  };
 
   return (
-    <section className="animate-in fade-in-50 duration-200">
+    <section className="space-y-6">
       {/* Identity */}
-      <Card className="flex-row items-center gap-4 px-5 py-5">
-        <Avatar size="lg" className="size-14">
+      <div className="bg-sidebar text-sidebar-foreground dark:border-sidebar-border flex flex-wrap items-center gap-x-5 gap-y-4 rounded-xl border border-transparent p-6 shadow-xs">
+        <Avatar size="lg" className="size-16 ring-2 ring-white/20">
           {profile?.avatar_url ? (
             <AvatarImage src={profile.avatar_url} alt={displayName} />
           ) : null}
-          <AvatarFallback className="bg-primary/10 text-xl text-primary">
+          <AvatarFallback className="bg-sidebar-primary text-sidebar-primary-foreground text-2xl font-semibold">
             {initial}
           </AvatarFallback>
         </Avatar>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-base font-semibold text-foreground">
-            {displayName}
+        <div className="min-w-0 flex-1 basis-48">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="truncate text-xl font-semibold tracking-tight">
+              {displayName}
+            </h2>
+            {roleMeta && RoleIcon ? (
+              <span className="bg-sidebar-accent inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium [&_svg]:size-3.5">
+                <RoleIcon />
+                {tRoles(accountRole!)}
+              </span>
+            ) : null}
           </div>
-          {profile?.email ? (
-            <div className="truncate text-sm text-muted-foreground">
-              {profile.email}
-            </div>
-          ) : null}
+          <p className="text-sidebar-foreground/75 mt-1 truncate text-sm">
+            {[profile?.email, account?.name].filter(Boolean).join(' · ')}
+          </p>
         </div>
-        {roleMeta && RoleIcon ? (
-          <SettingsChip variant={roleMeta.variant}>
-            <RoleIcon />
-            {tRoles(accountRole!)}
-          </SettingsChip>
-        ) : null}
-      </Card>
-
-      {/* Status tiles */}
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {tiles.map(({ section, loading, subtitle }) => {
-          const meta = SECTION_META[section];
-          const Icon = meta.icon;
-          return (
-            <button
-              key={section}
-              type="button"
-              onClick={() => onSelect(section)}
-              className={cn(
-                'group flex items-start gap-3.5 rounded-xl border border-border bg-card p-4 text-left transition-colors',
-                'hover:border-primary-soft-2 hover:bg-card-2',
-              )}
-            >
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary">
-                <Icon className="size-4" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-foreground">
-                  {tSections(section)}
-                </span>
-                <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  {loading ? (
-                    <>
-                      <Loader2 className="size-3 animate-spin" /> {t('loading')}
-                    </>
-                  ) : (
-                    subtitle
-                  )}
-                </span>
-              </span>
-              <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          onClick={() => onSelect('profile')}
+          className="h-9 rounded-lg bg-white px-4 text-sm font-medium text-[oklch(0.225_0.06_264)] shadow-xs transition-colors outline-none hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-white/60"
+        >
+          {t('editProfile')}
+        </button>
       </div>
+
+      {/* Every section, with what it's for and where it stands. */}
+      {RAIL_GROUPS.filter(({ group }) => group !== 'top').map(({ group }) => (
+        <div key={group}>
+          <h3 className="text-foreground mb-3 text-sm font-semibold">
+            {tGroups(group)}
+          </h3>
+          <ul className="bg-card ring-foreground/8 divide-border divide-y overflow-hidden rounded-xl shadow-xs ring-1">
+            {SETTINGS_SECTIONS.filter(
+              (section) => SECTION_META[section].group === group
+            ).map((section) => {
+              const Icon = SECTION_META[section].icon;
+              const row = status[section];
+              return (
+                <li key={section}>
+                  <button
+                    type="button"
+                    onClick={() => onSelect(section)}
+                    className="group hover:bg-muted/60 focus-visible:bg-muted flex w-full items-center gap-4 px-5 py-4 text-left transition-colors outline-none"
+                  >
+                    <span className="bg-primary-soft text-primary group-hover:bg-primary group-hover:text-primary-foreground flex size-10 shrink-0 items-center justify-center rounded-lg transition-colors">
+                      <Icon className="size-[18px]" />
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-x-6 gap-y-1 sm:flex-row sm:items-center sm:justify-between">
+                      <span className="min-w-0">
+                        <span className="text-foreground block text-sm font-medium">
+                          {tSections(section)}
+                        </span>
+                        <span className="text-muted-foreground block text-sm">
+                          {t(`summaries.${section}`)}
+                        </span>
+                      </span>
+                      {row ? (
+                        <span className="text-foreground/80 flex shrink-0 items-center gap-1.5 text-xs font-medium">
+                          {row.loading ? (
+                            <Loader2
+                              className="size-3.5 animate-spin"
+                              aria-label={t('loading')}
+                            />
+                          ) : (
+                            row.value
+                          )}
+                        </span>
+                      ) : null}
+                    </span>
+                    <ChevronRight
+                      aria-hidden
+                      className="text-muted-foreground size-4 shrink-0 transition-transform group-hover:translate-x-0.5"
+                    />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </section>
   );
 }
