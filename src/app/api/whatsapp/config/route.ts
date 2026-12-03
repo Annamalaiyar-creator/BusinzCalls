@@ -27,6 +27,7 @@ import {
   phoneNumberBelongsToWaba,
 } from '@/lib/whatsapp/waba-pairing';
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption';
+import { getMetaGraphApiVersion } from '@/lib/whatsapp/api-version';
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token';
 import {
   checkRateLimit,
@@ -149,7 +150,7 @@ export async function GET() {
     const { data: config, error: configError } = await supabase
       .from('whatsapp_config')
       .select(
-        'phone_number_id, waba_id, access_token, verify_token, status, registered_at, subscribed_apps_at, last_registration_error, mirror_inbound_media'
+        'phone_number_id, waba_id, access_token, verify_token, status, registered_at, subscribed_apps_at, last_registration_error, mirror_inbound_media, messaging_automation_enabled, voice_calling_enabled, dry_run_mode'
       )
       .eq('account_id', accountId)
       .maybeSingle();
@@ -173,6 +174,16 @@ export async function GET() {
           reason: 'no_config',
           message: t('whatsappConfig.noConfig'),
           config: null,
+          graph_api_version: getMetaGraphApiVersion(),
+          status_breakdown: {
+            api_credentials: 'missing',
+            phone_number_access: 'unknown',
+            messaging_account_access: 'not_configured',
+            phone_registration_status: 'unverified',
+            webhook_verification: 'missing',
+            webhook_event_delivery: 'pending',
+            calling_readiness: 'disabled',
+          },
         },
         { status: 200 }
       );
@@ -188,8 +199,45 @@ export async function GET() {
       subscribed_apps_at: config.subscribed_apps_at ?? null,
       last_registration_error: config.last_registration_error ?? null,
       mirror_inbound_media: config.mirror_inbound_media !== false,
+      messaging_automation_enabled: config.messaging_automation_enabled === true,
+      voice_calling_enabled: config.voice_calling_enabled === true,
+      dry_run_mode: config.dry_run_mode === true,
       has_access_token: Boolean(config.access_token),
       has_verify_token: Boolean(config.verify_token),
+    };
+
+    // Best-effort check for recent webhook event delivery (never fatal if
+    // the table doesn't exist yet in mocked tests or pre-migration DBs).
+    let hasWebhookDelivery = false;
+    try {
+      const { data: latestLog } = await supabase
+        .from('whatsapp_webhook_logs')
+        .select('id')
+        .eq('account_id', accountId)
+        .eq('is_test', false)
+        .limit(1)
+        .maybeSingle();
+      hasWebhookDelivery = Boolean(latestLog);
+    } catch {
+      hasWebhookDelivery = false;
+    }
+
+    const baseStatusBreakdown = {
+      api_credentials: safeConfig.has_access_token ? 'valid' : 'missing',
+      phone_number_access: 'unknown',
+      messaging_account_access: config.waba_id ? 'unknown' : 'not_configured',
+      phone_registration_status: config.registered_at
+        ? 'registered_locally'
+        : config.last_registration_error
+          ? 'error'
+          : 'unverified',
+      webhook_verification: safeConfig.has_verify_token
+        ? 'configured'
+        : 'missing',
+      webhook_event_delivery: hasWebhookDelivery ? 'active' : 'pending',
+      calling_readiness: safeConfig.voice_calling_enabled
+        ? 'not_configured'
+        : 'disabled',
     };
 
     // Try to decrypt the stored token with the current ENCRYPTION_KEY.
@@ -206,6 +254,11 @@ export async function GET() {
           needs_reset: true,
           message: t('whatsappConfig.tokenCorrupted'),
           config: safeConfig,
+          graph_api_version: getMetaGraphApiVersion(),
+          status_breakdown: {
+            ...baseStatusBreakdown,
+            api_credentials: 'corrupted',
+          },
         },
         { status: 200 }
       );
@@ -234,6 +287,12 @@ export async function GET() {
           message: explained.summary,
           meta: metaErrorPayload(explained),
           config: safeConfig,
+          graph_api_version: getMetaGraphApiVersion(),
+          status_breakdown: {
+            ...baseStatusBreakdown,
+            api_credentials: 'invalid',
+            phone_number_access: 'error',
+          },
         },
         { status: 200 }
       );
@@ -280,6 +339,26 @@ export async function GET() {
       config: safeConfig,
       phone_info: phoneInfo,
       waba_subscription: wabaSubscription,
+      graph_api_version: getMetaGraphApiVersion(),
+      status_breakdown: {
+        ...baseStatusBreakdown,
+        api_credentials: 'valid',
+        phone_number_access: 'ok',
+        messaging_account_access: !config.waba_id
+          ? 'not_configured'
+          : wabaSubscription.error
+            ? 'error'
+            : wabaSubscription.subscribed === true
+              ? 'ok'
+              : 'unknown',
+        // Missing local registered_at cannot be treated as proof of Meta
+        // registration even when verifyPhoneNumber succeeds.
+        phone_registration_status: config.registered_at
+          ? 'registered_locally'
+          : config.last_registration_error
+            ? 'error'
+            : 'unverified',
+      },
     });
   } catch (error) {
     console.error('Error in WhatsApp config GET:', error);
@@ -711,6 +790,75 @@ export async function DELETE() {
       return toErrorResponse(error);
     }
     console.error('Error in WhatsApp config DELETE:', error);
+    return NextResponse.json(
+      { error: t('common.internalServerError') },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * PATCH /api/whatsapp/config
+ *
+ * Updates non-secret operational flags (messaging automation, voice
+ * calling, webhook dry-run mode, inbound media mirroring) without
+ * touching stored credentials or re-registering the number on Meta.
+ */
+export async function PATCH(request: Request) {
+  try {
+    const { supabase, accountId, userId } = await requireRole('admin');
+
+    const limit = checkRateLimit(
+      `whatsapp-admin:${userId}`,
+      RATE_LIMITS.whatsappAdmin
+    );
+    if (!limit.success) return rateLimitResponse(limit);
+
+    const body = (await request.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+
+    const patch: Record<string, unknown> = {};
+    for (const key of [
+      'messaging_automation_enabled',
+      'voice_calling_enabled',
+      'dry_run_mode',
+      'mirror_inbound_media',
+    ] as const) {
+      if (typeof body[key] === 'boolean') {
+        patch[key] = body[key];
+      }
+    }
+
+    if (Object.keys(patch).length === 0) {
+      return NextResponse.json(
+        { error: 'No valid boolean settings provided.' },
+        { status: 400 }
+      );
+    }
+
+    patch.updated_at = new Date().toISOString();
+
+    const { error } = await supabase
+      .from('whatsapp_config')
+      .update(patch)
+      .eq('account_id', accountId);
+
+    if (error) {
+      console.error('Error patching whatsapp_config:', error);
+      return NextResponse.json(
+        { error: t('whatsappConfig.updateFailed') },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({ success: true, updated: patch });
+  } catch (error) {
+    if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
+      return toErrorResponse(error);
+    }
+    console.error('Error in WhatsApp config PATCH:', error);
     return NextResponse.json(
       { error: t('common.internalServerError') },
       { status: 500 }

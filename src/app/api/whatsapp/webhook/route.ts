@@ -20,6 +20,11 @@ import {
 } from '@/lib/whatsapp/webhook-signature';
 import { readCappedBody } from '@/lib/whatsapp/webhook-body';
 import {
+  isMetaTestPhoneNumberId,
+  recordWebhookLog,
+  sanitizeWebhookSummary,
+} from '@/lib/whatsapp/webhook-logs';
+import {
   resumeAwaitingReply,
   runAutomationsForTrigger,
 } from '@/lib/automations/engine';
@@ -358,10 +363,37 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           },
           supabaseAdmin()
         );
+        await recordWebhookLog(supabaseAdmin(), {
+          accountId: null,
+          field: change.field,
+          eventType: 'template',
+          isTest: false,
+          isDryRun: false,
+          status: 'processed',
+          summary: sanitizeWebhookSummary(change.field, change.value),
+        });
         continue;
       }
 
       const value = change.value;
+
+      // Safely log `calls` (e.g. v27.0) and any unknown webhook fields
+      // instead of silently discarding them.
+      if (change.field && change.field !== 'messages') {
+        const pnId = value?.metadata?.phone_number_id;
+        const matchedAccountId = await resolveAccountForPhoneNumber(pnId);
+        await recordWebhookLog(supabaseAdmin(), {
+          accountId: matchedAccountId,
+          phoneNumberId: pnId ?? null,
+          field: change.field,
+          eventType: change.field === 'calls' ? 'call' : 'unknown',
+          isTest: isMetaTestPhoneNumberId(pnId) || !matchedAccountId,
+          isDryRun: process.env.WHATSAPP_DRY_RUN === 'true',
+          status: 'unhandled_field',
+          summary: sanitizeWebhookSummary(change.field, value),
+        });
+        continue;
+      }
 
       // Handle status updates
       if (value.statuses) {
@@ -371,12 +403,39 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
         for (const status of value.statuses) {
           await handleStatusUpdate(status, statusAccountId);
         }
+        await recordWebhookLog(supabaseAdmin(), {
+          accountId: statusAccountId,
+          phoneNumberId: value.metadata?.phone_number_id ?? null,
+          field: change.field || 'messages',
+          eventType: 'status',
+          isTest:
+            isMetaTestPhoneNumberId(value.metadata?.phone_number_id) ||
+            !statusAccountId,
+          isDryRun: process.env.WHATSAPP_DRY_RUN === 'true',
+          status: statusAccountId ? 'processed' : 'ignored_unmatched',
+          summary: sanitizeWebhookSummary(change.field || 'messages', value),
+        });
       }
 
       // Handle incoming messages
       if (!value.messages || !value.contacts) continue;
 
       const phoneNumberId = value.metadata.phone_number_id;
+
+      // Isolate Meta Dashboard test placeholders before touching tenant data.
+      if (isMetaTestPhoneNumberId(phoneNumberId)) {
+        await recordWebhookLog(supabaseAdmin(), {
+          accountId: null,
+          phoneNumberId,
+          field: change.field || 'messages',
+          eventType: 'message',
+          isTest: true,
+          isDryRun: false,
+          status: 'ignored_unmatched',
+          summary: sanitizeWebhookSummary(change.field || 'messages', value),
+        });
+        continue;
+      }
 
       // Find user's config by phone_number_id. `.single()` returns
       // PGRST116 for both 0 rows AND ≥2 rows — distinguish them so
@@ -399,6 +458,16 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       if (!configRows || configRows.length === 0) {
         console.error('No config found for phone_number_id:', phoneNumberId);
+        await recordWebhookLog(supabaseAdmin(), {
+          accountId: null,
+          phoneNumberId,
+          field: change.field || 'messages',
+          eventType: 'message',
+          isTest: true,
+          isDryRun: false,
+          status: 'ignored_unmatched',
+          summary: sanitizeWebhookSummary(change.field || 'messages', value),
+        });
         continue;
       }
 
@@ -418,7 +487,27 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       const config = configRows[0];
 
+      // Dry-run mode: log sanitized webhook summary without mutating
+      // contacts/conversations/messages or firing automations/AI.
+      if (
+        config.dry_run_mode === true ||
+        process.env.WHATSAPP_DRY_RUN === 'true'
+      ) {
+        await recordWebhookLog(supabaseAdmin(), {
+          accountId: config.account_id,
+          phoneNumberId,
+          field: change.field || 'messages',
+          eventType: 'message',
+          isTest: false,
+          isDryRun: true,
+          status: 'dry_run',
+          summary: sanitizeWebhookSummary(change.field || 'messages', value),
+        });
+        continue;
+      }
+
       const decryptedAccessToken = decrypt(config.access_token);
+      const automationEnabled = config.messaging_automation_enabled !== false;
 
       for (let i = 0; i < value.messages.length; i++) {
         const message = value.messages[i];
@@ -438,9 +527,21 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
           // read before migration 039 lands would have it undefined,
           // and losing attachments is the failure mode worth avoiding.
-          config.mirror_inbound_media !== false
+          config.mirror_inbound_media !== false,
+          automationEnabled
         );
       }
+
+      await recordWebhookLog(supabaseAdmin(), {
+        accountId: config.account_id,
+        phoneNumberId,
+        field: change.field || 'messages',
+        eventType: 'message',
+        isTest: false,
+        isDryRun: false,
+        status: 'processed',
+        summary: sanitizeWebhookSummary(change.field || 'messages', value),
+      });
     }
   }
 }
@@ -625,7 +726,11 @@ async function processMessage(
   accessToken: string,
   // Per-account opt-out for the inbound-media mirror (migration 039).
   // See parseMessageContent for what it turns off.
-  mirrorMedia: boolean
+  mirrorMedia: boolean,
+  // Per-account opt-in for messaging automation (flows, automations,
+  // AI auto-reply). Defaults to false in migration 066 so automatic
+  // replies remain disabled until explicitly enabled.
+  automationEnabled = true
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -860,122 +965,124 @@ async function processMessage(
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
-  const flowResult = await dispatchInboundToFlows({
-    accountId,
-    userId: configOwnerUserId,
-    contactId: contactRecord.id,
-    conversationId: conversation.id,
-    message: interactiveReplyId
-      ? {
-          kind: 'interactive_reply',
-          reply_id: interactiveReplyId,
-          reply_title: contentText ?? '',
-          meta_message_id: message.id,
-        }
-      : {
-          kind: 'text',
-          text: contentText ?? message.text?.body ?? '',
-          meta_message_id: message.id,
-        },
-    isFirstInboundMessage,
-  });
-  const flowConsumed = flowResult.consumed;
+  if (automationEnabled) {
+    const flowResult = await dispatchInboundToFlows({
+      accountId,
+      userId: configOwnerUserId,
+      contactId: contactRecord.id,
+      conversationId: conversation.id,
+      message: interactiveReplyId
+        ? {
+            kind: 'interactive_reply',
+            reply_id: interactiveReplyId,
+            reply_title: contentText ?? '',
+            meta_message_id: message.id,
+          }
+        : {
+            kind: 'text',
+            text: contentText ?? message.text?.body ?? '',
+            meta_message_id: message.id,
+          },
+      isFirstInboundMessage,
+    });
+    const flowConsumed = flowResult.consumed;
 
-  // Fire any automations that react to this webhook event. All dispatches
-  // run here (not earlier) so the contact, conversation, and inbound
-  // message all exist before any step — including send_message — runs.
-  // Fire-and-forget: a slow or failing automation must not block the
-  // webhook's 200 OK response to Meta.
-  const inboundText = contentText ?? message.text?.body ?? '';
+    // Fire any automations that react to this webhook event. All dispatches
+    // run here (not earlier) so the contact, conversation, and inbound
+    // message all exist before any step — including send_message — runs.
+    // Fire-and-forget: a slow or failing automation must not block the
+    // webhook's 200 OK response to Meta.
+    const inboundText = contentText ?? message.text?.body ?? '';
 
-  // An automation parked at a "wait for reply" Send Buttons / Send List
-  // step takes this message as its reply — a tap or typed text — and
-  // continues from the step after the send. Like a Flow consuming the
-  // message, that suppresses the content-level triggers and AI reply
-  // below so the customer doesn't get a second bot answering. Runs
-  // BEFORE the trigger dispatch so the message that parks a run can
-  // never also resume it. Flows still win: only checked if no flow
-  // consumed the message. Never throws.
-  const automationConsumed = flowConsumed
-    ? false
-    : await resumeAwaitingReply({
+    // An automation parked at a "wait for reply" Send Buttons / Send List
+    // step takes this message as its reply — a tap or typed text — and
+    // continues from the step after the send. Like a Flow consuming the
+    // message, that suppresses the content-level triggers and AI reply
+    // below so the customer doesn't get a second bot answering. Runs
+    // BEFORE the trigger dispatch so the message that parks a run can
+    // never also resume it. Flows still win: only checked if no flow
+    // consumed the message. Never throws.
+    const automationConsumed = flowConsumed
+      ? false
+      : await resumeAwaitingReply({
+          accountId,
+          contactId: contactRecord.id,
+          context: {
+            message_text: inboundText,
+            conversation_id: conversation.id,
+            interactive_reply_id: interactiveReplyId ?? undefined,
+          },
+        });
+    const contentConsumed = flowConsumed || automationConsumed;
+
+    const automationTriggers: (
+      | 'new_contact_created'
+      | 'first_inbound_message'
+      | 'new_message_received'
+      | 'keyword_match'
+      | 'interactive_reply'
+    )[] = [];
+    // Content-level triggers are suppressed when a flow or a waiting
+    // automation consumed the message — see the comment blocks above.
+    if (!contentConsumed) {
+      automationTriggers.push('new_message_received', 'keyword_match');
+      // Interactive tap → fire the interactive_reply trigger too (only
+      // meaningful when a button/list reply actually arrived). Enables
+      // automation-only chained menus; when a Flow owns the menu it will
+      // have consumed the reply and this is skipped.
+      if (interactiveReplyId) {
+        automationTriggers.push('interactive_reply');
+      }
+    }
+    // new_contact_created fires only when the webhook just auto-created the
+    // contact row. first_inbound_message fires whenever this is the contact's
+    // first-ever customer-sent message — a superset that also catches
+    // manually-imported contacts sending for the first time. We dispatch both
+    // so users can pick whichever semantic they want; an automation that
+    // listens to only one trigger runs only when that trigger matches.
+    if (contactOutcome.wasCreated)
+      automationTriggers.unshift('new_contact_created');
+    if (isFirstInboundMessage)
+      automationTriggers.unshift('first_inbound_message');
+    // Awaited — not fire-and-forget. We're inside the route's `after()`
+    // block, which only keeps the function alive for promises it can see, so
+    // a detached dispatch can be frozen part-way through: the log row is
+    // inserted, then the steps never run. That is issue #301's failure mode
+    // recurring one level down, and it's what issue #409 reported as runs
+    // logging zero steps. `runAutomationsForTrigger` owns its own try/catch
+    // and never throws; the `.catch` is belt-and-braces so one trigger
+    // type's failure can't skip the rest of the loop.
+    for (const triggerType of automationTriggers) {
+      await runAutomationsForTrigger({
         accountId,
+        triggerType,
         contactId: contactRecord.id,
         context: {
           message_text: inboundText,
           conversation_id: conversation.id,
+          // Only set on interactive taps; drives the interactive_reply
+          // trigger's exact-id match.
           interactive_reply_id: interactiveReplyId ?? undefined,
         },
-      });
-  const contentConsumed = flowConsumed || automationConsumed;
-
-  const automationTriggers: (
-    | 'new_contact_created'
-    | 'first_inbound_message'
-    | 'new_message_received'
-    | 'keyword_match'
-    | 'interactive_reply'
-  )[] = [];
-  // Content-level triggers are suppressed when a flow or a waiting
-  // automation consumed the message — see the comment blocks above.
-  if (!contentConsumed) {
-    automationTriggers.push('new_message_received', 'keyword_match');
-    // Interactive tap → fire the interactive_reply trigger too (only
-    // meaningful when a button/list reply actually arrived). Enables
-    // automation-only chained menus; when a Flow owns the menu it will
-    // have consumed the reply and this is skipped.
-    if (interactiveReplyId) {
-      automationTriggers.push('interactive_reply');
+      }).catch((err) => console.error('[automations] dispatch failed:', err));
     }
-  }
-  // new_contact_created fires only when the webhook just auto-created the
-  // contact row. first_inbound_message fires whenever this is the contact's
-  // first-ever customer-sent message — a superset that also catches
-  // manually-imported contacts sending for the first time. We dispatch both
-  // so users can pick whichever semantic they want; an automation that
-  // listens to only one trigger runs only when that trigger matches.
-  if (contactOutcome.wasCreated)
-    automationTriggers.unshift('new_contact_created');
-  if (isFirstInboundMessage)
-    automationTriggers.unshift('first_inbound_message');
-  // Awaited — not fire-and-forget. We're inside the route's `after()`
-  // block, which only keeps the function alive for promises it can see, so
-  // a detached dispatch can be frozen part-way through: the log row is
-  // inserted, then the steps never run. That is issue #301's failure mode
-  // recurring one level down, and it's what issue #409 reported as runs
-  // logging zero steps. `runAutomationsForTrigger` owns its own try/catch
-  // and never throws; the `.catch` is belt-and-braces so one trigger
-  // type's failure can't skip the rest of the loop.
-  for (const triggerType of automationTriggers) {
-    await runAutomationsForTrigger({
-      accountId,
-      triggerType,
-      contactId: contactRecord.id,
-      context: {
-        message_text: inboundText,
-        conversation_id: conversation.id,
-        // Only set on interactive taps; drives the interactive_reply
-        // trigger's exact-id match.
-        interactive_reply_id: interactiveReplyId ?? undefined,
-      },
-    }).catch((err) => console.error('[automations] dispatch failed:', err));
-  }
 
-  // AI auto-reply. Runs only for plain-text inbound the deterministic
-  // flow runner did NOT consume (flows win over the LLM), and only when
-  // the account has enabled it. Awaited inside `after()` (same reason as
-  // the webhook dispatch below); `dispatchInboundToAiReply` owns its
-  // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
-    await dispatchInboundToAiReply({
-      accountId,
-      conversationId: conversation.id,
-      contactId: contactRecord.id,
-      configOwnerUserId,
-      // Lets the bot show "typing…" (and mark the message read) while
-      // the reply is generated.
-      inboundMessageId: message.id,
-    });
+    // AI auto-reply. Runs only for plain-text inbound the deterministic
+    // flow runner did NOT consume (flows win over the LLM), and only when
+    // the account has enabled it. Awaited inside `after()` (same reason as
+    // the webhook dispatch below); `dispatchInboundToAiReply` owns its
+    // eligibility gates + try/catch and never throws.
+    if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+      await dispatchInboundToAiReply({
+        accountId,
+        conversationId: conversation.id,
+        contactId: contactRecord.id,
+        configOwnerUserId,
+        // Lets the bot show "typing…" (and mark the message read) while
+        // the reply is generated.
+        inboundMessageId: message.id,
+      });
+    }
   }
 
   // message.received webhook (public API). Awaited — not fire-and-forget

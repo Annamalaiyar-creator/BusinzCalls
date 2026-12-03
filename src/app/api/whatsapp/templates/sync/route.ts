@@ -30,8 +30,7 @@ const t = getT('Api');
  * they remain visible so the user can notice drift and clean up.
  */
 
-const META_API_VERSION = 'v21.0';
-const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`;
+import { getMetaGraphApiBase } from '@/lib/whatsapp/api-version';
 
 interface MetaButton {
   type: string;
@@ -179,7 +178,7 @@ export async function POST() {
 
     const metaTemplates: MetaTemplate[] = [];
     let nextUrl: string | null =
-      `${META_API_BASE}/${config.waba_id}/message_templates?limit=100&fields=id,name,language,status,category,components,quality_score`;
+      `${getMetaGraphApiBase()}/${config.waba_id}/message_templates?limit=100&fields=id,name,language,status,category,components,quality_score`;
     const PAGE_CAP = 20;
     let pageCount = 0;
 

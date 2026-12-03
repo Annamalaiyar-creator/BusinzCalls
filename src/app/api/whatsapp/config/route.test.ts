@@ -113,7 +113,7 @@ const meta = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/whatsapp/meta-api', () => meta);
 
-import { DELETE, GET, POST } from './route';
+import { DELETE, GET, PATCH, POST } from './route';
 import { __resetRateLimitForTests } from '@/lib/rate-limit';
 
 function saveConfig(overrides: Record<string, unknown> = {}) {
@@ -300,9 +300,56 @@ describe('GET /api/whatsapp/config', () => {
     });
     expect(body.config).not.toHaveProperty('access_token');
     expect(body.config).not.toHaveProperty('verify_token');
+    expect(body.status_breakdown).toMatchObject({
+      api_credentials: 'valid',
+      phone_number_access: 'ok',
+      phone_registration_status: 'unverified',
+      webhook_verification: 'configured',
+      calling_readiness: 'disabled',
+    });
     expect(JSON.stringify(body)).not.toContain('plaintext-token');
     expect(JSON.stringify(body)).not.toContain('enc-token');
     expect(JSON.stringify(body)).not.toContain('enc-verify-token');
+  });
+});
+
+describe('PATCH /api/whatsapp/config', () => {
+  it('updates independent operational flags without touching tokens or Meta', async () => {
+    callerRole = 'admin';
+    const res = await PATCH(
+      new Request('http://localhost/api/whatsapp/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messaging_automation_enabled: false,
+          voice_calling_enabled: false,
+          dry_run_mode: true,
+        }),
+      })
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(metaCallCount()).toBe(0);
+    expect(configUpdates).toHaveLength(1);
+    expect(configUpdates[0]).toMatchObject({
+      messaging_automation_enabled: false,
+      voice_calling_enabled: false,
+      dry_run_mode: true,
+    });
+  });
+
+  it('rejects non-admin roles', async () => {
+    callerRole = 'agent';
+    const res = await PATCH(
+      new Request('http://localhost/api/whatsapp/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run_mode: true }),
+      })
+    );
+    expect(res.status).toBe(403);
   });
 });
 

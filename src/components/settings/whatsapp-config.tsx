@@ -47,8 +47,34 @@ type SanitizedWhatsAppConfig = {
   subscribed_apps_at: string | null;
   last_registration_error: string | null;
   mirror_inbound_media: boolean;
+  messaging_automation_enabled: boolean;
+  voice_calling_enabled: boolean;
+  dry_run_mode: boolean;
   has_access_token: boolean;
   has_verify_token: boolean;
+};
+
+type StatusBreakdown = {
+  api_credentials: string;
+  phone_number_access: string;
+  messaging_account_access: string;
+  phone_registration_status: string;
+  webhook_verification: string;
+  webhook_event_delivery: string;
+  calling_readiness: string;
+};
+
+type WebhookLogEntry = {
+  id: string;
+  phone_number_id: string | null;
+  field: string;
+  api_version: string | null;
+  event_type: string;
+  is_test: boolean;
+  is_dry_run: boolean;
+  status: string;
+  summary: Record<string, unknown>;
+  created_at: string;
 };
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'unknown';
@@ -110,6 +136,12 @@ export function WhatsAppConfig() {
   const [saveFailure, setSaveFailure] = useState<MetaFailure | null>(null);
   const [wabaSubscription, setWabaSubscription] =
     useState<WabaSubscription | null>(null);
+  const [statusBreakdown, setStatusBreakdown] =
+    useState<StatusBreakdown | null>(null);
+  const [graphApiVersion, setGraphApiVersion] = useState<string>('v21.0');
+  const [webhookLogs, setWebhookLogs] = useState<WebhookLogEntry[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [savingFlag, setSavingFlag] = useState<string | null>(null);
   // Guards against re-hydrating the form when the load effect below
   // re-runs for reasons unrelated to actually switching accounts —
   // e.g. Supabase's onAuthStateChange fires a token refresh (new
@@ -160,6 +192,23 @@ export function WhatsAppConfig() {
       ? `${window.location.origin}/api/whatsapp/webhook`
       : '';
 
+  const fetchWebhookLogs = useCallback(async () => {
+    setLoadingLogs(true);
+    try {
+      const res = await fetch('/api/whatsapp/webhook-logs', {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setWebhookLogs(Array.isArray(data.logs) ? data.logs : []);
+    } catch {
+      // Non-fatal: logs panel stays empty
+    } finally {
+      setLoadingLogs(false);
+    }
+  }, []);
+
   const fetchConfig = useCallback(async () => {
       setLoading(true);
       try {
@@ -171,6 +220,12 @@ export function WhatsAppConfig() {
         });
         const payload = await res.json();
         const safeConfig = (payload.config ?? null) as SanitizedWhatsAppConfig | null;
+        if (payload.graph_api_version) {
+          setGraphApiVersion(String(payload.graph_api_version));
+        }
+        setStatusBreakdown(
+          (payload.status_breakdown ?? null) as StatusBreakdown | null
+        );
 
         if (safeConfig) {
           setConfig(safeConfig);
@@ -182,6 +237,7 @@ export function WhatsAppConfig() {
           setPin('');
           setTokenEdited(false);
           setMirrorMedia(safeConfig.mirror_inbound_media !== false);
+          void fetchWebhookLogs();
         } else {
           setConfig(null);
           setPhoneNumberId('');
@@ -230,8 +286,38 @@ export function WhatsAppConfig() {
         setLoading(false);
       }
     },
-    [t]
+    [fetchWebhookLogs, t]
   );
+
+  async function handleToggleFlag(
+    key:
+      | 'messaging_automation_enabled'
+      | 'voice_calling_enabled'
+      | 'dry_run_mode',
+    next: boolean
+  ) {
+    if (!config || savingFlag) return;
+    const previous = config[key];
+    setConfig({ ...config, [key]: next });
+    setSavingFlag(key);
+    try {
+      const res = await fetch('/api/whatsapp/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [key]: next }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to update setting');
+      }
+      toast.success('Setting updated');
+    } catch (err) {
+      setConfig({ ...config, [key]: previous });
+      toast.error(err instanceof Error ? err.message : 'Failed to update');
+    } finally {
+      setSavingFlag(null);
+    }
+  }
 
   useEffect(() => {
     // Need both the auth session (`!authLoading`) AND the profile
@@ -643,11 +729,74 @@ export function WhatsAppConfig() {
               renderMetaDetails(statusMeta)}
           </Alert>
 
-          {/* Registration Status — the "is it actually live?" check.
-            Credentials being valid is necessary but not sufficient;
-            without a successful /register call the number won't
-            receive inbound events. Surface this dimension separately
-            so users don't trust a misleading green banner. */}
+          {/* Separated 7-Dimension Connection Status */}
+          {statusBreakdown && (
+            <Card>
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-foreground text-sm">
+                    Connection Diagnostics
+                  </CardTitle>
+                  <span className="text-muted-foreground rounded bg-muted px-2 py-0.5 font-mono text-[11px]">
+                    Outbound Graph API: {graphApiVersion} · Webhook: v27.0
+                  </span>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {[
+                    ['API Credentials', statusBreakdown.api_credentials],
+                    ['Phone Number Access', statusBreakdown.phone_number_access],
+                    [
+                      'Messaging Account Access',
+                      statusBreakdown.messaging_account_access,
+                    ],
+                    [
+                      'Phone Registration Status',
+                      statusBreakdown.phone_registration_status,
+                    ],
+                    ['Webhook Verification', statusBreakdown.webhook_verification],
+                    [
+                      'Webhook Event Delivery',
+                      statusBreakdown.webhook_event_delivery,
+                    ],
+                    ['Calling Readiness', statusBreakdown.calling_readiness],
+                  ].map(([label, val]) => {
+                    const ok =
+                      val === 'valid' ||
+                      val === 'ok' ||
+                      val === 'registered_locally' ||
+                      val === 'active_on_meta' ||
+                      val === 'configured' ||
+                      val === 'active';
+                    const err = val === 'corrupted' || val === 'invalid' || val === 'error';
+                    return (
+                      <div
+                        key={label}
+                        className="border-border flex items-center justify-between rounded-md border px-3 py-1.5 text-xs"
+                      >
+                        <span className="text-muted-foreground">{label}</span>
+                        <span
+                          className={
+                            'font-mono font-medium ' +
+                            (ok
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : err
+                                ? 'text-red-700 dark:text-red-400'
+                                : 'text-amber-700 dark:text-amber-400')
+                          }
+                        >
+                          {val}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Registration Status — never treat phone lookup alone as proof of registration */}
           {config && (
             <Alert
               className={
@@ -671,7 +820,9 @@ export function WhatsAppConfig() {
                         : 'text-amber-700 dark:text-amber-200')
                     }
                   >
-                    {isRegistered ? t('registered') : t('notRegistered')}
+                    {isRegistered
+                      ? t('registered')
+                      : 'Registration status unverified'}
                   </AlertTitle>
                 </div>
                 <Button
@@ -709,7 +860,11 @@ export function WhatsAppConfig() {
                     . {t('retryHint')}
                   </>
                 ) : (
-                  <>{t('noRegistrationHint')}</>
+                  <>
+                    Meta registration cannot be independently confirmed from
+                    local records (phone number lookup alone does not verify
+                    inbound registration).
+                  </>
                 )}
               </AlertDescription>
 
@@ -980,6 +1135,150 @@ export function WhatsAppConfig() {
                     aria-label={t('mirrorInbound')}
                   />
                 </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Independent Controls: Messaging Automation, Voice Calling, Dry-Run */}
+          {config && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-foreground">
+                  Automation &amp; Calling Controls
+                </CardTitle>
+                <CardDescription className="text-muted-foreground">
+                  Independent safety switches for auto-replies, voice calling,
+                  and webhook dry-run testing.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
+                  <div>
+                    <p className="text-foreground text-sm font-medium">
+                      Messaging Automation (Auto-Replies)
+                    </p>
+                    <p className="text-muted-foreground text-xs">
+                      When off, inbound messages are saved to the inbox without
+                      triggering Flows, Automations, or AI replies.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={config.messaging_automation_enabled}
+                    onCheckedChange={(v) =>
+                      handleToggleFlag('messaging_automation_enabled', v)
+                    }
+                    disabled={savingFlag !== null || !canEditSettings}
+                    aria-label="Messaging Automation"
+                  />
+                </div>
+
+                <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
+                  <div>
+                    <p className="text-foreground text-sm font-medium">
+                      Voice Calling
+                    </p>
+                    <p className="text-muted-foreground text-xs">
+                      Keep disabled until WhatsApp Calling API and WebRTC media
+                      handling are configured.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={config.voice_calling_enabled}
+                    onCheckedChange={(v) =>
+                      handleToggleFlag('voice_calling_enabled', v)
+                    }
+                    disabled={savingFlag !== null || !canEditSettings}
+                    aria-label="Voice Calling"
+                  />
+                </div>
+
+                <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
+                  <div>
+                    <p className="text-foreground text-sm font-medium">
+                      Webhook Dry-Run Mode
+                    </p>
+                    <p className="text-muted-foreground text-xs">
+                      Logs sanitized webhook payloads without creating contacts,
+                      messages, or triggering replies.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={config.dry_run_mode}
+                    onCheckedChange={(v) => handleToggleFlag('dry_run_mode', v)}
+                    disabled={savingFlag !== null || !canEditSettings}
+                    aria-label="Webhook Dry-Run Mode"
+                  />
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Sanitized Webhook Event Logs */}
+          {config && (
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-foreground">
+                      Recent Webhook Events (Sanitized)
+                    </CardTitle>
+                    <CardDescription className="text-muted-foreground">
+                      Structural metadata only — no customer message bodies or
+                      secrets.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={fetchWebhookLogs}
+                    disabled={loadingLogs}
+                  >
+                    {loadingLogs ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="size-3.5" />
+                    )}
+                    Refresh
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {webhookLogs.length === 0 ? (
+                  <p className="text-muted-foreground text-xs">
+                    No webhook events recorded yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {webhookLogs.slice(0, 10).map((log) => (
+                      <div
+                        key={log.id}
+                        className="border-border flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="bg-muted rounded px-1.5 py-0.5 font-mono">
+                            {log.field}
+                          </span>
+                          <span className="text-foreground font-medium">
+                            {log.status}
+                          </span>
+                          {log.is_dry_run && (
+                            <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
+                              dry-run
+                            </span>
+                          )}
+                          {log.is_test && (
+                            <span className="rounded bg-blue-500/10 px-1.5 py-0.5 text-blue-700 dark:text-blue-400">
+                              test
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-muted-foreground font-mono text-[11px]">
+                          {new Date(log.created_at).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}
