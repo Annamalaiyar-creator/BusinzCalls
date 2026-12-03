@@ -141,10 +141,13 @@ for h in hosts:
         print('--add-host=' + h + ':127.0.0.1')
 ")"
 
+# Pick a free loopback-only port on 127.0.0.1 (never public) for host curl auth test
+TEST_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+
 # Create isolated Kong container BEFORE starting so all SSL & config files are in place at boot
 KONG_IMG="$(docker inspect --format '{{.Config.Image}}' "$KONG_CONTAINER")" || die "Failed to inspect Kong image"
 # shellcheck disable=SC2086
-docker create --name "$TEST_KONG" --network none $ADD_HOSTS --env-file "$KONG_ENV_FILE" \
+docker create --name "$TEST_KONG" -p "127.0.0.1:${TEST_PORT}:8000" $ADD_HOSTS --env-file "$KONG_ENV_FILE" \
   -e KONG_DATABASE=off -e "KONG_DECLARATIVE_CONFIG=${KONG_CFG_PATH}" \
   "$KONG_IMG" >/dev/null || die "Failed to create isolated Kong container"
 
@@ -188,10 +191,10 @@ else
   die "Isolated Kong config validation failed (see sanitized diagnostics above)"
 fi
 
-# Verify replacement key auth vs old key rejection inside running isolated container
+# Verify replacement key auth vs old key rejection via loopback-only port
 NEW_SECRET_TEST="$(grep '^SUPABASE_SERVICE_ROLE_KEY=' "$KEYS_STAGE" | cut -d= -f2-)"
-ISO_OLD_CODE="$(docker exec "$TEST_KONG" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'apikey: ${OLD_SECRET}' http://127.0.0.1:8000/rest/v1/ || true")"
-ISO_NEW_CODE="$(docker exec "$TEST_KONG" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'apikey: ${NEW_SECRET_TEST}' http://127.0.0.1:8000/rest/v1/ || true")"
+ISO_OLD_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "apikey: ${OLD_SECRET}" -H "Authorization: Bearer ${OLD_SECRET}" "http://127.0.0.1:${TEST_PORT}/rest/v1/" || true)"
+ISO_NEW_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "apikey: ${NEW_SECRET_TEST}" -H "Authorization: Bearer ${NEW_SECRET_TEST}" "http://127.0.0.1:${TEST_PORT}/rest/v1/" || true)"
 unset NEW_SECRET_TEST
 
 # In isolated --network none container, auth passes Kong and hits upstream 502/503/500 (not 401/403); old key must be 401/403
