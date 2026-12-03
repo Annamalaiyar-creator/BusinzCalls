@@ -1,0 +1,273 @@
+import crypto from 'node:crypto';
+import { cookies } from 'next/headers';
+import { and, eq, gt, isNull } from 'drizzle-orm';
+import { getDb, query, schema } from '@/lib/db';
+
+export const SESSION_COOKIE_NAME = 'bc_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+export type NativeRole = 'owner' | 'admin' | 'agent' | 'viewer';
+
+const ROLE_RANK: Record<NativeRole, number> = {
+  viewer: 0,
+  agent: 1,
+  admin: 2,
+  owner: 3,
+};
+
+export interface NativeSessionContext {
+  sessionId: string;
+  userId: string;
+  email: string;
+  accountId: string;
+  role: NativeRole;
+  fullName: string | null;
+}
+
+function getSessionSecret(): string {
+  const secret = process.env.AUTH_SESSION_SECRET || process.env.ENCRYPTION_KEY;
+  if (!secret || secret.length < 32) {
+    throw new Error('AUTH_SESSION_SECRET (or 64-char ENCRYPTION_KEY) is required.');
+  }
+  return secret;
+}
+
+export function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export function signSessionCookie(rawToken: string): string {
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(rawToken)
+    .digest('base64url');
+  return `${rawToken}.${sig}`;
+}
+
+export function verifySignedSessionCookie(cookieValue: string): string | null {
+  const dot = cookieValue.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const rawToken = cookieValue.slice(0, dot);
+  const sig = cookieValue.slice(dot + 1);
+  if (!rawToken || !sig) return null;
+
+  const expected = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(rawToken)
+    .digest('base64url');
+
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+  return rawToken;
+}
+
+export async function createNativeSession(params: {
+  userId: string;
+  accountId: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<{ sessionId: string; cookieValue: string; expiresAt: Date }> {
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+  const db = getDb();
+  const [inserted] = await db
+    .insert(schema.userSessions)
+    .values({
+      userId: params.userId,
+      accountId: params.accountId,
+      tokenHash,
+      ipAddress: params.ipAddress ?? null,
+      userAgent: params.userAgent ?? null,
+      expiresAt,
+    })
+    .returning({ id: schema.userSessions.id });
+
+  return {
+    sessionId: inserted.id,
+    cookieValue: signSessionCookie(rawToken),
+    expiresAt,
+  };
+}
+
+/**
+ * Always verifies BOTH the signed cookie AND the backing PostgreSQL
+ * `user_sessions` row (`revoked_at IS NULL AND expires_at > now()`).
+ * Never trusts cookie signature alone.
+ */
+export async function getActiveNativeSession(
+  rawCookie?: string | null
+): Promise<NativeSessionContext | null> {
+  let cookieVal = rawCookie;
+  if (cookieVal === undefined) {
+    const store = await cookies();
+    cookieVal = store.get(SESSION_COOKIE_NAME)?.value ?? null;
+  }
+  if (!cookieVal) return null;
+
+  const rawToken = verifySignedSessionCookie(cookieVal);
+  if (!rawToken) return null;
+
+  const tokenHash = hashToken(rawToken);
+  const res = await query<{
+    session_id: string;
+    user_id: string;
+    email: string;
+    account_id: string;
+    account_role: string;
+    full_name: string | null;
+  }>(
+    `SELECT
+       s.id AS session_id,
+       u.id AS user_id,
+       u.email,
+       s.account_id,
+       p.account_role,
+       p.full_name
+     FROM public.user_sessions s
+     JOIN public.users u ON u.id = s.user_id
+     JOIN public.profiles p ON p.user_id = u.id AND p.account_id = s.account_id
+     WHERE s.token_hash = $1
+       AND s.revoked_at IS NULL
+       AND s.expires_at > now()
+     LIMIT 1`,
+    [tokenHash]
+  );
+
+  const row = res.rows[0];
+  if (!row) return null;
+
+  const role = (['owner', 'admin', 'agent', 'viewer'].includes(row.account_role)
+    ? row.account_role
+    : 'viewer') as NativeRole;
+
+  return {
+    sessionId: row.session_id,
+    userId: row.user_id,
+    email: row.email,
+    accountId: row.account_id,
+    role,
+    fullName: row.full_name,
+  };
+}
+
+export function hasRequiredRole(
+  actual: NativeRole,
+  minimum: NativeRole
+): boolean {
+  return ROLE_RANK[actual] >= ROLE_RANK[minimum];
+}
+
+export async function revokeNativeSession(
+  sessionId: string,
+  userId: string
+): Promise<boolean> {
+  const db = getDb();
+  const updated = await db
+    .update(schema.userSessions)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(schema.userSessions.id, sessionId),
+        eq(schema.userSessions.userId, userId),
+        isNull(schema.userSessions.revokedAt)
+      )
+    )
+    .returning({ id: schema.userSessions.id });
+  return updated.length > 0;
+}
+
+export async function revokeAllUserSessions(userId: string): Promise<void> {
+  const db = getDb();
+  await db
+    .update(schema.userSessions)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(schema.userSessions.userId, userId),
+        isNull(schema.userSessions.revokedAt)
+      )
+    );
+}
+
+export async function createPasswordReset(email: string): Promise<{
+  rawToken: string;
+  expiresAt: Date;
+} | null> {
+  const normalized = email.trim().toLowerCase();
+  const db = getDb();
+  const [user] = await db
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .where(eq(schema.users.email, normalized))
+    .limit(1);
+
+  if (!user) return null;
+
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + RESET_TTL_MS);
+
+  await db.insert(schema.passwordResetTokens).values({
+    userId: user.id,
+    tokenHash,
+    expiresAt,
+  });
+
+  return { rawToken, expiresAt };
+}
+
+export async function consumePasswordReset(
+  rawToken: string,
+  newPasswordHash: string
+): Promise<boolean> {
+  const tokenHash = hashToken(rawToken);
+  const db = getDb();
+  const now = new Date();
+
+  const [row] = await db
+    .select({
+      id: schema.passwordResetTokens.id,
+      userId: schema.passwordResetTokens.userId,
+    })
+    .from(schema.passwordResetTokens)
+    .where(
+      and(
+        eq(schema.passwordResetTokens.tokenHash, tokenHash),
+        isNull(schema.passwordResetTokens.usedAt),
+        gt(schema.passwordResetTokens.expiresAt, now)
+      )
+    )
+    .limit(1);
+
+  if (!row) return false;
+
+  await db
+    .update(schema.passwordResetTokens)
+    .set({ usedAt: now })
+    .where(eq(schema.passwordResetTokens.id, row.id));
+
+  await db
+    .update(schema.users)
+    .set({ passwordHash: newPasswordHash, updatedAt: now })
+    .where(eq(schema.users.id, row.userId));
+
+  // Revoke all existing sessions on password reset
+  await revokeAllUserSessions(row.userId);
+  return true;
+}
+
+export function sessionCookieOptions(expiresAt: Date) {
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    expires: expiresAt,
+  };
+}
