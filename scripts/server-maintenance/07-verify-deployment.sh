@@ -41,7 +41,7 @@ SAFETY_BAD="$(docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres -At -c
 [[ "$SAFETY_BAD" == "0" ]] && pass "All whatsapp_config rows have automation=false, calling=false, dry_run=true" || fail "Non-compliant safety flags on ${SAFETY_BAD} row(s)"
 
 # 5. PM2 & HRMS health
-if pm2 jlist | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.exit(d.some(p=>p.name==='${PM2_APP}' && p.pm2_env?.status==='online')?0:1)"; then
+if pm2_is_online "$PM2_APP"; then
   pass "PM2 '${PM2_APP}' is online"
 else
   fail "PM2 '${PM2_APP}' is not online"

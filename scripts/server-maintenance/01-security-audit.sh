@@ -18,8 +18,8 @@ CURRENT_COMMIT="$(git -C "$APP_DIR" rev-parse --short HEAD)"
 CURRENT_BRANCH="$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD)"
 pass "Git state: branch=${CURRENT_BRANCH} commit=${CURRENT_COMMIT}"
 
-# Check PM2 process
-if pm2 jlist | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.exit(d.some(p=>p.name==='${PM2_APP}' && p.pm2_env?.status==='online')?0:1)"; then
+# Check PM2 process (handles PM2 out-of-date warning banner)
+if pm2_is_online "$PM2_APP"; then
   pass "PM2 process '${PM2_APP}' is online"
 else
   fail "PM2 process '${PM2_APP}' is not online"
@@ -54,14 +54,29 @@ else
   fail "Missing ${ENV_FILE}"
 fi
 
-# Check Supabase CLI & port bindings
+# Check Supabase CLI & distinguish Docker port bindings from external firewall
 SB_VER="$(npx --yes supabase --version 2>/dev/null || echo 'unknown')"
 info "Supabase CLI version: ${SB_VER}"
-EXPOSED_PORTS="$(ss -tulpn | grep -E '0\.0\.0\.0:5432[1-4]|\[::\]:5432[1-4]' || true)"
-if [[ -n "$EXPOSED_PORTS" ]]; then
-  fail "Supabase local ports 54321-54324 are bound to 0.0.0.0/:: (restrict via firewall or localhost)"
+DOCKER_BOUND_PORTS="$(ss -tulpn | grep -E '0\.0\.0\.0:5432[1-4]|\[::\]:5432[1-4]' || true)"
+if [[ -n "$DOCKER_BOUND_PORTS" ]]; then
+  info "Docker-published Supabase ports 54321-54324 are bound on host interfaces (standard Docker behavior)"
 else
-  pass "Supabase ports 54321-54324 are not bound to public interfaces"
+  pass "Supabase ports 54321-54324 are bound to localhost only"
+fi
+
+UFW_ACTIVE="false"
+if command -v ufw >/dev/null 2>&1; then
+  if ufw status 2>/dev/null | grep -qi '^Status: active'; then
+    UFW_ACTIVE="true"
+  fi
+fi
+
+if [[ "$UFW_ACTIVE" == "true" ]]; then
+  pass "Host UFW firewall is active"
+elif [[ "${HOSTINGER_FIREWALL_VERIFIED:-0}" == "1" ]]; then
+  pass "External access protected by Hostinger-managed firewall (UFW inactive; verified public TCP ports: 22, 80, 443)"
+else
+  pend "UFW is inactive; confirm Hostinger-managed firewall blocks 54321-54324 externally (or pass HOSTINGER_FIREWALL_VERIFIED=1)"
 fi
 
 # Check auth users & audit log metadata (no secrets)

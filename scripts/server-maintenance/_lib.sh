@@ -76,6 +76,22 @@ require_db_container() {
   docker ps --format '{{.Names}}' | grep -qx "$DB_CONTAINER" || die "Database container not running: $DB_CONTAINER"
 }
 
+# Parse `pm2 jlist` safely even when PM2 prints an out-of-date daemon
+# warning banner before the JSON array.
+pm2_is_online() {
+  local app_name="$1"
+  local raw
+  raw="$(pm2 jlist 2>/dev/null || true)"
+  PM2_RAW="$raw" PM2_TARGET="$app_name" node -e '
+    const raw = process.env.PM2_RAW || "";
+    const idx = raw.indexOf("[");
+    if (idx === -1) process.exit(1);
+    const list = JSON.parse(raw.slice(idx));
+    const ok = list.some((p) => p.name === process.env.PM2_TARGET && p.pm2_env && p.pm2_env.status === "online");
+    process.exit(ok ? 0 : 1);
+  '
+}
+
 confirm_action() {
   local prompt="$1"
   if [[ "$DRY_RUN" == true ]]; then

@@ -129,6 +129,11 @@ if [[ "$DRY_RUN" == true ]]; then
 fi
 
 confirm_action "Stop PM2 '${PM2_APP}', re-encrypt all 6 credential columns in '${DB_CONTAINER}', and update '${ENV_FILE}'?"
+on_rot_err() {
+  fail "Rotation aborted; '${PM2_APP}' may be stopped. Inspect ${REPORT_FILE} and ${KEY_DIR} before restarting."
+}
+trap on_rot_err ERR
+
 pm2 stop "$PM2_APP"
 pass "Stopped PM2 '${PM2_APP}' to prevent concurrent credential writes"
 
