@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 04-rotate-supabase-keys.sh — Rotate sb_secret_ / sb_publishable_ keys in Kong + .env.local
-# with isolated Kong verification, gateway rejection checks, and safe rollback backup.
+# with isolated Kong plugin/auth validation, sanitized diagnostics, and systemd persistence.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_lib.sh
@@ -31,7 +31,6 @@ OLD_SECRET="$(grep -E '^SUPABASE_SERVICE_ROLE_KEY=' "$ENV_FILE" | head -n1 | cut
 OLD_PUB="$(grep -E '^NEXT_PUBLIC_SUPABASE_ANON_KEY=' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
 [[ -n "$OLD_SECRET" && -n "$OLD_PUB" ]] || die "Missing SUPABASE_SERVICE_ROLE_KEY or NEXT_PUBLIC_SUPABASE_ANON_KEY in ${ENV_FILE}"
 
-# Inspect Kong mount persistence
 KONG_MOUNTS="$(docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$KONG_CONTAINER")" || die "Failed to inspect mounts on ${KONG_CONTAINER}"
 info "Kong mounts: ${KONG_MOUNTS:-none}"
 
@@ -43,12 +42,21 @@ chmod 700 "$BACKUP_DIR"
 TS="$(date -u +%Y%m%d_%H%M%S)"
 KONG_BAK="${BACKUP_DIR}/kong_${TS}.yml"
 KONG_NEW="${BACKUP_DIR}/kong_new_${TS}.yml"
+KONG_ENV_FILE="${BACKUP_DIR}/kong_test_env_${TS}.env"
 ENV_BAK="${BACKUP_DIR}/env_sb_${TS}.env"
 KEYS_STAGE="${BACKUP_DIR}/supabase_keys_${TS}.env"
 TEST_KONG="businzcalls_kong_rot_test_${TS}"
 
+sanitize_output() {
+  sed -E 's/sb_secret_[A-Za-z0-9_-]+/sb_secret_[REDACTED]/g; s/sb_publishable_[A-Za-z0-9_-]+/sb_publishable_[REDACTED]/g; s/eyJ[A-Za-z0-9._-]+/[JWT_REDACTED]/g'
+}
+
 cleanup_kong_test() {
   docker rm -f "$TEST_KONG" >/dev/null 2>&1 || true
+  rm -f "$KONG_ENV_FILE"
+  if [[ "$DRY_RUN" == true ]]; then
+    rm -f "$KONG_NEW" "$KEYS_STAGE"
+  fi
 }
 trap cleanup_kong_test EXIT
 
@@ -56,7 +64,6 @@ docker cp "${KONG_CONTAINER}:${KONG_CFG_PATH}" "$KONG_BAK" || die "Failed to cop
 chmod 600 "$KONG_BAK"
 pass "Backed up Kong config to ${KONG_BAK}"
 
-# Count key references locally on the host copy (avoids missing binaries in Kong container)
 COUNTS="$(OLD_SECRET="$OLD_SECRET" OLD_PUB="$OLD_PUB" KONG_BAK="$KONG_BAK" python3 - <<'PY'
 import os, pathlib
 cfg = pathlib.Path(os.environ['KONG_BAK']).read_text()
@@ -80,9 +87,8 @@ fs.writeFileSync('${KEYS_STAGE}',
   { mode: 0o600 }
 );
 EOF
-pass "Generated replacement sb_secret_ and sb_publishable_ keys in ${KEYS_STAGE}"
+pass "Generated replacement sb_secret_ and sb_publishable_ keys"
 
-# Build updated kong.yml replacing old keys with new keys
 OLD_SECRET="$OLD_SECRET" OLD_PUB="$OLD_PUB" KEYS_STAGE="$KEYS_STAGE" KONG_BAK="$KONG_BAK" KONG_NEW="$KONG_NEW" python3 - <<'PY'
 import os, pathlib
 keys = dict(line.split('=', 1) for line in pathlib.Path(os.environ['KEYS_STAGE']).read_text().splitlines() if '=' in line)
@@ -95,52 +101,132 @@ out = pathlib.Path(os.environ['KONG_NEW'])
 out.write_text(updated)
 os.chmod(out, 0o600)
 PY
-pass "Prepared updated Kong config in ${KONG_NEW}"
+pass "Prepared updated Kong config"
 
-# Isolated Kong container validation (no published ports, validates syntax & reload)
+# Extract production Kong env vars (KONG_PLUGINS, KONG_DNS_ORDER, etc.) into temp env file
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$KONG_CONTAINER" | \
+  grep -E '^(KONG_|LUA_|PATH=)' > "$KONG_ENV_FILE" || true
+chmod 600 "$KONG_ENV_FILE"
+info "Extracted $(wc -l < "$KONG_ENV_FILE" | tr -d ' ') Kong runtime env var(s) for isolated test"
+
+# Isolated Kong container validation using exact production image, env, and declarative config
 KONG_IMG="$(docker inspect --format '{{.Config.Image}}' "$KONG_CONTAINER")" || die "Failed to inspect Kong image"
-docker run -d --name "$TEST_KONG" --network none -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG="$KONG_CFG_PATH" "$KONG_IMG" >/dev/null || die "Failed to start isolated Kong container"
+docker run -d --name "$TEST_KONG" --network none --env-file "$KONG_ENV_FILE" \
+  -e KONG_DATABASE=off -e "KONG_DECLARATIVE_CONFIG=${KONG_CFG_PATH}" \
+  "$KONG_IMG" >/dev/null || die "Failed to start isolated Kong container"
+
 docker cp "$KONG_NEW" "${TEST_KONG}:${KONG_CFG_PATH}" || die "Failed to copy config into isolated Kong container"
-if docker exec "$TEST_KONG" kong config parse "$KONG_CFG_PATH" >/dev/null 2>&1; then
-  pass "Isolated Kong container validated updated declarative config (${KONG_IMG})"
+
+PARSE_OUT=""
+if PARSE_OUT="$(docker exec "$TEST_KONG" kong config parse "$KONG_CFG_PATH" 2>&1)"; then
+  pass "Isolated Kong container validated declarative config (${KONG_IMG})"
 else
-  die "Isolated Kong config validation failed"
+  printf '%s\n' "$PARSE_OUT" | sanitize_output | head -n 20 | while IFS= read -r l; do info "kong parse: $l"; done
+  die "Isolated Kong config validation failed (see sanitized diagnostics above)"
 fi
+
+# Reload isolated Kong and verify replacement key auth vs old key rejection inside isolated container
+RELOAD_OUT=""
+if RELOAD_OUT="$(docker exec "$TEST_KONG" kong reload 2>&1)"; then
+  pass "Isolated Kong reloaded updated declarative config"
+else
+  printf '%s\n' "$RELOAD_OUT" | sanitize_output | head -n 20 | while IFS= read -r l; do info "kong reload: $l"; done
+  die "Isolated Kong reload failed"
+fi
+
+sleep 2
+NEW_SECRET_TEST="$(grep '^SUPABASE_SERVICE_ROLE_KEY=' "$KEYS_STAGE" | cut -d= -f2-)"
+ISO_OLD_CODE="$(docker exec "$TEST_KONG" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'apikey: ${OLD_SECRET}' http://127.0.0.1:8000/rest/v1/ || true")"
+ISO_NEW_CODE="$(docker exec "$TEST_KONG" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'apikey: ${NEW_SECRET_TEST}' http://127.0.0.1:8000/rest/v1/ || true")"
+unset NEW_SECRET_TEST
+
+# In isolated --network none container, auth passes Kong and hits upstream 502/503/500 (not 401/403); old key must be 401/403
+if [[ "$ISO_OLD_CODE" == "401" || "$ISO_OLD_CODE" == "403" ]]; then
+  pass "Isolated Kong rejected old service key (HTTP ${ISO_OLD_CODE})"
+else
+  die "Isolated Kong did not reject old service key (HTTP ${ISO_OLD_CODE})"
+fi
+if [[ "$ISO_NEW_CODE" != "401" && "$ISO_NEW_CODE" != "403" && -n "$ISO_NEW_CODE" && "$ISO_NEW_CODE" != "000" ]]; then
+  pass "Isolated Kong authenticated new service key (HTTP ${ISO_NEW_CODE}, upstream unreachable in --network none as expected)"
+else
+  die "Isolated Kong rejected or failed new service key (HTTP ${ISO_NEW_CODE})"
+fi
+
 docker rm -f "$TEST_KONG" >/dev/null 2>&1 || true
 
 if [[ "$DRY_RUN" == true ]]; then
-  rm -f "$KONG_NEW" "$KEYS_STAGE"
-  info "[dry-run] Isolated Kong validation passed; no production containers or .env.local modified"
+  info "[dry-run] Isolated Kong validation & auth test passed; no production services or .env.local modified"
   pass "Dry-run completed"
   exit 0
 fi
 
-confirm_action "Rotate sb_secret_/sb_publishable_ in '${KONG_CONTAINER}', update '${ENV_FILE}', rebuild '${APP_DIR}', and restart ONLY '${PM2_APP}'?"
+confirm_action "Rotate sb_secret_/sb_publishable_ in '${KONG_CONTAINER}', install systemd persistence, update '${ENV_FILE}', rebuild '${APP_DIR}', and restart ONLY '${PM2_APP}'?"
 
 cp "$ENV_FILE" "$ENV_BAK"
 chmod 600 "$ENV_BAK"
 
-# Apply updated kong.yml to production Kong and hot-reload (no container recreation)
-docker cp "$KONG_NEW" "${KONG_CONTAINER}:${KONG_CFG_PATH}"
+# Persist active rotated kong.yml in /etc/businzcalls/ and enforce via systemd timer/service
+mkdir -p /etc/businzcalls
+chmod 700 /etc/businzcalls
+cp "$KONG_NEW" /etc/businzcalls/kong.yml
+chmod 600 /etc/businzcalls/kong.yml
+
+cat > /etc/businzcalls/enforce-kong-keys.sh <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+TARGET="/etc/businzcalls/kong.yml"
+[ -f "\$TARGET" ] || exit 0
+docker ps --format '{{.Names}}' | grep -qx "${KONG_CONTAINER}" || exit 0
+WANT_SHA="\$(sha256sum "\$TARGET" | awk '{print \$1}')"
+HAVE_SHA="\$(docker exec "${KONG_CONTAINER}" sha256sum "${KONG_CFG_PATH}" 2>/dev/null | awk '{print \$1}' || true)"
+if [ "\$WANT_SHA" != "\$HAVE_SHA" ]; then
+  docker cp "\$TARGET" "${KONG_CONTAINER}:${KONG_CFG_PATH}"
+  docker exec "${KONG_CONTAINER}" kong reload >/dev/null
+fi
+EOF
+chmod 700 /etc/businzcalls/enforce-kong-keys.sh
+
+docker cp /etc/businzcalls/kong.yml "${KONG_CONTAINER}:${KONG_CFG_PATH}"
 docker exec "$KONG_CONTAINER" kong reload || die "Kong reload failed (restore ${KONG_BAK})"
 pass "Reloaded ${KONG_CONTAINER} with rotated API keys"
 
-# Save persistent reapply script in case `supabase stop && supabase start` regenerates kong.yml
-REAPPLY_SCRIPT="${BACKUP_DIR}/reapply-kong-keys.sh"
-cat > "$REAPPLY_SCRIPT" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-docker cp "${KONG_NEW}" "${KONG_CONTAINER}:${KONG_CFG_PATH}"
-docker exec "${KONG_CONTAINER}" kong reload
+if command -v systemctl >/dev/null 2>&1; then
+  cat > /etc/systemd/system/businzcalls-kong-keys.service <<'EOF'
+[Unit]
+Description=Enforce rotated BusinzCalls Supabase Kong API keys
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/etc/businzcalls/enforce-kong-keys.sh
 EOF
-chmod 700 "$REAPPLY_SCRIPT"
-info "Persistence note: Kong changes persist across container/VPS restarts; if you ever run 'supabase stop && supabase start', re-run ${REAPPLY_SCRIPT}"
+
+  cat > /etc/systemd/system/businzcalls-kong-keys.timer <<'EOF'
+[Unit]
+Description=Periodically verify rotated BusinzCalls Kong API keys
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl daemon-reload
+  systemctl enable --now businzcalls-kong-keys.timer
+  pass "Installed and enabled systemd persistence (businzcalls-kong-keys.timer)"
+else
+  pend "systemctl not available; re-run /etc/businzcalls/enforce-kong-keys.sh after container recreation"
+fi
 
 # Atomically update .env.local
 NEW_SECRET="$(grep '^SUPABASE_SERVICE_ROLE_KEY=' "$KEYS_STAGE" | cut -d= -f2-)"
 NEW_PUB="$(grep '^NEXT_PUBLIC_SUPABASE_ANON_KEY=' "$KEYS_STAGE" | cut -d= -f2-)"
 atomic_set_env_var "$ENV_FILE" "SUPABASE_SERVICE_ROLE_KEY" "$NEW_SECRET"
 atomic_set_env_var "$ENV_FILE" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "$NEW_PUB"
+rm -f "$KEYS_STAGE" "$KONG_NEW"
 pass "Atomically updated SUPABASE_SERVICE_ROLE_KEY and NEXT_PUBLIC_SUPABASE_ANON_KEY in ${ENV_FILE}"
 
 # Rebuild Next.js (inlines NEXT_PUBLIC_SUPABASE_ANON_KEY) and restart ONLY businzcalls-test
@@ -149,7 +235,7 @@ npm run build
 pm2 restart "$PM2_APP" --update-env
 pass "Rebuilt and restarted ONLY PM2 '${PM2_APP}'"
 
-# Verify OLD keys are rejected (401) and NEW keys work on local gateway + public /sb
+# Verify OLD keys are rejected (401/403) and NEW keys work on local gateway + public /sb
 LOCAL_OLD_CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "apikey: ${OLD_SECRET}" -H "Authorization: Bearer ${OLD_SECRET}" "http://127.0.0.1:54321/rest/v1/")"
 [[ "$LOCAL_OLD_CODE" == "401" || "$LOCAL_OLD_CODE" == "403" ]] || die "Old secret key still accepted locally (HTTP ${LOCAL_OLD_CODE})"
 pass "Old service key rejected on local gateway (HTTP ${LOCAL_OLD_CODE})"
