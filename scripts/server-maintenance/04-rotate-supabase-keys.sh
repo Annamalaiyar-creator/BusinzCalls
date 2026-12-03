@@ -43,6 +43,8 @@ TS="$(date -u +%Y%m%d_%H%M%S)"
 KONG_BAK="${BACKUP_DIR}/kong_${TS}.yml"
 KONG_NEW="${BACKUP_DIR}/kong_new_${TS}.yml"
 KONG_ENV_FILE="${BACKUP_DIR}/kong_test_env_${TS}.env"
+TEST_SSL_CRT="${BACKUP_DIR}/kong_test_${TS}.crt"
+TEST_SSL_KEY="${BACKUP_DIR}/kong_test_${TS}.key"
 ENV_BAK="${BACKUP_DIR}/env_sb_${TS}.env"
 KEYS_STAGE="${BACKUP_DIR}/supabase_keys_${TS}.env"
 TEST_KONG="businzcalls_kong_rot_test_${TS}"
@@ -53,7 +55,7 @@ sanitize_output() {
 
 cleanup_kong_test() {
   docker rm -f "$TEST_KONG" >/dev/null 2>&1 || true
-  rm -f "$KONG_ENV_FILE"
+  rm -f "$KONG_ENV_FILE" "$TEST_SSL_CRT" "$TEST_SSL_KEY"
   if [[ "$DRY_RUN" == true ]]; then
     rm -f "$KONG_NEW" "$KEYS_STAGE"
   fi
@@ -109,13 +111,52 @@ docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$KONG_CONTA
 chmod 600 "$KONG_ENV_FILE"
 info "Extracted $(wc -l < "$KONG_ENV_FILE" | tr -d ' ') Kong runtime env var(s) for isolated test"
 
-# Isolated Kong container validation using exact production image, env, and declarative config
+# Generate temporary self-signed SSL cert/key on host for isolated Kong test
+require_cmd openssl
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TEST_SSL_KEY" -out "$TEST_SSL_CRT" -days 1 -subj "/CN=localhost" >/dev/null 2>&1 || die "Failed to generate temporary test SSL certificate"
+chmod 600 "$TEST_SSL_KEY" "$TEST_SSL_CRT"
+
+# Extract all SSL cert/key paths referenced in Kong env or kong.yml
+SSL_PATHS="$(KONG_ENV_FILE="$KONG_ENV_FILE" KONG_NEW="$KONG_NEW" python3 -c "
+import os, pathlib, re
+text = pathlib.Path(os.environ['KONG_ENV_FILE']).read_text() + '\n' + pathlib.Path(os.environ['KONG_NEW']).read_text()
+certs = set(re.findall(r'(/[^\s\"\\x27:,]+\.(?:crt|pem))', text))
+keys = set(re.findall(r'(/[^\s\"\\x27:,]+\.key)', text))
+certs.add('/home/kong/localhost.crt')
+keys.add('/home/kong/localhost.key')
+for c in sorted(certs):
+    print('CRT:' + c)
+for k in sorted(keys):
+    print('KEY:' + k)
+")"
+
+# Create isolated Kong container BEFORE starting so all SSL & config files are in place at boot
 KONG_IMG="$(docker inspect --format '{{.Config.Image}}' "$KONG_CONTAINER")" || die "Failed to inspect Kong image"
-docker run -d --name "$TEST_KONG" --network none --env-file "$KONG_ENV_FILE" \
+docker create --name "$TEST_KONG" --network none --env-file "$KONG_ENV_FILE" \
   -e KONG_DATABASE=off -e "KONG_DECLARATIVE_CONFIG=${KONG_CFG_PATH}" \
-  "$KONG_IMG" >/dev/null || die "Failed to start isolated Kong container"
+  "$KONG_IMG" >/dev/null || die "Failed to create isolated Kong container"
+
+while IFS= read -r item; do
+  kind="${item%%:*}"
+  dest="${item#*:}"
+  if [[ "$kind" == "CRT" ]]; then
+    docker cp "$TEST_SSL_CRT" "${TEST_KONG}:${dest}" || die "Failed to copy test cert to ${dest}"
+  elif [[ "$kind" == "KEY" ]]; then
+    docker cp "$TEST_SSL_KEY" "${TEST_KONG}:${dest}" || die "Failed to copy test key to ${dest}"
+  fi
+done <<< "$SSL_PATHS"
 
 docker cp "$KONG_NEW" "${TEST_KONG}:${KONG_CFG_PATH}" || die "Failed to copy config into isolated Kong container"
+
+docker start "$TEST_KONG" >/dev/null || die "Failed to start isolated Kong container"
+
+# Wait up to 20s for isolated Kong to finish booting
+for _ in $(seq 1 20); do
+  if docker exec "$TEST_KONG" kong health >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
 
 PARSE_OUT=""
 if PARSE_OUT="$(docker exec "$TEST_KONG" kong config parse "$KONG_CFG_PATH" 2>&1)"; then
@@ -125,16 +166,7 @@ else
   die "Isolated Kong config validation failed (see sanitized diagnostics above)"
 fi
 
-# Reload isolated Kong and verify replacement key auth vs old key rejection inside isolated container
-RELOAD_OUT=""
-if RELOAD_OUT="$(docker exec "$TEST_KONG" kong reload 2>&1)"; then
-  pass "Isolated Kong reloaded updated declarative config"
-else
-  printf '%s\n' "$RELOAD_OUT" | sanitize_output | head -n 20 | while IFS= read -r l; do info "kong reload: $l"; done
-  die "Isolated Kong reload failed"
-fi
-
-sleep 2
+# Verify replacement key auth vs old key rejection inside running isolated container
 NEW_SECRET_TEST="$(grep '^SUPABASE_SERVICE_ROLE_KEY=' "$KEYS_STAGE" | cut -d= -f2-)"
 ISO_OLD_CODE="$(docker exec "$TEST_KONG" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'apikey: ${OLD_SECRET}' http://127.0.0.1:8000/rest/v1/ || true")"
 ISO_NEW_CODE="$(docker exec "$TEST_KONG" sh -c "curl -s -o /dev/null -w '%{http_code}' -H 'apikey: ${NEW_SECRET_TEST}' http://127.0.0.1:8000/rest/v1/ || true")"
