@@ -18,8 +18,9 @@ const STORED_CONFIG = {
 };
 
 let storedConfig:
-  | (Omit<typeof STORED_CONFIG, 'registered_at'> & {
+  | (Omit<typeof STORED_CONFIG, 'registered_at' | 'verify_token'> & {
       registered_at: string | null;
+      verify_token: string | null;
     })
   | null = null;
 
@@ -282,16 +283,79 @@ describe('DELETE /api/whatsapp/config', () => {
 });
 
 describe('GET /api/whatsapp/config', () => {
-  it('stays readable for a viewer and never returns the token', async () => {
+  it('stays readable for a viewer, returns safe metadata, and never returns secrets', async () => {
     callerRole = 'viewer';
-    storedConfig = STORED_CONFIG;
+    storedConfig = { ...STORED_CONFIG, verify_token: 'enc-verify-token' };
 
     const res = await GET();
     const body = await res.json();
 
     expect(res.status).toBe(200);
     expect(body.connected).toBe(true);
+    expect(body.config).toMatchObject({
+      phone_number_id: '111222333',
+      waba_id: '444555666',
+      has_access_token: true,
+      has_verify_token: true,
+    });
+    expect(body.config).not.toHaveProperty('access_token');
+    expect(body.config).not.toHaveProperty('verify_token');
     expect(JSON.stringify(body)).not.toContain('plaintext-token');
     expect(JSON.stringify(body)).not.toContain('enc-token');
+    expect(JSON.stringify(body)).not.toContain('enc-verify-token');
+  });
+});
+
+describe('POST /api/whatsapp/config credential preservation & replacement', () => {
+  it('preserves existing access_token and verify_token when omitted on update', async () => {
+    storedConfig = {
+      ...STORED_CONFIG,
+      access_token: 'enc-existing-access',
+      verify_token: 'enc-existing-verify',
+      registered_at: '2026-01-01T00:00:00.000Z',
+    };
+
+    const res = await saveConfig({
+      access_token: '',
+      verify_token: '',
+      pin: undefined,
+    });
+
+    expect(res.status).toBe(200);
+    expect(meta.verifyPhoneNumber).toHaveBeenCalledWith({
+      phoneNumberId: '111222333',
+      accessToken: 'plaintext-token',
+    });
+    expect(configUpdates).toHaveLength(1);
+    expect(configUpdates[0]).toMatchObject({
+      access_token: 'enc-existing-access',
+      verify_token: 'enc-existing-verify',
+    });
+  });
+
+  it('replaces access_token and verify_token when new values are provided', async () => {
+    storedConfig = {
+      ...STORED_CONFIG,
+      access_token: 'enc-old-access',
+      verify_token: 'enc-old-verify',
+      registered_at: '2026-01-01T00:00:00.000Z',
+    };
+
+    const res = await saveConfig({
+      access_token: 'new-access-token',
+      verify_token: 'new-verify-token',
+      pin: undefined,
+    });
+
+    expect(res.status).toBe(200);
+    expect(meta.verifyPhoneNumber).toHaveBeenCalledWith({
+      phoneNumberId: '111222333',
+      accessToken: 'new-access-token',
+    });
+    expect(configUpdates).toHaveLength(1);
+    expect(configUpdates[0]).toMatchObject({
+      access_token: 'enc-token',
+      verify_token: 'enc-token',
+    });
   });
 });

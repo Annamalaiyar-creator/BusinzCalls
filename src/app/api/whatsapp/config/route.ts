@@ -148,7 +148,9 @@ export async function GET() {
 
     const { data: config, error: configError } = await supabase
       .from('whatsapp_config')
-      .select('phone_number_id, waba_id, access_token, status')
+      .select(
+        'phone_number_id, waba_id, access_token, verify_token, status, registered_at, subscribed_apps_at, last_registration_error, mirror_inbound_media'
+      )
       .eq('account_id', accountId)
       .maybeSingle();
 
@@ -170,10 +172,25 @@ export async function GET() {
           connected: false,
           reason: 'no_config',
           message: t('whatsappConfig.noConfig'),
+          config: null,
         },
         { status: 200 }
       );
     }
+
+    // Never expose raw or encrypted tokens to the frontend; only boolean
+    // presence flags alongside non-secret configuration fields.
+    const safeConfig = {
+      phone_number_id: config.phone_number_id,
+      waba_id: config.waba_id,
+      status: config.status,
+      registered_at: config.registered_at ?? null,
+      subscribed_apps_at: config.subscribed_apps_at ?? null,
+      last_registration_error: config.last_registration_error ?? null,
+      mirror_inbound_media: config.mirror_inbound_media !== false,
+      has_access_token: Boolean(config.access_token),
+      has_verify_token: Boolean(config.verify_token),
+    };
 
     // Try to decrypt the stored token with the current ENCRYPTION_KEY.
     // If this fails, the key changed (or was never consistent across envs).
@@ -188,6 +205,7 @@ export async function GET() {
           reason: 'token_corrupted',
           needs_reset: true,
           message: t('whatsappConfig.tokenCorrupted'),
+          config: safeConfig,
         },
         { status: 200 }
       );
@@ -215,6 +233,7 @@ export async function GET() {
           reason: 'meta_api_error',
           message: explained.summary,
           meta: metaErrorPayload(explained),
+          config: safeConfig,
         },
         { status: 200 }
       );
@@ -258,6 +277,7 @@ export async function GET() {
 
     return NextResponse.json({
       connected: true,
+      config: safeConfig,
       phone_info: phoneInfo,
       waba_subscription: wabaSubscription,
     });
@@ -298,7 +318,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { phone_number_id, waba_id, access_token, verify_token, pin } = body;
 
-    if (!access_token || !phone_number_id) {
+    if (!phone_number_id) {
       return NextResponse.json(
         { error: t('whatsappConfig.credentialsRequired') },
         { status: 400 }
@@ -377,12 +397,75 @@ export async function POST(request: Request) {
       );
     }
 
+    // Look up any pre-existing row for this account BEFORE verifying with
+    // Meta so an update that omits access_token or verify_token preserves
+    // the stored encrypted secrets rather than failing or wiping them.
+    const { data: existing } = await supabase
+      .from('whatsapp_config')
+      .select('id, registered_at, phone_number_id, access_token, verify_token')
+      .eq('account_id', accountId)
+      .maybeSingle();
+
+    const incomingAccessToken =
+      typeof access_token === 'string' ? access_token.trim() : '';
+
+    if (!incomingAccessToken && !existing?.access_token) {
+      return NextResponse.json(
+        { error: t('whatsappConfig.credentialsRequired') },
+        { status: 400 }
+      );
+    }
+
+    let effectiveAccessToken: string;
+    let encryptedAccessToken: string;
+    if (incomingAccessToken) {
+      effectiveAccessToken = incomingAccessToken;
+      try {
+        encryptedAccessToken = encrypt(incomingAccessToken);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unknown encryption error';
+        console.error('Encryption failed:', message);
+        return NextResponse.json(
+          { error: t('whatsappConfig.encryptFailed') },
+          { status: 500 }
+        );
+      }
+    } else {
+      try {
+        effectiveAccessToken = decrypt(existing!.access_token);
+        encryptedAccessToken = existing!.access_token;
+      } catch (err) {
+        console.error('[whatsapp/config POST] Token decryption failed:', err);
+        return NextResponse.json(
+          { error: t('whatsappConfig.tokenCorrupted') },
+          { status: 400 }
+        );
+      }
+    }
+
+    let encryptedVerifyToken: string | null;
+    try {
+      encryptedVerifyToken = resolveVerifyTokenForSave(
+        verify_token,
+        existing?.verify_token ?? null
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unknown encryption error';
+      console.error('Encryption failed:', message);
+      return NextResponse.json(
+        { error: t('whatsappConfig.encryptFailed') },
+        { status: 500 }
+      );
+    }
+
     // Verify credentials with Meta BEFORE saving
     let phoneInfo;
     try {
       phoneInfo = await verifyPhoneNumber({
         phoneNumberId: phone_number_id,
-        accessToken: access_token,
+        accessToken: effectiveAccessToken,
       });
     } catch (err) {
       return metaFailure(err, 'verify_number', metaCtx);
@@ -397,7 +480,7 @@ export async function POST(request: Request) {
       try {
         wabaNumbers = await listWabaPhoneNumbers({
           wabaId: waba_id,
-          accessToken: access_token,
+          accessToken: effectiveAccessToken,
         });
       } catch (err) {
         return metaFailure(err, 'waba_phone_numbers', metaCtx);
@@ -423,39 +506,6 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-    }
-
-    // Look up any pre-existing row for this account. Two reasons: we need
-    // to know whether this number is already registered with Meta (so we
-    // can skip /register when the user didn't provide a PIN this time
-    // around), and we need the stored verify_token — the settings form
-    // never shows it, so a save that leaves the field blank must keep it
-    // rather than null it out.
-    const { data: existing } = await supabase
-      .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, verify_token')
-      .eq('account_id', accountId)
-      .maybeSingle();
-
-    // Encrypt sensitive tokens before storing
-    let encryptedAccessToken: string;
-    let encryptedVerifyToken: string | null;
-    try {
-      encryptedAccessToken = encrypt(access_token);
-      encryptedVerifyToken = resolveVerifyTokenForSave(
-        verify_token,
-        existing?.verify_token ?? null
-      );
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Unknown encryption error';
-      console.error('Encryption failed:', message);
-      return NextResponse.json(
-        {
-          error: t('whatsappConfig.encryptFailed'),
-        },
-        { status: 500 }
-      );
     }
 
     const sameNumber =
@@ -497,7 +547,7 @@ export async function POST(request: Request) {
         try {
           await registerPhoneNumber({
             phoneNumberId: phone_number_id,
-            accessToken: access_token,
+            accessToken: effectiveAccessToken,
             pin,
           });
           registeredAt = new Date().toISOString();
@@ -534,7 +584,7 @@ export async function POST(request: Request) {
       try {
         await subscribeWabaToApp({
           wabaId: waba_id,
-          accessToken: access_token,
+          accessToken: effectiveAccessToken,
         });
         subscribedAppsAt = new Date().toISOString();
       } catch (err) {

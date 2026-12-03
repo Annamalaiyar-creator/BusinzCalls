@@ -36,9 +36,20 @@ import {
   AccordionTrigger,
   AccordionContent,
 } from '@/components/ui/accordion';
-import type { WhatsAppConfig as WhatsAppConfigType } from '@/types';
 
 const MASKED_TOKEN = '••••••••••••••••';
+
+type SanitizedWhatsAppConfig = {
+  phone_number_id: string;
+  waba_id: string | null;
+  status: string | null;
+  registered_at: string | null;
+  subscribed_apps_at: string | null;
+  last_registration_error: string | null;
+  mirror_inbound_media: boolean;
+  has_access_token: boolean;
+  has_verify_token: boolean;
+};
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'unknown';
 type ResetReason = 'token_corrupted' | 'meta_api_error' | null;
@@ -87,7 +98,8 @@ export function WhatsAppConfig() {
   const [testing, setTesting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [showToken, setShowToken] = useState(false);
-  const [config, setConfig] = useState<WhatsAppConfigType | null>(null);
+  const [showVerifyToken, setShowVerifyToken] = useState(false);
+  const [config, setConfig] = useState<SanitizedWhatsAppConfig | null>(null);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>('unknown');
   const [resetReason, setResetReason] = useState<ResetReason>(null);
@@ -148,41 +160,28 @@ export function WhatsAppConfig() {
       ? `${window.location.origin}/api/whatsapp/webhook`
       : '';
 
-  const fetchConfig = useCallback(
-    async (acctId: string) => {
+  const fetchConfig = useCallback(async () => {
       setLoading(true);
       try {
-        // Load form values from Supabase (shows what's in DB).
-        // Switched from `user_id` (which would only match the row's
-        // original author) to `account_id` so every member of the
-        // account sees the same saved configuration. UNIQUE(account_id)
-        // on the table guarantees the .maybeSingle() return type
-        // remains accurate.
-        const { data, error } = await supabase
-          .from('whatsapp_config')
-          .select('*')
-          .eq('account_id', acctId)
-          .maybeSingle();
+        // Load sanitized config metadata + Meta health status from the
+        // server API so encrypted/raw secrets never reach the browser.
+        const res = await fetch('/api/whatsapp/config', {
+          method: 'GET',
+          cache: 'no-store',
+        });
+        const payload = await res.json();
+        const safeConfig = (payload.config ?? null) as SanitizedWhatsAppConfig | null;
 
-        if (error) {
-          console.error('Failed to load config row:', error);
-        }
-
-        if (data) {
-          setConfig(data);
-          setPhoneNumberId(data.phone_number_id || '');
-          setWabaId(data.waba_id || '');
-          setAccessToken(MASKED_TOKEN);
-          // Same treatment as the access token: the row carries the encrypted
-          // value, which is enough to know one exists. Show a mask instead of
-          // an empty box so nobody concludes the token was never saved.
-          setVerifyToken(data.verify_token ? MASKED_TOKEN : '');
+        if (safeConfig) {
+          setConfig(safeConfig);
+          setPhoneNumberId(safeConfig.phone_number_id || '');
+          setWabaId(safeConfig.waba_id || '');
+          setAccessToken(safeConfig.has_access_token ? MASKED_TOKEN : '');
+          setVerifyToken(safeConfig.has_verify_token ? MASKED_TOKEN : '');
           setVerifyEdited(false);
           setPin('');
           setTokenEdited(false);
-          // Undefined on a row read before migration 039 — treat that as
-          // on, matching the webhook's own default.
-          setMirrorMedia(data.mirror_inbound_media !== false);
+          setMirrorMedia(safeConfig.mirror_inbound_media !== false);
         } else {
           setConfig(null);
           setPhoneNumberId('');
@@ -197,34 +196,25 @@ export function WhatsAppConfig() {
         // Clear any stale probe result when reloading the row.
         setRegistrationProbe(null);
 
-        // Then verify health via the API (decrypts token + pings Meta)
-        if (data) {
-          try {
-            const res = await fetch('/api/whatsapp/config', { method: 'GET' });
-            const payload = await res.json();
-
-            if (payload.connected) {
-              setConnectionStatus('connected');
-              setResetReason(null);
-              setStatusMessage('');
-              setStatusMeta(null);
-              setWabaSubscription(payload.waba_subscription ?? null);
-            } else {
-              setConnectionStatus('disconnected');
-              setResetReason(
-                payload.needs_reset
-                  ? 'token_corrupted'
-                  : payload.reason === 'meta_api_error'
-                    ? 'meta_api_error'
-                    : null
-              );
-              setStatusMessage(payload.message || '');
-              setStatusMeta(payload.meta ?? null);
-              setWabaSubscription(null);
-            }
-          } catch (err) {
-            console.error('Health check failed:', err);
+        if (safeConfig) {
+          if (payload.connected) {
+            setConnectionStatus('connected');
+            setResetReason(null);
+            setStatusMessage('');
+            setStatusMeta(null);
+            setWabaSubscription(payload.waba_subscription ?? null);
+          } else {
             setConnectionStatus('disconnected');
+            setResetReason(
+              payload.needs_reset
+                ? 'token_corrupted'
+                : payload.reason === 'meta_api_error'
+                  ? 'meta_api_error'
+                  : null
+            );
+            setStatusMessage(payload.message || '');
+            setStatusMeta(payload.meta ?? null);
+            setWabaSubscription(null);
           }
         } else {
           setConnectionStatus('disconnected');
@@ -240,7 +230,7 @@ export function WhatsAppConfig() {
         setLoading(false);
       }
     },
-    [supabase, t]
+    [t]
   );
 
   useEffect(() => {
@@ -257,7 +247,7 @@ export function WhatsAppConfig() {
     }
     if (loadedAccountIdRef.current === accountId) return;
     loadedAccountIdRef.current = accountId;
-    fetchConfig(accountId);
+    fetchConfig();
   }, [authLoading, profileLoading, user?.id, accountId, fetchConfig]);
 
   async function handleToggleMirrorMedia(next: boolean) {
@@ -296,7 +286,10 @@ export function WhatsAppConfig() {
       toast.error(t('wabaIdNotNumeric'));
       return;
     }
-    if (!config && (!accessToken.trim() || !tokenEdited)) {
+    if (
+      !config?.has_access_token &&
+      (!accessToken.trim() || accessToken === MASKED_TOKEN || !tokenEdited)
+    ) {
       toast.error(t('accessTokenRequired'));
       return;
     }
@@ -327,14 +320,6 @@ export function WhatsAppConfig() {
 
       if (tokenEdited && accessToken !== MASKED_TOKEN && accessToken.trim()) {
         payload.access_token = accessToken.trim();
-      } else if (config) {
-        // Existing config — reuse stored encrypted token by decrypting on the
-        // server. But our POST handler requires an access_token to verify
-        // with Meta. If the user didn't change the token, we need to signal
-        // that. Simplest: require token re-entry if they're updating.
-        toast.error(t('reenterAccessToken'));
-        setSaving(false);
-        return;
       }
 
       const res = await fetch('/api/whatsapp/config', {
@@ -395,7 +380,7 @@ export function WhatsAppConfig() {
         setPin('');
       }
 
-      if (accountId) await fetchConfig(accountId);
+      if (accountId) await fetchConfig();
     } catch (err) {
       console.error('Save error:', err);
       toast.error(t('saveFailed'));
@@ -460,7 +445,7 @@ export function WhatsAppConfig() {
       } else {
         toast.error(t('notFullyRegistered'), { duration: 8000 });
       }
-      if (accountId) await fetchConfig(accountId);
+      if (accountId) await fetchConfig();
     } catch (err) {
       console.error('verify-registration failed:', err);
       toast.error(t('verifyEndpointUnreachable'));
@@ -800,7 +785,15 @@ export function WhatsAppConfig() {
               </div>
 
               <div className="space-y-2">
-                <Label className="text-foreground">{t('accessToken')}</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-foreground">{t('accessToken')}</Label>
+                  {config?.has_access_token && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="size-3" />
+                      Saved
+                    </span>
+                  )}
+                </div>
                 <div className="relative">
                   <Input
                     type={showToken ? 'text' : 'password'}
@@ -813,7 +806,12 @@ export function WhatsAppConfig() {
                     onFocus={() => {
                       if (accessToken === MASKED_TOKEN) {
                         setAccessToken('');
-                        setTokenEdited(true);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!accessToken.trim() && config?.has_access_token) {
+                        setAccessToken(MASKED_TOKEN);
+                        setTokenEdited(false);
                       }
                     }}
                     className="text-foreground placeholder:text-muted-foreground pr-10"
@@ -830,7 +828,7 @@ export function WhatsAppConfig() {
                     )}
                   </button>
                 </div>
-                {config && !tokenEdited && (
+                {config?.has_access_token && !tokenEdited && (
                   <p className="text-muted-foreground text-xs">
                     {t('tokenHidden')}
                   </p>
@@ -838,26 +836,53 @@ export function WhatsAppConfig() {
               </div>
 
               <div className="space-y-2">
-                <Label className="text-foreground">
-                  {t('webhookVerifyToken')}
-                </Label>
-                <Input
-                  placeholder={t('webhookVerifyTokenPlaceholder')}
-                  value={verifyToken}
-                  onChange={(e) => {
-                    setVerifyToken(e.target.value);
-                    setVerifyEdited(true);
-                  }}
-                  onFocus={() => {
-                    if (verifyToken === MASKED_TOKEN) {
-                      setVerifyToken('');
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-foreground">
+                    {t('webhookVerifyToken')}
+                  </Label>
+                  {config?.has_verify_token && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="size-3" />
+                      Saved
+                    </span>
+                  )}
+                </div>
+                <div className="relative">
+                  <Input
+                    type={showVerifyToken ? 'text' : 'password'}
+                    placeholder={t('webhookVerifyTokenPlaceholder')}
+                    value={verifyToken}
+                    onChange={(e) => {
+                      setVerifyToken(e.target.value);
                       setVerifyEdited(true);
-                    }
-                  }}
-                  className="text-foreground placeholder:text-muted-foreground"
-                />
+                    }}
+                    onFocus={() => {
+                      if (verifyToken === MASKED_TOKEN) {
+                        setVerifyToken('');
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!verifyToken.trim() && config?.has_verify_token) {
+                        setVerifyToken(MASKED_TOKEN);
+                        setVerifyEdited(false);
+                      }
+                    }}
+                    className="text-foreground placeholder:text-muted-foreground pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowVerifyToken(!showVerifyToken)}
+                    className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 transition-colors"
+                  >
+                    {showVerifyToken ? (
+                      <EyeOff className="size-4" />
+                    ) : (
+                      <Eye className="size-4" />
+                    )}
+                  </button>
+                </div>
                 <p className="text-muted-foreground text-xs">
-                  {config?.verify_token && !verifyEdited
+                  {config?.has_verify_token && !verifyEdited
                     ? t('webhookVerifyTokenSaved')
                     : t('webhookVerifyTokenHint')}
                 </p>
