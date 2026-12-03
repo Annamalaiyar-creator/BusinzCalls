@@ -25,14 +25,15 @@ TS="$(date -u +%Y%m%d_%H%M%S)"
 DB_DUMP="${BACKUP_DIR}/db_${TS}.dump"
 ENV_BAK="${BACKUP_DIR}/env_${TS}.env"
 TEST_CONTAINER="businzcalls_restore_test_${TS}"
+RESTORE_DB="restore_test"
 
 if [[ "$DRY_RUN" == true ]]; then
-  info "[dry-run] Would dump ${DB_CONTAINER} to ${DB_DUMP}, verify via pg_restore --list, and test restore in ${TEST_CONTAINER}"
+  info "[dry-run] Would dump ${DB_CONTAINER} to ${DB_DUMP}, verify via pg_restore --list, and test restore into clean DB '${RESTORE_DB}' inside ${TEST_CONTAINER}"
   pass "Dry-run completed"
   exit 0
 fi
 
-# 1. Backup .env.local and DB
+# 1. Backup .env.local and DB (read-only against production DB)
 cp "${APP_DIR}/.env.local" "$ENV_BAK"
 chmod 600 "$ENV_BAK"
 pass "Backed up .env.local to ${ENV_BAK}"
@@ -46,16 +47,18 @@ pass "Created DB dump: ${DB_DUMP} ($(wc -c < "$DB_DUMP") bytes)"
 pg_restore --list "$DB_DUMP" >/dev/null || die "Archive verification failed: ${DB_DUMP}"
 pass "Archive integrity verified via pg_restore --list"
 
-# 3. Isolated restoration test (no ignored errors)
+# 3. Isolated restoration test (no public ports, clean target DB, no ignored errors)
 cleanup_test() {
   docker rm -f "$TEST_CONTAINER" >/dev/null 2>&1 || true
 }
 trap cleanup_test EXIT
 
-docker run -d --name "$TEST_CONTAINER" -e POSTGRES_PASSWORD=temp_restore_pw public.ecr.aws/supabase/postgres:17.12.0.006 >/dev/null 2>&1 || \
-  docker run -d --name "$TEST_CONTAINER" -e POSTGRES_PASSWORD=temp_restore_pw postgres:17-alpine >/dev/null
+SUPABASE_PG_IMAGE="$(docker inspect --format '{{.Config.Image}}' "$DB_CONTAINER" 2>/dev/null || echo 'public.ecr.aws/supabase/postgres:17.12.0.006')"
+info "Starting isolated restore container (${SUPABASE_PG_IMAGE}, no published ports)"
 
-for _ in $(seq 1 30); do
+docker run -d --name "$TEST_CONTAINER" --network none -e POSTGRES_PASSWORD=temp_restore_pw "$SUPABASE_PG_IMAGE" >/dev/null
+
+for _ in $(seq 1 45); do
   if docker exec "$TEST_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
     break
   fi
@@ -63,25 +66,29 @@ for _ in $(seq 1 30); do
 done
 docker exec "$TEST_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 || die "Isolated restore container failed to start"
 
-# Pre-create Supabase roles if restoring into stock postgres image
-docker exec -i "$TEST_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN CREATE ROLE supabase_admin WITH SUPERUSER; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_auth_admin') THEN CREATE ROLE supabase_auth_admin WITH SUPERUSER; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_storage_admin') THEN CREATE ROLE supabase_storage_admin WITH SUPERUSER; END IF;
-END $$;
-SQL
+# Create a clean target database from template0 so pre-initialized Supabase
+# schemas (auth, storage, realtime) in the default 'postgres' DB do not collide.
+docker exec -i "$TEST_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${RESTORE_DB} TEMPLATE template0;" >/dev/null
+pass "Created clean target database '${RESTORE_DB}' in ${TEST_CONTAINER}"
 
-if docker exec -i "$TEST_CONTAINER" pg_restore -U postgres -d postgres --no-owner --no-privileges --exit-on-error < "$DB_DUMP"; then
+# Restore using the container's matching pg_restore 17.x with --exit-on-error
+if docker exec -i "$TEST_CONTAINER" pg_restore -U postgres -d "$RESTORE_DB" --no-owner --no-privileges --exit-on-error < "$DB_DUMP"; then
   pass "Isolated database restoration succeeded with zero errors"
 else
   die "Isolated database restoration failed"
 fi
 
-RESTORED_TABLES="$(docker exec -i "$TEST_CONTAINER" psql -U postgres -d postgres -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
-pass "Verified restored public schema tables: ${RESTORED_TABLES}"
+# 4. Compare restored table counts and critical table row counts against source
+SRC_TABLES="$(docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+DST_TABLES="$(docker exec -i "$TEST_CONTAINER" psql -U postgres -d "$RESTORE_DB" -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+[[ "$SRC_TABLES" == "$DST_TABLES" ]] || die "Public table count mismatch: source=${SRC_TABLES}, restored=${DST_TABLES}"
+pass "Public table count matches source (${DST_TABLES} tables)"
+
+for tbl in public.whatsapp_config public.accounts public.profiles auth.users; do
+  SRC_CNT="$(docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres -At -c "SELECT count(*) FROM ${tbl};")"
+  DST_CNT="$(docker exec -i "$TEST_CONTAINER" psql -U postgres -d "$RESTORE_DB" -At -c "SELECT count(*) FROM ${tbl};")"
+  [[ "$SRC_CNT" == "$DST_CNT" ]] || die "Row count mismatch for ${tbl}: source=${SRC_CNT}, restored=${DST_CNT}"
+  pass "Row count matches for ${tbl}: ${DST_CNT}"
+done
+
 info "Sanitized report written to: ${REPORT_FILE}"
