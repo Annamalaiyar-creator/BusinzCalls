@@ -101,7 +101,7 @@ assert old_s in cfg and old_p in cfg, 'Old keys missing from Kong config'
 updated = cfg.replace(old_s, new_s).replace(old_p, new_p)
 out = pathlib.Path(os.environ['KONG_NEW'])
 out.write_text(updated)
-os.chmod(out, 0o600)
+os.chmod(out, 0o644)  # BACKUP_DIR is 0700; 0644 allows non-root 'kong' user inside container to read
 PY
 pass "Prepared updated Kong config"
 
@@ -114,7 +114,7 @@ info "Extracted $(wc -l < "$KONG_ENV_FILE" | tr -d ' ') Kong runtime env var(s) 
 # Generate temporary self-signed SSL cert/key on host for isolated Kong test
 require_cmd openssl
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TEST_SSL_KEY" -out "$TEST_SSL_CRT" -days 1 -subj "/CN=localhost" >/dev/null 2>&1 || die "Failed to generate temporary test SSL certificate"
-chmod 600 "$TEST_SSL_KEY" "$TEST_SSL_CRT"
+chmod 644 "$TEST_SSL_KEY" "$TEST_SSL_CRT"
 
 # Extract all SSL cert/key paths referenced in Kong env or kong.yml
 SSL_PATHS="$(KONG_ENV_FILE="$KONG_ENV_FILE" KONG_NEW="$KONG_NEW" python3 -c "
@@ -223,7 +223,7 @@ chmod 600 "$ENV_BAK"
 mkdir -p /etc/businzcalls
 chmod 700 /etc/businzcalls
 cp "$KONG_NEW" /etc/businzcalls/kong.yml
-chmod 600 /etc/businzcalls/kong.yml
+chmod 644 /etc/businzcalls/kong.yml
 
 cat > /etc/businzcalls/enforce-kong-keys.sh <<EOF
 #!/usr/bin/env bash
