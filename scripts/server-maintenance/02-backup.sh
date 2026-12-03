@@ -58,13 +58,20 @@ info "Starting isolated restore container (${SUPABASE_PG_IMAGE}, no published po
 
 docker run -d --name "$TEST_CONTAINER" --network none -e POSTGRES_PASSWORD=temp_restore_pw "$SUPABASE_PG_IMAGE" >/dev/null
 
-for _ in $(seq 1 45); do
-  if docker exec "$TEST_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
-    break
+# Supabase's Postgres entrypoint starts a temporary server during first-boot
+# initialization and then restarts Postgres. Wait for stability across a 5s pause.
+for _ in $(seq 1 60); do
+  if docker exec "$TEST_CONTAINER" psql -U supabase_admin -d postgres -At -c "SELECT 1;" >/dev/null 2>&1 || \
+     docker exec "$TEST_CONTAINER" psql -U postgres -d postgres -At -c "SELECT 1;" >/dev/null 2>&1; then
+    sleep 5
+    if docker exec "$TEST_CONTAINER" psql -U supabase_admin -d postgres -At -c "SELECT 1;" >/dev/null 2>&1 || \
+       docker exec "$TEST_CONTAINER" psql -U postgres -d postgres -At -c "SELECT 1;" >/dev/null 2>&1; then
+      break
+    fi
   fi
   sleep 1
 done
-docker exec "$TEST_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 || die "Isolated restore container failed to start"
+docker exec "$TEST_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 || die "Isolated restore container failed to stabilize"
 
 # In Supabase's Postgres image, `supabase_admin` is the superuser required
 # to create extensions like pg_stat_statements (the `postgres` role is non-superuser).
