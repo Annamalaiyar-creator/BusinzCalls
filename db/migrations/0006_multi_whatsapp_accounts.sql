@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_wabas (
   encrypted_access_token TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (account_id, waba_id)
+  UNIQUE (account_id, waba_id),
+  UNIQUE (account_id, id)
 );
 
 ALTER TABLE public.whatsapp_wabas ENABLE ROW LEVEL SECURITY;
@@ -65,6 +66,28 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_account_assignments (
   FOREIGN KEY (account_id, whatsapp_config_id)
     REFERENCES public.whatsapp_config(account_id, id) ON DELETE CASCADE
 );
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_account_id_user_id_key'
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_account_id_user_id_key UNIQUE (account_id, user_id);
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_account_assignments_account_member_fkey'
+  ) THEN
+    ALTER TABLE public.whatsapp_account_assignments
+      ADD CONSTRAINT whatsapp_account_assignments_account_member_fkey
+      FOREIGN KEY (account_id, user_id)
+      REFERENCES public.profiles(account_id, user_id) ON DELETE CASCADE;
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_wa_assignments_user
   ON public.whatsapp_account_assignments(account_id, user_id);
@@ -226,7 +249,13 @@ WITH primary_wa AS (
 UPDATE public.ai_configs ac
 SET whatsapp_config_id = p.whatsapp_config_id
 FROM primary_wa p
-WHERE ac.account_id = p.account_id AND ac.whatsapp_config_id IS NULL;
+WHERE ac.account_id = p.account_id
+  AND ac.whatsapp_config_id IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM public.ai_configs existing
+    WHERE existing.account_id = ac.account_id
+      AND existing.whatsapp_config_id IS NOT NULL
+  );
 
 WITH primary_wa AS (
   SELECT DISTINCT ON (account_id) account_id, id AS whatsapp_config_id
@@ -320,6 +349,166 @@ UPDATE public.integration_field_mappings ifm
 SET whatsapp_config_id = p.whatsapp_config_id
 FROM primary_wa p
 WHERE ifm.account_id = p.account_id AND ifm.whatsapp_config_id IS NULL;
+
+-- 7B. Tenant-Consistent Composite Foreign Keys & Messages Consistency Trigger
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_config_account_waba_fkey') THEN
+    ALTER TABLE public.whatsapp_config
+      ADD CONSTRAINT whatsapp_config_account_waba_fkey
+      FOREIGN KEY (account_id, waba_ref_id)
+      REFERENCES public.whatsapp_wabas(account_id, id) ON DELETE SET NULL (waba_ref_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'conversations_account_wa_config_fkey') THEN
+    ALTER TABLE public.conversations
+      ADD CONSTRAINT conversations_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ai_configs_account_wa_config_fkey') THEN
+    ALTER TABLE public.ai_configs
+      ADD CONSTRAINT ai_configs_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE CASCADE;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ai_reply_logs_account_wa_config_fkey') THEN
+    ALTER TABLE public.ai_reply_logs
+      ADD CONSTRAINT ai_reply_logs_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'automations_account_wa_config_fkey') THEN
+    ALTER TABLE public.automations
+      ADD CONSTRAINT automations_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'broadcasts_account_wa_config_fkey') THEN
+    ALTER TABLE public.broadcasts
+      ADD CONSTRAINT broadcasts_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'contacts_account_primary_wa_fkey') THEN
+    ALTER TABLE public.contacts
+      ADD CONSTRAINT contacts_account_primary_wa_fkey
+      FOREIGN KEY (account_id, primary_whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (primary_whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'flows_account_wa_config_fkey') THEN
+    ALTER TABLE public.flows
+      ADD CONSTRAINT flows_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'flow_runs_account_wa_config_fkey') THEN
+    ALTER TABLE public.flow_runs
+      ADD CONSTRAINT flow_runs_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'integration_field_mappings_account_wa_config_fkey') THEN
+    ALTER TABLE public.integration_field_mappings
+      ADD CONSTRAINT integration_field_mappings_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'message_templates_account_wa_config_fkey') THEN
+    ALTER TABLE public.message_templates
+      ADD CONSTRAINT message_templates_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pending_message_statuses_account_wa_config_fkey') THEN
+    ALTER TABLE public.pending_message_statuses
+      ADD CONSTRAINT pending_message_statuses_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'stored_files_account_wa_config_fkey') THEN
+    ALTER TABLE public.stored_files
+      ADD CONSTRAINT stored_files_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_webhook_logs_account_wa_config_fkey') THEN
+    ALTER TABLE public.whatsapp_webhook_logs
+      ADD CONSTRAINT whatsapp_webhook_logs_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_config_audit_logs_account_wa_config_fkey') THEN
+    ALTER TABLE public.whatsapp_config_audit_logs
+      ADD CONSTRAINT whatsapp_config_audit_logs_account_wa_config_fkey
+      FOREIGN KEY (account_id, whatsapp_config_id)
+      REFERENCES public.whatsapp_config(account_id, id) ON DELETE SET NULL (whatsapp_config_id);
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.enforce_message_whatsapp_config_consistency()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  conv_account_id UUID;
+  conv_wa_id UUID;
+  wa_account_id UUID;
+BEGIN
+  IF NEW.whatsapp_config_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT account_id, whatsapp_config_id
+    INTO conv_account_id, conv_wa_id
+    FROM public.conversations
+   WHERE id = NEW.conversation_id;
+
+  IF conv_account_id IS NULL THEN
+    RAISE EXCEPTION 'Conversation % not found for message', NEW.conversation_id
+      USING ERRCODE = '23503';
+  END IF;
+
+  IF conv_wa_id IS NOT NULL AND conv_wa_id <> NEW.whatsapp_config_id THEN
+    RAISE EXCEPTION 'messages.whatsapp_config_id (%) must match parent conversation.whatsapp_config_id (%)',
+      NEW.whatsapp_config_id, conv_wa_id
+      USING ERRCODE = '23514';
+  END IF;
+
+  SELECT account_id
+    INTO wa_account_id
+    FROM public.whatsapp_config
+   WHERE id = NEW.whatsapp_config_id;
+
+  IF wa_account_id IS NULL OR wa_account_id <> conv_account_id THEN
+    RAISE EXCEPTION 'messages.whatsapp_config_id (%) does not belong to conversation tenant (%)',
+      NEW.whatsapp_config_id, conv_account_id
+      USING ERRCODE = '23503';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_messages_whatsapp_config_consistency ON public.messages;
+CREATE TRIGGER trg_messages_whatsapp_config_consistency
+  BEFORE INSERT OR UPDATE OF conversation_id, whatsapp_config_id
+  ON public.messages
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_message_whatsapp_config_consistency();
 
 -- 8. Runtime role grants
 DO $$

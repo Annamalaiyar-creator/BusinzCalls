@@ -402,5 +402,115 @@ describe.skipIf(!hasLocalPostgres())(
       );
       expect(msgs.rows.length).toBeGreaterThanOrEqual(2);
     });
+
+    it('blocks malicious cross-tenant and cross-connection writes under businzcalls_app RLS', async () => {
+      const otherUsr = await pool.query<{ id: string }>(
+        "INSERT INTO public.users (email, password_hash) VALUES ('other@t2.local', 'scrypt$a$b') RETURNING id"
+      );
+      const otherUserId = otherUsr.rows[0].id;
+      await pool.query(
+        `INSERT INTO public.profiles (user_id, account_id, account_role, email, full_name)
+         VALUES ($1, $2, 'owner', 'other@t2.local', 'Other Owner')`,
+        [otherUserId, otherAccountId]
+      );
+      const otherWaba = await pool.query<{ id: string }>(
+        `INSERT INTO public.whatsapp_wabas (account_id, waba_id, name)
+         VALUES ($1, 'waba_other_999', 'Other WABA') RETURNING id`,
+        [otherAccountId]
+      );
+      const otherContact = await pool.query<{ id: string }>(
+        "INSERT INTO public.contacts (account_id, user_id, phone, name) VALUES ($1, $2, '+14155550199', 'Other Lead') RETURNING id",
+        [otherAccountId, otherUserId]
+      );
+
+      const runBlocked = async (
+        tenantId: string,
+        sql: string,
+        params: unknown[]
+      ) => {
+        const c = await appPool.connect();
+        try {
+          await c.query('BEGIN');
+          await c.query("SELECT set_config('app.account_id', $1, true)", [
+            tenantId,
+          ]);
+          await expect(c.query(sql, params)).rejects.toThrow();
+          await c.query('ROLLBACK');
+        } finally {
+          c.release();
+        }
+      };
+
+      // 1. Cross-tenant conversation -> primaryWaId (belongs to accountId) must fail composite FK
+      await runBlocked(
+        otherAccountId,
+        `INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id)
+         VALUES ($1, $2, $3, $4)`,
+        [otherAccountId, otherUserId, otherContact.rows[0].id, primaryWaId]
+      );
+
+      // 2. Cross-tenant ai_configs -> primaryWaId must fail composite FK
+      await runBlocked(
+        otherAccountId,
+        `INSERT INTO public.ai_configs (account_id, whatsapp_config_id, created_by, provider, model, base_url, api_key)
+         VALUES ($1, $2, $3, 'openai_compatible', 'openai/gpt-oss-20b', 'https://api.groq.com/openai/v1', 'enc')`,
+        [otherAccountId, primaryWaId, otherUserId]
+      );
+
+      // 3. Cross-tenant waba_ref_id must fail whatsapp_config_account_waba_fkey
+      await runBlocked(
+        accountId,
+        'UPDATE public.whatsapp_config SET waba_ref_id = $1 WHERE id = $2',
+        [otherWaba.rows[0].id, primaryWaId]
+      );
+
+      // 4. Non-member user assignment must fail whatsapp_account_assignments_account_member_fkey
+      await runBlocked(
+        accountId,
+        `INSERT INTO public.whatsapp_account_assignments (account_id, whatsapp_config_id, user_id)
+         VALUES ($1, $2, $3)`,
+        [accountId, primaryWaId, otherUserId]
+      );
+
+      // 5. Mismatched message whatsapp_config_id on primary conversation must fail trigger
+      const primConv = await pool.query<{ id: string }>(
+        'SELECT id FROM public.conversations WHERE account_id = $1 AND whatsapp_config_id = $2 LIMIT 1',
+        [accountId, primaryWaId]
+      );
+      await runBlocked(
+        accountId,
+        `INSERT INTO public.messages (conversation_id, whatsapp_config_id, message_id, sender_type, content_type, content_text)
+         VALUES ($1, $2, 'wamid_mismatch_1', 'customer', 'text', 'spoof')`,
+        [primConv.rows[0].id, secondaryWaId]
+      );
+    });
+
+    it('preserves legitimate workspace-default ai_configs when rerunning 0006', async () => {
+      // Create legitimate workspace-default row (whatsapp_config_id IS NULL) while per-connection ai_configs already exist
+      await pool.query(
+        `INSERT INTO public.ai_configs (account_id, whatsapp_config_id, created_by, provider, model, base_url, api_key, reply_mode)
+         VALUES ($1, NULL, $2, 'openai_compatible', 'openai/gpt-oss-20b', 'https://api.groq.com/openai/v1', 'enc_ws_default', 'disabled')`,
+        [accountId, adminUserId]
+      );
+
+      execFileSync(
+        'psql',
+        [
+          dbUrl,
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-f',
+          path.join(process.cwd(), 'db/migrations/0006_multi_whatsapp_accounts.sql'),
+        ],
+        { stdio: 'ignore' }
+      );
+
+      const wsDefault = await pool.query<{ whatsapp_config_id: string | null }>(
+        'SELECT whatsapp_config_id FROM public.ai_configs WHERE account_id = $1 AND whatsapp_config_id IS NULL',
+        [accountId]
+      );
+      expect(wsDefault.rows).toHaveLength(1);
+      expect(wsDefault.rows[0].whatsapp_config_id).toBeNull();
+    });
   }
 );
