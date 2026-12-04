@@ -19,7 +19,7 @@ import {
   busiestBucket,
   busiestHours,
   type DashboardOverview,
-} from '@/lib/dashboard/overview';
+} from '@/lib/dashboard/overview-utils';
 import { EmptyState } from './empty-state';
 import { Skeleton } from './skeleton';
 

@@ -39,7 +39,6 @@ export async function POST(
     }
 
     const result = await addContactTagAndDispatch({
-      db: ctx.supabase,
       accountId: ctx.accountId,
       contactId,
       tagId,
@@ -69,7 +68,7 @@ export async function DELETE(
       );
     }
 
-    await removeContactTag(ctx.supabase, {
+    await removeContactTag({
       accountId: ctx.accountId,
       contactId,
       tagId,

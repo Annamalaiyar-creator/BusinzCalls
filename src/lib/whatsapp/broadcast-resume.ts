@@ -1,34 +1,13 @@
-// ============================================================
-// Broadcast resume / retry (issue #472).
-//
-// The dashboard wizard drives its own send loop from the browser tab
-// that started the campaign, so closing the tab abandons the campaign
-// mid-flight: the remaining recipients stay 'pending' and the
-// broadcast sits in 'sending' forever. This module is the recovery —
-// and the same machinery answers the reporter's other two asks,
-// "reprocess pending" and "reprocess failed".
-//
-// It deliberately reuses `deliverBroadcast` rather than growing a
-// second fan-out loop: same phone-variant retry, same per-recipient
-// stamping, same trigger-owned counts.
-//
-// What it does NOT do is move the *initial* send server-side. The
-// wizard still owns that; this makes an abandoned one recoverable.
-// ============================================================
-
-import type { SupabaseClient } from '@supabase/supabase-js';
-
+import { query } from '@/lib/db/pool';
 import {
   BroadcastError,
   type BroadcastPlan,
 } from '@/lib/whatsapp/broadcast-core';
 import { DELIVERY_LOCK_STALE_MS } from '@/lib/whatsapp/broadcast-delivery-lease';
-import { chunk } from '@/lib/supabase/paged-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
 
-/** Which recipients a resume pass picks up. */
 export type ResumeScope = 'pending' | 'failed' | 'all';
 
 export const RESUME_SCOPES: readonly ResumeScope[] = [
@@ -37,16 +16,7 @@ export const RESUME_SCOPES: readonly ResumeScope[] = [
   'all',
 ];
 
-/**
- * Recipients delivered per resume request. One pass runs inside
- * `after()`, so it is bounded by the host's function timeout — the cap
- * keeps a 5 000-recipient backlog from being one un-completable unit
- * of work. Whatever is left stays 'pending' and the caller is told how
- * many, so the UI can offer Resume again. Matches the public API's
- * per-request recipient cap.
- */
 export const RESUME_MAX_PER_REQUEST = 1000;
-
 export const RESUME_MAX_SCAN_PAGES = 25;
 
 function scopeStatuses(scope: ResumeScope): string[] {
@@ -55,16 +25,7 @@ function scopeStatuses(scope: ResumeScope): string[] {
   return ['pending', 'failed'];
 }
 
-/**
- * Take the delivery lock for a broadcast.
- *
- * One conditional UPDATE, so the claim is atomic: a concurrent caller's
- * WHERE no longer matches and it gets `false`. Returns false when the
- * broadcast doesn't exist on this account, too — the caller treats both
- * as "not yours to run".
- */
 export async function claimBroadcastDelivery(
-  db: SupabaseClient,
   accountId: string,
   broadcastId: string,
   now: Date = new Date()
@@ -73,157 +34,127 @@ export async function claimBroadcastDelivery(
     now.getTime() - DELIVERY_LOCK_STALE_MS
   ).toISOString();
 
-  const { data, error } = await db
-    .from('broadcasts')
-    .update({
-      delivery_locked_at: now.toISOString(),
-      delivery_lease_until: null,
-    })
-    .eq('id', broadcastId)
-    .eq('account_id', accountId)
-    .or(
-      `and(or(delivery_locked_at.is.null,delivery_locked_at.lt.${staleCutoff}),or(delivery_lease_until.is.null,delivery_lease_until.lt.${now.toISOString()}))`
-    )
-    .select('id');
-
-  if (error) {
-    console.error('[broadcast-resume] claim failed:', error.message);
+  try {
+    const res = await query<{ id: string }>(
+      `UPDATE public.broadcasts
+       SET delivery_locked_at = $3,
+           delivery_lease_until = NULL
+       WHERE id = $1
+         AND account_id = $2
+         AND (delivery_locked_at IS NULL OR delivery_locked_at < $4)
+         AND (delivery_lease_until IS NULL OR delivery_lease_until < $3)
+       RETURNING id`,
+      [broadcastId, accountId, now.toISOString(), staleCutoff]
+    );
+    return res.rows.length > 0;
+  } catch (error) {
+    console.error(
+      '[broadcast-resume] claim failed:',
+      error instanceof Error ? error.message : error
+    );
     return false;
   }
-  return Array.isArray(data) && data.length > 0;
 }
 
-/** Release the delivery lock. Best-effort; a stale lock self-expires. */
 export async function releaseBroadcastDelivery(
-  db: SupabaseClient,
   broadcastId: string
 ): Promise<void> {
-  const { error } = await db
-    .from('broadcasts')
-    .update({ delivery_locked_at: null })
-    .eq('id', broadcastId);
-  if (error) {
-    console.error('[broadcast-resume] release failed:', error.message);
+  try {
+    await query(
+      `UPDATE public.broadcasts SET delivery_locked_at = NULL WHERE id = $1`,
+      [broadcastId]
+    );
+  } catch (error) {
+    console.error(
+      '[broadcast-resume] release failed:',
+      error instanceof Error ? error.message : error
+    );
   }
 }
 
 export interface ResumePlan {
   plan: BroadcastPlan;
-  /** In-scope recipients left over after the per-request cap. */
   remaining: number;
-  /**
-   * In-scope rows that can never send because their contact has no
-   * usable phone. Stamped 'failed' by {@link planBroadcastResume} so
-   * they stop blocking the broadcast's terminal status.
-   */
   unsendable: number;
 }
 
 interface RecipientRow {
   id: string;
   template_params: unknown;
-  contact: { phone?: string | null } | { phone?: string | null }[] | null;
+  phone: string | null;
 }
 
-/** Supabase renders an embedded to-one join as an object or a 1-array. */
-function contactPhone(row: RecipientRow): string | null {
-  const c = Array.isArray(row.contact) ? row.contact[0] : row.contact;
-  return c?.phone ?? null;
-}
-
-/**
- * Build a {@link BroadcastPlan} for the recipients of an existing
- * broadcast that still need sending.
- *
- * Params come off the recipient rows (frozen at plan time by migration
- * 038) rather than being re-resolved from contact data, so a resume
- * sends what the original pass would have sent even if the contact has
- * been edited since.
- *
- * Throws {@link BroadcastError}; the route maps it.
- */
 export async function planBroadcastResume(
-  db: SupabaseClient,
   accountId: string,
   broadcastId: string,
   scope: ResumeScope
 ): Promise<ResumePlan> {
-  const { data: broadcast, error: bcError } = await db
-    .from('broadcasts')
-    .select('id, template_name, template_language')
-    .eq('id', broadcastId)
-    .eq('account_id', accountId)
-    .maybeSingle();
+  const { rows: bcRows } = await query<{
+    id: string;
+    template_name: string;
+    template_language: string;
+  }>(
+    `SELECT id, template_name, template_language
+     FROM public.broadcasts
+     WHERE id = $1 AND account_id = $2
+     LIMIT 1`,
+    [broadcastId, accountId]
+  );
 
-  if (bcError || !broadcast) {
+  const broadcast = bcRows[0];
+  if (!broadcast) {
     throw new BroadcastError('not_found', 'Broadcast not found', 404);
   }
 
   const statuses = scopeStatuses(scope);
-  const sendable: RecipientRow[] = [];
-  const unsendable: string[] = [];
-  let inScopeCount: number | null = null;
-  let scanned = 0;
-
-  for (
-    let page = 0;
-    page < RESUME_MAX_SCAN_PAGES && sendable.length < RESUME_MAX_PER_REQUEST;
-    page++
-  ) {
-    const from = page * RESUME_MAX_PER_REQUEST;
-    const {
-      data: rawRows,
-      count,
-      error: recError,
-    } = await db
-      .from('broadcast_recipients')
-      .select('id, template_params, contact:contacts(phone)', {
-        count: 'exact',
-      })
-      .eq('broadcast_id', broadcastId)
-      .in('status', statuses)
-      // Oldest first, so repeated capped passes chew through the backlog
-      // in a stable order instead of re-picking the same slice.
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .range(from, from + RESUME_MAX_PER_REQUEST - 1);
-
-    if (recError) {
-      console.error(
-        '[broadcast-resume] recipient load failed:',
-        recError.message
-      );
-      throw new BroadcastError('internal', 'Failed to load recipients', 500);
-    }
-
-    const rows = (rawRows ?? []) as RecipientRow[];
-    if (page === 0) inScopeCount = count ?? null;
-    scanned += rows.length;
-
-    // A recipient whose contact has no usable phone can never send. Stamp
-    // it failed now: leaving it 'pending' would keep the broadcast in
-    // 'sending' forever, which is the very symptom being fixed.
-    for (const row of rows) {
-      const sanitized = sanitizePhoneForMeta(contactPhone(row) ?? '');
-      if (isValidE164(sanitized)) sendable.push(row);
-      else unsendable.push(row.id);
-    }
-
-    if (rows.length < RESUME_MAX_PER_REQUEST) break;
+  let rows: RecipientRow[];
+  let totalInScope: number;
+  try {
+    const [dataRes, countRes] = await Promise.all([
+      query<RecipientRow>(
+        `SELECT br.id, br.template_params, c.phone
+         FROM public.broadcast_recipients br
+         LEFT JOIN public.contacts c ON c.id = br.contact_id
+         WHERE br.broadcast_id = $1 AND br.status = ANY($2::text[])
+         ORDER BY br.created_at ASC, br.id ASC
+         LIMIT $3`,
+        [broadcastId, statuses, RESUME_MAX_PER_REQUEST * 2]
+      ),
+      query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt
+         FROM public.broadcast_recipients
+         WHERE broadcast_id = $1 AND status = ANY($2::text[])`,
+        [broadcastId, statuses]
+      ),
+    ]);
+    rows = dataRes.rows;
+    totalInScope = Number(countRes.rows[0]?.cnt ?? rows.length);
+  } catch (recError) {
+    console.error('[broadcast-resume] recipient load failed:', recError);
+    throw new BroadcastError('internal', 'Failed to load recipients', 500);
   }
 
-  for (const ids of chunk(unsendable)) {
-    await db
-      .from('broadcast_recipients')
-      .update({
-        status: 'failed',
-        error_message: 'No valid phone number on contact',
-      })
-      .in('id', ids);
+  const sendable: RecipientRow[] = [];
+  const unsendable: string[] = [];
+
+  for (const row of rows) {
+    const sanitized = sanitizePhoneForMeta(row.phone ?? '');
+    if (isValidE164(sanitized)) sendable.push(row);
+    else unsendable.push(row.id);
+  }
+
+  if (unsendable.length > 0) {
+    await query(
+      `UPDATE public.broadcast_recipients
+       SET status = 'failed',
+           error_message = 'No valid phone number on contact'
+       WHERE id = ANY($1::uuid[])`,
+      [unsendable]
+    );
   }
 
   const slice = sendable.slice(0, RESUME_MAX_PER_REQUEST);
-  const unloaded = Math.max(0, (inScopeCount ?? scanned) - scanned);
+  const unloaded = Math.max(0, totalInScope - rows.length);
   const remaining = sendable.length - slice.length + unloaded;
 
   if (slice.length === 0 && remaining === 0) {
@@ -236,12 +167,19 @@ export async function planBroadcastResume(
     );
   }
 
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-  if (configError || !config) {
+  const { rows: configRows } = await query<{
+    phone_number_id: string;
+    access_token: string;
+  }>(
+    `SELECT phone_number_id, access_token
+     FROM public.whatsapp_config
+     WHERE account_id = $1
+     ORDER BY is_default DESC, created_at ASC
+     LIMIT 1`,
+    [accountId]
+  );
+  const config = configRows[0];
+  if (!config) {
     throw new BroadcastError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
@@ -250,7 +188,6 @@ export async function planBroadcastResume(
   }
 
   const resolvedTemplate = await resolveTemplateRow(
-    db,
     accountId,
     broadcast.template_name,
     broadcast.template_language
@@ -272,7 +209,7 @@ export async function planBroadcastResume(
     templateRow: resolvedTemplate.row,
     planned: slice.map((row) => ({
       recipientRowId: row.id,
-      phone: sanitizePhoneForMeta(contactPhone(row) ?? ''),
+      phone: sanitizePhoneForMeta(row.phone ?? ''),
       params: Array.isArray(row.template_params)
         ? row.template_params.filter((p): p is string => typeof p === 'string')
         : [],
@@ -283,17 +220,11 @@ export async function planBroadcastResume(
   return { plan, remaining, unsendable: unsendable.length };
 }
 
-/**
- * Put the broadcast back into `sending` for the duration of the pass,
- * so the detail page reads as in-flight rather than as a finished
- * campaign that is quietly still working.
- */
-export async function markBroadcastSending(
-  db: SupabaseClient,
-  broadcastId: string
-): Promise<void> {
-  await db
-    .from('broadcasts')
-    .update({ status: 'sending', updated_at: new Date().toISOString() })
-    .eq('id', broadcastId);
+export async function markBroadcastSending(broadcastId: string): Promise<void> {
+  await query(
+    `UPDATE public.broadcasts
+     SET status = 'sending', updated_at = now()
+     WHERE id = $1`,
+    [broadcastId]
+  );
 }

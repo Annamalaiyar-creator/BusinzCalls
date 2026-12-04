@@ -47,7 +47,6 @@ describe('POST /api/v1/contacts tags', () => {
 
     expect(res.status).toBe(200);
     expect(mocks.addContactTags).toHaveBeenCalledWith(
-      {},
       'account-1',
       'owner-1',
       'c1',
@@ -65,7 +64,6 @@ describe('POST /api/v1/contacts tags', () => {
 
     expect(res.status).toBe(201);
     expect(mocks.setContactTags).toHaveBeenCalledWith(
-      {},
       'account-1',
       'owner-1',
       'c2',

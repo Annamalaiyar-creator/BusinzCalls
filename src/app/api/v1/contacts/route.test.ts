@@ -1,32 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  orFilters: [] as string[],
-  queried: false,
+  query: vi.fn(),
 }));
 
-function fakeSupabase() {
-  const builder: Record<string, unknown> = {
-    select: () => {
-      mocks.queried = true;
-      return builder;
-    },
-    eq: () => builder,
-    or: (filter: string) => {
-      mocks.orFilters.push(filter);
-      return builder;
-    },
-    order: () => builder,
-    limit: () => builder,
-    then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
-      resolve({ data: [], error: null }),
-  };
-  return { from: () => builder };
-}
+vi.mock('@/lib/db/pool', () => ({
+  query: mocks.query,
+}));
 
 vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({
-    supabase: fakeSupabase(),
     accountId: 'account-1',
   })),
 }));
@@ -34,8 +17,8 @@ vi.mock('@/lib/auth/api-context', () => ({
 import { GET } from './route';
 
 beforeEach(() => {
-  mocks.orFilters = [];
-  mocks.queried = false;
+  mocks.query.mockReset();
+  mocks.query.mockResolvedValue({ rows: [] });
 });
 
 describe('GET /api/v1/contacts', () => {
@@ -46,7 +29,7 @@ describe('GET /api/v1/contacts', () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error.code).toBe('bad_request');
-    expect(mocks.queried).toBe(false);
+    expect(mocks.query).not.toHaveBeenCalled();
   });
 
   it('searches phones by digits so a +E.164 search can match stored numbers', async () => {
@@ -56,8 +39,9 @@ describe('GET /api/v1/contacts', () => {
       )
     );
     expect(res.status).toBe(200);
-    expect(mocks.orFilters).toContain(
-      'name.ilike.*+14155551234*,phone.ilike.*14155551234*'
-    );
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = mocks.query.mock.calls[0];
+    expect(sql).toContain('ILIKE');
+    expect(params[1]).toContain('14155551234');
   });
 });

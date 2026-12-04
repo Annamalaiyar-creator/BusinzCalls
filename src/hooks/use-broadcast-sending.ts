@@ -4,16 +4,9 @@ import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { BATCH_SEND_ATTEMPTS, batchRetryDelayMs } from '@/lib/broadcast-retry';
-import {
-  resolveAudienceContacts,
-  type AudienceConfig,
-} from '@/lib/broadcast-audience';
-import { normalizeKey } from '@/lib/contacts/dedupe';
-import {
-  acquireWizardDeliveryLease,
-  renewWizardDeliveryLease,
-  type DeliveryLeaseResult,
-} from '@/lib/whatsapp/broadcast-delivery-lease';
+import type { AudienceConfig } from '@/lib/broadcast-audience';
+import { normalizeKey } from '@/lib/contacts/dedupe-utils';
+import type { DeliveryLeaseResult } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { fetchAllInChunks, fetchAllPages } from '@/lib/supabase/paged-query';
 import { BroadcastRecipient, Contact, MessageTemplate } from '@/types';
 import { getT } from '@/lib/i18n/translate';
@@ -185,10 +178,17 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
   const [progress, setProgress] = useState(0);
 
   async function resolveAudience(audience: AudienceConfig): Promise<Contact[]> {
-    const supabase = createClient();
-    return resolveAudienceContacts(supabase, audience, (rows) =>
-      upsertCsvContacts(supabase, rows)
-    );
+    const res = await fetch('/api/whatsapp/broadcast/audience', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resolve', audience }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(body?.error || t('apiRequestFailed'));
+    }
+    const data = (await res.json()) as { contacts?: Contact[] };
+    return data.contacts ?? [];
   }
 
   /**
@@ -459,11 +459,24 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
       let heldLease: string | null = null;
       const keepDeliveryLease = async () => {
-        heldLease = heldLeaseOrThrow(
-          heldLease === null
-            ? await acquireWizardDeliveryLease(supabase, broadcast.id)
-            : await renewWizardDeliveryLease(supabase, broadcast.id, heldLease)
-        );
+        const res = await fetch('/api/whatsapp/broadcast/lease', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            heldLease === null
+              ? { action: 'acquire', broadcastId: broadcast.id }
+              : {
+                  action: 'renew',
+                  broadcastId: broadcast.id,
+                  leaseToken: heldLease,
+                }
+          ),
+        });
+        if (!res.ok) {
+          throw new Error(t('apiRequestFailed'));
+        }
+        const leaseResult = (await res.json()) as DeliveryLeaseResult;
+        heldLease = heldLeaseOrThrow(leaseResult);
       };
       let interruption: BroadcastSendInterruption | null = null;
 

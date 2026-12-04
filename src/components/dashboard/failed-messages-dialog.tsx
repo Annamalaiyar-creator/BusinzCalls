@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import type { FailedMessage } from '@/lib/dashboard/overview';
+import type { FailedMessage } from '@/lib/dashboard/overview-utils';
 
 export function FailedMessagesDialog({
   open,

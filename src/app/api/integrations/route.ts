@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -16,17 +17,23 @@ const t = getT('Api');
 
 export async function GET() {
   try {
-    const { supabase, accountId } = await requireRole('agent');
-    const { data, error } = await supabase
-      .from('integrations')
-      .select(
-        'id, name, type, provider, status, base_url, auth_type, config, last_tested_at, last_test_result, created_at, updated_at'
-      )
-      .eq('account_id', accountId)
-      .order('created_at', { ascending: false });
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ integrations: data ?? [] });
+    const { accountId } = await requireRole('agent');
+    try {
+      const { rows } = await query(
+        `SELECT id, name, type, provider, status, base_url, auth_type, config,
+                last_tested_at, last_test_result, created_at, updated_at
+         FROM public.integrations
+         WHERE account_id = $1
+         ORDER BY created_at DESC`,
+        [accountId]
+      );
+      return NextResponse.json({ integrations: rows });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 }
+      );
+    }
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -34,7 +41,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
     const limit = checkRateLimit(
       `integrations:${userId}`,
       RATE_LIMITS.adminAction
@@ -83,27 +90,33 @@ export async function POST(request: Request) {
       ? encrypt(JSON.stringify(credentials))
       : null;
 
-    const { data, error } = await supabase
-      .from('integrations')
-      .insert({
-        account_id: accountId,
-        name,
-        type,
-        provider,
-        base_url: baseUrl,
-        auth_type: authType,
-        credentials: encryptedCreds,
-        config,
-        status: 'disconnected',
-      })
-      .select(
-        'id, name, type, provider, status, base_url, auth_type, config, created_at'
-      )
-      .single();
-
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ integration: data }, { status: 201 });
+    try {
+      const { rows } = await query(
+        `INSERT INTO public.integrations (
+           account_id, name, type, provider, base_url, auth_type,
+           credentials, encrypted_credentials, config, status, created_by
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'disconnected', $10)
+         RETURNING id, name, type, provider, status, base_url, auth_type, config, created_at`,
+        [
+          accountId,
+          name,
+          type,
+          provider,
+          baseUrl,
+          authType,
+          encryptedCreds,
+          encryptedCreds ?? '',
+          JSON.stringify(config),
+          userId,
+        ]
+      );
+      return NextResponse.json({ integration: rows[0] }, { status: 201 });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 }
+      );
+    }
   } catch (err) {
     return toErrorResponse(err);
   }

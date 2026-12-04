@@ -1,25 +1,10 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { supabaseAdmin } from '@/lib/flows/admin-client';
+import { query } from '@/lib/db/pool';
 import { validateFlowForActivation } from '@/lib/flows/validate';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
-
-/**
- * POST /api/flows/[id]/activate
- *
- * Body: { status: 'draft' | 'active' | 'archived' }
- *
- * Activating runs the full validator and refuses on any 'error'
- * severity issue. Drafts and archives are unconditional — users
- * need to be able to save broken-work-in-progress and pause flows
- * without first fixing them.
- *
- * Returns the updated flow on success; on validation failure returns
- * the full issue list so the builder can highlight each problem.
- */
 
 export async function POST(
   request: Request,
@@ -27,25 +12,12 @@ export async function POST(
 ) {
   const { id } = await context.params;
 
-  // Changing status (activate / draft / archive) is a write — the RLS
-  // flows_update policy requires `agent`, but the service-role client
-  // below bypasses RLS, so enforce the role here (a viewer passes the
-  // membership-only ownership check).
+  let accountId: string;
   try {
-    await requireRole('agent');
+    const ctx = await requireRole('agent');
+    accountId = ctx.accountId;
   } catch (err) {
     return toErrorResponse(err);
-  }
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: t('common.unauthorized') },
-      { status: 401 }
-    );
   }
 
   const body = (await request.json().catch(() => null)) as {
@@ -59,50 +31,36 @@ export async function POST(
     );
   }
 
-  // Ownership via RLS — caller's client.
-  const { data: existing } = await supabase
-    .from('flows')
-    .select('id')
-    .eq('id', id)
-    .maybeSingle();
-  if (!existing) {
+  const { rows: flowRows } = await query<{
+    id: string;
+    name: string;
+    trigger_type: 'keyword' | 'first_inbound_message' | 'manual';
+    trigger_config: Record<string, unknown>;
+    entry_node_id: string | null;
+  }>(
+    `SELECT id, name, trigger_type, trigger_config, entry_node_id
+     FROM public.flows
+     WHERE id = $1 AND account_id = $2
+     LIMIT 1`,
+    [id, accountId]
+  );
+  const flow = flowRows[0];
+  if (!flow) {
     return NextResponse.json({ error: t('common.notFound') }, { status: 404 });
   }
 
-  const admin = supabaseAdmin();
-
   if (status === 'active') {
-    // Re-load with the full payload the validator needs.
-    const [{ data: flow }, { data: nodes }] = await Promise.all([
-      admin
-        .from('flows')
-        .select('name, trigger_type, trigger_config, entry_node_id')
-        .eq('id', id)
-        .maybeSingle(),
-      admin
-        .from('flow_nodes')
-        .select('node_key, node_type, config')
-        .eq('flow_id', id),
-    ]);
-    if (!flow) {
-      return NextResponse.json(
-        { error: t('common.notFound') },
-        { status: 404 }
-      );
-    }
-    const issues = validateFlowForActivation(
-      flow as {
-        name: string;
-        trigger_type: 'keyword' | 'first_inbound_message' | 'manual';
-        trigger_config: Record<string, unknown>;
-        entry_node_id: string | null;
-      },
-      (nodes ?? []) as Array<{
-        node_key: string;
-        node_type: string;
-        config: Record<string, unknown>;
-      }>
+    const { rows: nodes } = await query<{
+      node_key: string;
+      node_type: string;
+      config: Record<string, unknown>;
+    }>(
+      `SELECT node_key, node_type, config
+       FROM public.flow_nodes
+       WHERE flow_id = $1`,
+      [id]
     );
+    const issues = validateFlowForActivation(flow, nodes);
     const blockers = issues.filter((i) => i.severity === 'error');
     if (blockers.length > 0) {
       return NextResponse.json(
@@ -115,28 +73,36 @@ export async function POST(
     }
   }
 
-  const { data: updated, error } = await admin
-    .from('flows')
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .select()
-    .maybeSingle();
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  let updated: Record<string, unknown> | null = null;
+  try {
+    const res = await query<Record<string, unknown>>(
+      `UPDATE public.flows
+       SET status = $1, updated_at = now()
+       WHERE id = $2 AND account_id = $3
+       RETURNING *`,
+      [status, id, accountId]
+    );
+    updated = res.rows[0] ?? null;
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error) },
+      { status: 500 }
+    );
   }
 
   if (status !== 'active') {
-    const { error: runsErr } = await admin
-      .from('flow_runs')
-      .update({
-        status: 'cancelled',
-        ended_at: new Date().toISOString(),
-        end_reason: `flow_${status}`,
-      })
-      .eq('flow_id', id)
-      .eq('status', 'active');
-    if (runsErr) {
-      console.error('[flows] cancel active runs failed:', runsErr.message);
+    try {
+      await query(
+        `UPDATE public.flow_runs
+         SET status = 'cancelled', ended_at = now(), end_reason = $1
+         WHERE flow_id = $2 AND account_id = $3 AND status = 'active'`,
+        [`flow_${status}`, id, accountId]
+      );
+    } catch (runsErr) {
+      console.error(
+        '[flows] cancel active runs failed:',
+        runsErr instanceof Error ? runsErr.message : runsErr
+      );
     }
   }
 

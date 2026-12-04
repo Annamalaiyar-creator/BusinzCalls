@@ -1,52 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FakeTables } from '@/lib/flows/fake-db.test-helper';
 
 const HOUR = 60 * 60 * 1000;
 
 const h = vi.hoisted(() => ({
   tables: {} as Record<string, Record<string, unknown>[]>,
-  rpcCalls: [] as { name: string; args: Record<string, unknown> }[],
-  rpcError: null as { message: string } | null,
+  scanCalls: [] as { now: string; limit: number }[],
+  scanError: null as { message: string } | null,
+  query: vi.fn(),
 }));
 
-vi.mock('@/lib/flows/admin-client', async () => {
-  const { createFakeDb } = await import('@/lib/flows/fake-db.test-helper');
-  return {
-    supabaseAdmin: () => ({
-      ...createFakeDb(h.tables as FakeTables),
-      rpc: async (name: string, args: Record<string, unknown>) => {
-        h.rpcCalls.push({ name, args });
-        if (h.rpcError) return { data: null, error: h.rpcError };
-        const now = new Date(args.p_now as string).getTime();
-        const flows = new Map(h.tables.flows.map((f) => [f.id, f]));
-        const due = h.tables.flow_runs
-          .filter((r) => r.status === 'active')
-          .map((r) => {
-            const policy = flows.get(r.flow_id)?.fallback_policy as
-              { on_timeout_hours?: number } | undefined;
-            return { r, hours: policy?.on_timeout_hours ?? 24 };
-          })
-          .filter(
-            ({ r, hours }) =>
-              now - new Date(r.last_advanced_at as string).getTime() >=
-              hours * HOUR
-          )
-          .sort((a, b) =>
-            String(a.r.last_advanced_at).localeCompare(
-              String(b.r.last_advanced_at)
-            )
-          )
-          .slice(0, args.p_limit as number)
-          .map(({ r }) => ({
-            id: r.id,
-            last_advanced_at: r.last_advanced_at,
-            fallback_policy: flows.get(r.flow_id)?.fallback_policy ?? null,
-          }));
-        return { data: due, error: null };
-      },
-    }),
-  };
-});
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
 
 import { GET } from './route';
 
@@ -71,8 +36,8 @@ function runs(count: number, ageHours: number, flowId = 'flow-1') {
 
 beforeEach(() => {
   process.env.AUTOMATION_CRON_SECRET = 'cron-secret';
-  h.rpcCalls = [];
-  h.rpcError = null;
+  h.scanCalls = [];
+  h.scanError = null;
   h.tables = {
     flows: [
       { id: 'flow-1', fallback_policy: { on_timeout_hours: 24 } },
@@ -81,6 +46,58 @@ beforeEach(() => {
     flow_runs: [],
     flow_run_events: [],
   };
+
+  h.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('INNER JOIN public.flows')) {
+      const [nowIso, limit] = params as [string, number];
+      h.scanCalls.push({ now: nowIso, limit });
+      if (h.scanError) throw new Error(h.scanError.message);
+      const now = new Date(nowIso).getTime();
+      const flows = new Map(h.tables.flows.map((f) => [f.id, f]));
+      const due = h.tables.flow_runs
+        .filter((r) => r.status === 'active')
+        .map((r) => {
+          const policy = flows.get(r.flow_id)?.fallback_policy as
+            | { on_timeout_hours?: number }
+            | undefined;
+          return { r, hours: policy?.on_timeout_hours ?? 24 };
+        })
+        .filter(
+          ({ r, hours }) =>
+            now - new Date(r.last_advanced_at as string).getTime() >=
+            hours * HOUR
+        )
+        .sort((a, b) =>
+          String(a.r.last_advanced_at).localeCompare(
+            String(b.r.last_advanced_at)
+          )
+        )
+        .slice(0, limit)
+        .map(({ r }) => ({
+          id: r.id,
+          last_advanced_at: r.last_advanced_at,
+          fallback_policy: flows.get(r.flow_id)?.fallback_policy ?? null,
+        }));
+      return { rows: due };
+    }
+    if (sql.includes('UPDATE public.flow_runs')) {
+      const [runId, endedAt, reason] = params as [string, string, string];
+      const hit = h.tables.flow_runs.filter(
+        (r) => r.id === runId && r.status === 'active'
+      );
+      for (const r of hit) {
+        r.status = 'timed_out';
+        r.ended_at = endedAt;
+        r.end_reason = reason;
+      }
+      return { rows: hit.map((r) => ({ id: r.id })) };
+    }
+    if (sql.includes('INSERT INTO public.flow_run_events')) {
+      h.tables.flow_run_events.push({ flow_run_id: params[0], event_type: 'timeout' });
+      return { rows: [] };
+    }
+    return { rows: [] };
+  });
 });
 
 describe('GET /api/flows/cron', () => {
@@ -92,10 +109,7 @@ describe('GET /api/flows/cron', () => {
     ];
     const res = await call();
     expect(await res.json()).toEqual({ swept: 2 });
-    expect(h.rpcCalls[0]).toMatchObject({
-      name: 'list_timed_out_flow_runs',
-      args: { p_limit: 500 },
-    });
+    expect(h.scanCalls[0]).toMatchObject({ limit: 500 });
     const statuses = h.tables.flow_runs.map((r) => r.status);
     expect(statuses).toEqual(['active', 'active', 'timed_out', 'timed_out']);
     expect(h.tables.flow_run_events).toHaveLength(2);
@@ -105,14 +119,14 @@ describe('GET /api/flows/cron', () => {
     h.tables.flow_runs = runs(1200, 30);
     const res = await call();
     expect(await res.json()).toEqual({ swept: 1200 });
-    expect(h.rpcCalls).toHaveLength(3);
+    expect(h.scanCalls).toHaveLength(3);
     expect(h.tables.flow_runs.every((r) => r.status === 'timed_out')).toBe(
       true
     );
   });
 
   it('reports a failed scan', async () => {
-    h.rpcError = { message: 'function missing' };
+    h.scanError = { message: 'function missing' };
     const res = await call();
     expect(res.status).toBe(500);
   });

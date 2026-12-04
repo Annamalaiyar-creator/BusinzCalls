@@ -1,23 +1,8 @@
-// ============================================================
-// GET /api/v1/conversations — list conversations (scope: conversations:read)
-//
-// Keyset-paginated (newest first). Filters: `?status=` (open/pending/
-// closed) and `?contact_id=`. Each conversation embeds its contact +
-// tags via the shared CONVERSATION_SELECT.
-// ============================================================
-
 import { requireApiKey } from '@/lib/auth/api-context';
+import { query } from '@/lib/db/pool';
 import { okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
-import {
-  parseListParams,
-  keysetFilter,
-  buildPage,
-  isUuid,
-} from '@/lib/api/v1/pagination';
-import {
-  CONVERSATION_SELECT,
-  normalizeConversation,
-} from '@/lib/inbox/conversations';
+import { parseListParams, buildPage, isUuid } from '@/lib/api/v1/pagination';
+import { normalizeConversation } from '@/lib/inbox/conversations';
 import { serializeConversation } from '@/lib/api/v1/conversations';
 import type { Conversation } from '@/types';
 
@@ -36,35 +21,63 @@ export async function GET(request: Request) {
       );
     }
 
-    let query = ctx.supabase
-      .from('conversations')
-      .select(CONVERSATION_SELECT)
-      .eq('account_id', ctx.accountId);
+    const conditions = ['cv.account_id = $1'];
+    const params: unknown[] = [ctx.accountId];
 
-    if (status) query = query.eq('status', status);
-    if (contactId) query = query.eq('contact_id', contactId);
+    if (status) {
+      params.push(status);
+      conditions.push(`cv.status = $${params.length}`);
+    }
+    if (contactId) {
+      params.push(contactId);
+      conditions.push(`cv.contact_id = $${params.length}`);
+    }
+    if (cursor) {
+      params.push(cursor.createdAt, cursor.id);
+      const tsIdx = params.length - 1;
+      const idIdx = params.length;
+      conditions.push(
+        `(cv.created_at < $${tsIdx}::timestamptz OR (cv.created_at = $${tsIdx}::timestamptz AND cv.id < $${idIdx}::uuid))`
+      );
+    }
 
-    query = query
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(limit + 1);
+    params.push(limit + 1);
+    const limitIdx = params.length;
 
-    const kf = keysetFilter(cursor);
-    if (kf) query = query.or(kf);
-
-    const { data, error } = await query;
-    if (error) {
+    let rows: Array<{ created_at: string; id: string } & Record<string, unknown>>;
+    try {
+      const res = await query<{ created_at: string; id: string } & Record<string, unknown>>(
+        `SELECT cv.*,
+                cv.created_at::text AS created_at,
+                cv.updated_at::text AS updated_at,
+                json_build_object(
+                  'id', ct.id, 'phone', ct.phone, 'name', ct.name,
+                  'email', ct.email, 'company', ct.company, 'avatar_url', ct.avatar_url,
+                  'contact_tags', COALESCE(
+                    (SELECT json_agg(json_build_object('tags', json_build_object('id', t.id, 'name', t.name, 'color', t.color)))
+                     FROM public.contact_tags ctg
+                     INNER JOIN public.tags t ON t.id = ctg.tag_id
+                     WHERE ctg.contact_id = ct.id),
+                    '[]'::json
+                  )
+                ) AS contact
+         FROM public.conversations cv
+         LEFT JOIN public.contacts ct ON ct.id = cv.contact_id
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY cv.created_at DESC, cv.id DESC
+         LIMIT $${limitIdx}`,
+        params
+      );
+      rows = res.rows;
+    } catch (error) {
       console.error('[api/v1/conversations] list error:', error);
       return fail('internal', 'Failed to list conversations', 500);
     }
 
-    const { items, nextCursor } = buildPage(
-      (data ?? []) as Array<{ created_at: string; id: string }>,
-      limit
-    );
+    const { items, nextCursor } = buildPage(rows, limit);
     return okList(
       items.map((r) =>
-        serializeConversation(normalizeConversation(r as Conversation))
+        serializeConversation(normalizeConversation(r as unknown as Conversation))
       ),
       nextCursor
     );

@@ -22,60 +22,26 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('./admin-client', () => {
-  function rows(table: string): unknown[] {
-    if (table === 'flow_runs') return h.state.activeRuns;
-    if (table === 'flows') return h.state.flows;
-    if (table === 'flow_nodes') return h.state.nodes;
-    return [];
-  }
-
-  function builder(table: string) {
-    const b: Record<string, unknown> = {
-      select: () => b,
-      eq: () => b,
-      in: () => b,
-      filter: () => b,
-      order: () => b,
-      limit: () => b,
-      update: () => b,
-      insert: (row: Record<string, unknown>) => {
-        h.state.inserted.push({ table, row });
-        if (table === 'flow_runs') {
-          h.state.insertedRun = {
-            id: 'run-1',
-            vars: {},
-            reprompt_count: 0,
-            ...row,
-          };
-        }
-        return b;
-      },
-      // Only reached on the INSERT ... SELECT for a new run, and on
-      // loadFlow's flows lookup.
-      maybeSingle: async () => ({
-        data:
-          table === 'flow_runs'
-            ? h.state.insertedRun
-            : (rows(table)[0] ?? null),
-        error: null,
-      }),
-      single: async () => ({ data: rows(table)[0] ?? null, error: null }),
-      then: (
-        resolve: (r: { data: unknown[]; error: null; count: number }) => unknown
-      ) => resolve({ data: rows(table), error: null, count: 0 }),
-    };
-    return b;
-  }
-
+vi.mock('@/lib/db/pool', async () => {
+  const { createFakeSqlQuery } = await import('./fake-db.test-helper');
   return {
-    supabaseAdmin: () => ({
-      from: (t: string) => builder(t),
-      rpc: (name: string) => {
-        h.state.rpcCalls.push(name);
-        return Promise.resolve({ error: null });
-      },
-    }),
+    query: (sql: string, params: unknown[]) => {
+      const fn = createFakeSqlQuery(
+        {
+          flow_runs: h.state.activeRuns as Record<string, unknown>[],
+          flows: h.state.flows as Record<string, unknown>[],
+          flow_nodes: h.state.nodes as Record<string, unknown>[],
+          flow_run_events: [],
+        },
+        new Set(),
+        {
+          onInsert: (table, row) => h.state.inserted.push({ table, row }),
+          onFlowExecutionCount: () =>
+            h.state.rpcCalls.push('increment_flow_execution_count'),
+        }
+      );
+      return fn(sql, params);
+    },
   };
 });
 

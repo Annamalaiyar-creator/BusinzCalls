@@ -8,7 +8,13 @@
 // "node"` with no jsdom — see vitest.config.ts).
 // ============================================================
 
-import type { EmailOtpType } from '@supabase/supabase-js';
+export type EmailOtpType =
+  | 'signup'
+  | 'invite'
+  | 'magiclink'
+  | 'recovery'
+  | 'email_change'
+  | 'email';
 
 /** Where a link lands when it carries no usable `next`. */
 export const DEFAULT_NEXT_PATH = '/dashboard';

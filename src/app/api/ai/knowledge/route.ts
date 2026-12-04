@@ -4,6 +4,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -16,41 +17,33 @@ import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-/**
- * GET /api/ai/knowledge
- *
- * List the account's knowledge-base documents (any member).
- */
 export async function GET() {
   try {
-    const { supabase, accountId } = await getCurrentAccount();
-    const { data, error } = await supabase
-      .from('ai_knowledge_documents')
-      .select('id, title, updated_at')
-      .eq('account_id', accountId)
-      .order('updated_at', { ascending: false });
-    if (error) {
+    const { accountId } = await getCurrentAccount();
+    try {
+      const { rows } = await query(
+        `SELECT id, title, updated_at
+         FROM public.ai_knowledge_documents
+         WHERE account_id = $1
+         ORDER BY updated_at DESC`,
+        [accountId]
+      );
+      return NextResponse.json({ documents: rows });
+    } catch (error) {
       console.error('[ai/knowledge GET] error:', error);
       return NextResponse.json(
         { error: t('ai.knowledge.loadKbFailed') },
         { status: 500 }
       );
     }
-    return NextResponse.json({ documents: data ?? [] });
   } catch (err) {
     return toErrorResponse(err);
   }
 }
 
-/**
- * POST /api/ai/knowledge  (admin+)
- *
- * Create a document, then chunk + (optionally) embed it. If indexing
- * fails the document is still saved so the admin can retry via reindex.
- */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
     const limit = checkRateLimit(`ai-kb:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
@@ -65,13 +58,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: doc, error } = await supabase
-      .from('ai_knowledge_documents')
-      .insert({ account_id: accountId, created_by: userId, title, content })
-      .select('id')
-      .single();
-    if (error || !doc) {
+    let doc: { id: string } | undefined;
+    try {
+      const res = await query<{ id: string }>(
+        `INSERT INTO public.ai_knowledge_documents (account_id, created_by, title, content)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id`,
+        [accountId, userId, title, content]
+      );
+      doc = res.rows[0];
+    } catch (error) {
       console.error('[ai/knowledge POST] insert error:', error);
+      return NextResponse.json(
+        { error: t('ai.knowledge.saveDocFailed') },
+        { status: 500 }
+      );
+    }
+    if (!doc) {
       return NextResponse.json(
         { error: t('ai.knowledge.saveDocFailed') },
         { status: 500 }
@@ -79,13 +82,11 @@ export async function POST(request: Request) {
     }
 
     const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
       accountId
     );
     let ingest: IngestResult;
     try {
       ingest = await ingestDocument(
-        supabase,
         accountId,
         { embeddingsApiKey },
         doc.id,
@@ -101,31 +102,20 @@ export async function POST(request: Request) {
           id: doc.id,
           warning: t('ai.knowledge.savedNotIndexed', { message }),
         },
-        { status: 200 }
+        { status: 201 }
       );
     }
-    if (ingest.keywordOnly) {
-      const message =
-        ingest.embedError instanceof AiError
-          ? ingest.embedError.message
-          : t('ai.knowledge.indexingFailed');
-      console.error('[ai/knowledge POST] embedding error:', ingest.embedError);
-      return NextResponse.json({
-        success: true,
-        id: doc.id,
-        keyword_only: true,
-        warning: t('ai.knowledge.savedIndexFailed', { message }),
-      });
-    }
 
-    if (corrupt) {
-      return NextResponse.json({
-        success: true,
-        id: doc.id,
-        warning: t('ai.knowledge.savedKeywordOnly'),
-      });
-    }
-    return NextResponse.json({ success: true, id: doc.id });
+    const warning = corrupt
+      ? t('ai.knowledge.savedKeyCorrupt')
+      : ingest.keywordOnly
+        ? t('ai.knowledge.savedEmbeddingFailed')
+        : undefined;
+
+    return NextResponse.json(
+      { success: true, id: doc.id, ...(warning ? { warning } : {}) },
+      { status: 201 }
+    );
   } catch (err) {
     return toErrorResponse(err);
   }

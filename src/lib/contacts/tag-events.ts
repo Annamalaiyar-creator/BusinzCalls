@@ -1,5 +1,3 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-
 import {
   runAutomationsForTrigger,
   type AutomationContext,
@@ -10,7 +8,6 @@ import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from './tag-chain';
 export { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from './tag-chain';
 
 interface AddContactTagAndDispatchInput {
-  db: SupabaseClient;
   accountId: string;
   contactId: string;
   tagId: string;
@@ -23,14 +20,10 @@ export interface AddContactTagResult {
   reason?: 'duplicate' | 'max_depth';
 }
 
-/**
- * Central server-side tag writer. It dispatches tag_added only for a
- * newly-created join and caps chained tag automations to avoid loops.
- */
 export async function addContactTagAndDispatch(
   input: AddContactTagAndDispatchInput
 ): Promise<AddContactTagResult> {
-  const added = await addContactTagIfAbsent(input.db, {
+  const added = await addContactTagIfAbsent({
     accountId: input.accountId,
     contactId: input.contactId,
     tagId: input.tagId,

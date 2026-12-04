@@ -6,7 +6,7 @@ import {
   zonedDayStart,
   zonedLastNDayKeys,
 } from '@/lib/ai/usage-days';
-import { fetchPagesUpTo } from '@/lib/supabase/paged-query';
+import { query } from '@/lib/db/pool';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
@@ -39,7 +39,7 @@ interface UsageRow {
  */
 export async function GET(request: Request) {
   try {
-    const { supabase, accountId } = await requireRole('admin');
+    const { accountId } = await requireRole('admin');
 
     const url = new URL(request.url);
     const rawDays = Number(url.searchParams.get('days'));
@@ -58,20 +58,16 @@ export async function GET(request: Request) {
 
     let all: UsageRow[];
     try {
-      all = await fetchPagesUpTo<UsageRow>(
-        (from, to) =>
-          supabase
-            .from('ai_usage_log')
-            .select(
-              'created_at, mode, provider, model, prompt_tokens, completion_tokens, total_tokens'
-            )
-            .eq('account_id', accountId)
-            .gte('created_at', since.toISOString())
-            .order('created_at', { ascending: false })
-            .order('id', { ascending: false })
-            .range(from, to),
-        MAX_ROWS + 1
+      const res = await query<UsageRow>(
+        `SELECT created_at::text AS created_at, mode, provider, model,
+                prompt_tokens, completion_tokens, total_tokens
+         FROM public.ai_usage_log
+         WHERE account_id = $1 AND created_at >= $2
+         ORDER BY created_at DESC, id DESC
+         LIMIT $3`,
+        [accountId, since.toISOString(), MAX_ROWS + 1]
       );
+      all = res.rows;
     } catch (error) {
       console.error('[ai/usage GET] fetch error:', error);
       return NextResponse.json(

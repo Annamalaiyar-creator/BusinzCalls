@@ -1,78 +1,44 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { supabaseAdmin } from '@/lib/flows/admin-client';
+import {
+  getCurrentAccount,
+  requireRole,
+  toErrorResponse,
+} from '@/lib/auth/account';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import { validateFlowForActivation } from '@/lib/flows/validate';
 import { MAX_FLOW_TIMEOUT_HOURS } from '@/lib/flows/types';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-/**
- * GET   /api/flows/[id]  — fetch one flow with its nodes.
- * PUT   /api/flows/[id]  — replace name/trigger/entry/fallback + the
- *                          full node graph.
- * DELETE /api/flows/[id] — hard delete (RLS+CASCADE clean up nodes,
- *                          runs, events).
- *
- * All three require a signed-in caller who owns the flow. Flows is in
- * soft-GA — the beta gate that previously 404'd non-beta accounts is
- * gone; the "Beta" label in the UI is the only remaining signal.
- */
-
-async function requireOwnership(flowId: string): Promise<
-  | {
-      ok: true;
-      userId: string;
-      supabase: Awaited<ReturnType<typeof createClient>>;
-    }
-  | { ok: false; status: number; body: { error: string } }
-> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return {
-      ok: false,
-      status: 401,
-      body: { error: t('common.unauthorized') },
-    };
-  }
-  // RLS scopes this to the caller — a flow owned by another user
-  // returns null (404 below).
-  const { data: flow } = await supabase
-    .from('flows')
-    .select('id')
-    .eq('id', flowId)
-    .maybeSingle();
-  if (!flow) {
-    return { ok: false, status: 404, body: { error: t('common.notFound') } };
-  }
-  return { ok: true, userId: user.id, supabase };
-}
-
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const guard = await requireOwnership(id);
-  if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status });
-  const { supabase } = guard;
+  let accountId: string;
+  try {
+    const ctx = await getCurrentAccount();
+    accountId = ctx.accountId;
+  } catch (err) {
+    return toErrorResponse(err);
+  }
 
-  const [{ data: flow }, { data: nodes }] = await Promise.all([
-    supabase.from('flows').select('*').eq('id', id).maybeSingle(),
-    supabase
-      .from('flow_nodes')
-      .select('*')
-      .eq('flow_id', id)
-      .order('created_at', { ascending: true }),
+  const [{ rows: flowRows }, { rows: nodes }] = await Promise.all([
+    query(`SELECT * FROM public.flows WHERE id = $1 AND account_id = $2 LIMIT 1`, [
+      id,
+      accountId,
+    ]),
+    query(
+      `SELECT * FROM public.flow_nodes WHERE flow_id = $1 ORDER BY created_at ASC`,
+      [id]
+    ),
   ]);
+  const flow = flowRows[0];
   if (!flow) {
     return NextResponse.json({ error: t('common.notFound') }, { status: 404 });
   }
-  return NextResponse.json({ flow, nodes: nodes ?? [] });
+  return NextResponse.json({ flow, nodes });
 }
 
 interface PutBody {
@@ -97,17 +63,23 @@ export async function PUT(
 ) {
   const { id } = await context.params;
 
-  // Writes require at least `agent` — the RLS flows_update policy demands
-  // it, but this route mutates via the service-role client which bypasses
-  // RLS, so the role must be enforced here (a viewer passes ownership).
+  let accountId: string;
+  let userId: string;
   try {
-    await requireRole('agent');
+    const ctx = await requireRole('agent');
+    accountId = ctx.accountId;
+    userId = ctx.userId;
   } catch (err) {
     return toErrorResponse(err);
   }
 
-  const guard = await requireOwnership(id);
-  if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status });
+  const { rows: ownedRows } = await query<{ id: string }>(
+    `SELECT id FROM public.flows WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    [id, accountId]
+  );
+  if (ownedRows.length === 0) {
+    return NextResponse.json({ error: t('common.notFound') }, { status: 404 });
+  }
 
   const body = (await request.json().catch(() => null)) as PutBody | null;
   if (!body) {
@@ -129,9 +101,7 @@ export async function PUT(
     );
   }
 
-  const admin = supabaseAdmin();
-
-  const activeBlockers = await validateIfActive(admin, id, body);
+  const activeBlockers = await validateIfActive(accountId, id, body);
   if (activeBlockers) {
     return NextResponse.json(
       { error: t('flows.cannotSaveActive'), issues: activeBlockers },
@@ -139,54 +109,76 @@ export async function PUT(
     );
   }
 
-  const flowPatch: Record<string, unknown> = {};
-  if (body.name !== undefined) flowPatch.name = body.name.trim();
-  if (body.description !== undefined) flowPatch.description = body.description;
+  const setClauses = ['updated_at = now()'];
+  const values: unknown[] = [];
+  const addPatch = (col: string, val: unknown, cast = '') => {
+    values.push(val);
+    setClauses.push(`${col} = $${values.length}${cast}`);
+  };
+  if (body.name !== undefined) addPatch('name', body.name.trim());
+  if (body.description !== undefined) addPatch('description', body.description);
   if (body.trigger_type !== undefined)
-    flowPatch.trigger_type = body.trigger_type;
+    addPatch('trigger_type', body.trigger_type);
   if (body.trigger_config !== undefined)
-    flowPatch.trigger_config = body.trigger_config;
+    addPatch('trigger_config', JSON.stringify(body.trigger_config), '::jsonb');
   if (body.entry_node_id !== undefined)
-    flowPatch.entry_node_id = body.entry_node_id;
+    addPatch('entry_node_id', body.entry_node_id);
   if (body.fallback_policy !== undefined)
-    flowPatch.fallback_policy = body.fallback_policy;
+    addPatch(
+      'fallback_policy',
+      JSON.stringify(body.fallback_policy),
+      '::jsonb'
+    );
 
-  if (body.nodes !== undefined) {
-    const { error: graphErr } = await guard.supabase.rpc('replace_flow_graph', {
-      p_flow_id: id,
-      p_nodes: body.nodes.map((n) => ({
-        node_key: n.node_key,
-        node_type: n.node_type,
-        config: n.config,
-        position_x: n.position_x ?? 0,
-        position_y: n.position_y ?? 0,
-      })),
-      p_flow: flowPatch,
+  try {
+    await withTenantTransaction({ accountId, userId }, async (client) => {
+      values.push(id, accountId);
+      await client.query(
+        `UPDATE public.flows
+         SET ${setClauses.join(', ')}
+         WHERE id = $${values.length - 1} AND account_id = $${values.length}`,
+        values
+      );
+
+      if (body.nodes !== undefined) {
+        await client.query(`DELETE FROM public.flow_nodes WHERE flow_id = $1`, [
+          id,
+        ]);
+        for (const n of body.nodes) {
+          await client.query(
+            `INSERT INTO public.flow_nodes (
+               flow_id, node_key, node_type, config, position_x, position_y
+             ) VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
+            [
+              id,
+              n.node_key,
+              n.node_type,
+              JSON.stringify(n.config ?? {}),
+              n.position_x ?? 0,
+              n.position_y ?? 0,
+            ]
+          );
+        }
+      }
     });
-    if (graphErr) {
-      return NextResponse.json({ error: graphErr.message }, { status: 500 });
-    }
-  } else {
-    const { error: updErr } = await admin
-      .from('flows')
-      .update({ ...flowPatch, updated_at: new Date().toISOString() })
-      .eq('id', id);
-    if (updErr) {
-      return NextResponse.json({ error: updErr.message }, { status: 500 });
-    }
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 500 }
+    );
   }
 
-  // Re-fetch and return the new state — the editor uses the response
-  // to reconcile its local form state.
-  const [{ data: flow }, { data: nodes }] = await Promise.all([
-    admin.from('flows').select('*').eq('id', id).maybeSingle(),
-    admin
-      .from('flow_nodes')
-      .select('*')
-      .eq('flow_id', id)
-      .order('created_at', { ascending: true }),
+  const [{ rows: flowRows }, { rows: nodes }] = await Promise.all([
+    query(`SELECT * FROM public.flows WHERE id = $1 AND account_id = $2 LIMIT 1`, [
+      id,
+      accountId,
+    ]),
+    query(
+      `SELECT * FROM public.flow_nodes WHERE flow_id = $1 ORDER BY created_at ASC`,
+      [id]
+    ),
   ]);
-  return NextResponse.json({ flow, nodes: nodes ?? [] });
+  return NextResponse.json({ flow: flowRows[0] ?? null, nodes });
 }
 
 function isValidFallbackPolicy(policy: unknown): boolean {
@@ -204,26 +196,38 @@ function isValidFallbackPolicy(policy: unknown): boolean {
 }
 
 async function validateIfActive(
-  admin: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
   flowId: string,
   body: PutBody
 ): Promise<ReturnType<typeof validateFlowForActivation> | null> {
-  const { data: current } = await admin
-    .from('flows')
-    .select('name, status, trigger_type, trigger_config, entry_node_id')
-    .eq('id', flowId)
-    .maybeSingle();
+  const { rows: currentRows } = await query<{
+    name: string;
+    status: string;
+    trigger_type: 'keyword' | 'first_inbound_message' | 'manual';
+    trigger_config: Record<string, unknown> | null;
+    entry_node_id: string | null;
+  }>(
+    `SELECT name, status, trigger_type, trigger_config, entry_node_id
+     FROM public.flows
+     WHERE id = $1 AND account_id = $2
+     LIMIT 1`,
+    [flowId, accountId]
+  );
+  const current = currentRows[0];
   if (!current || current.status !== 'active') return null;
 
   const nodes =
     body.nodes ??
     (
-      await admin
-        .from('flow_nodes')
-        .select('node_key, node_type, config')
-        .eq('flow_id', flowId)
-    ).data ??
-    [];
+      await query<{
+        node_key: string;
+        node_type: string;
+        config: Record<string, unknown>;
+      }>(
+        `SELECT node_key, node_type, config FROM public.flow_nodes WHERE flow_id = $1`,
+        [flowId]
+      )
+    ).rows;
 
   const issues = validateFlowForActivation(
     {
@@ -246,25 +250,27 @@ export async function DELETE(
 ) {
   const { id } = await context.params;
 
-  // Writes require at least `agent` — see the PUT handler note. The
-  // service-role client below bypasses the agent-gated flows_delete RLS.
+  let accountId: string;
   try {
-    await requireRole('agent');
+    const ctx = await requireRole('agent');
+    accountId = ctx.accountId;
   } catch (err) {
     return toErrorResponse(err);
   }
 
-  const guard = await requireOwnership(id);
-  if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status });
-
-  // CASCADE on flow_nodes / flow_runs / flow_run_events handles the
-  // children. Active runs end abruptly — there's no graceful "drain"
-  // mechanism in v1, but that's intentional: deleting a flow is a
-  // deliberate destructive action and the partial unique index will
-  // free up the contact for new triggers immediately.
-  const { error } = await supabaseAdmin().from('flows').delete().eq('id', id);
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  try {
+    const { rows } = await query<{ id: string }>(
+      `DELETE FROM public.flows WHERE id = $1 AND account_id = $2 RETURNING id`,
+      [id, accountId]
+    );
+    if (rows.length === 0) {
+      return NextResponse.json({ error: t('common.notFound') }, { status: 404 });
+    }
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error) },
+      { status: 500 }
+    );
   }
-  return NextResponse.json({ ok: true });
 }

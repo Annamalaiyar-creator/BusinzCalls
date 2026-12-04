@@ -38,7 +38,6 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getBroadcastStatus, getRecipientStatus } from '@/lib/broadcast-status';
-import { isBroadcastDeliveryInFlight } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { useTranslations } from 'next-intl';
 
 interface StatCardProps {
@@ -183,9 +182,13 @@ export default function BroadcastDetailPage() {
 
       if (bcError) throw bcError;
       setBroadcast(bc);
-      setDeliveryInFlight(
-        await isBroadcastDeliveryInFlight(supabase, broadcastId)
+      const statusRes = await fetch(
+        `/api/whatsapp/broadcast/${encodeURIComponent(broadcastId)}/status`
       );
+      const statusData = statusRes.ok
+        ? ((await statusRes.json()) as { inFlight?: boolean })
+        : { inFlight: false };
+      setDeliveryInFlight(Boolean(statusData.inFlight));
 
       const recs = await fetchAllPages<BroadcastRecipient>((from, to) =>
         supabase

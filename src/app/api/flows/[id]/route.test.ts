@@ -1,33 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FakeTables } from '@/lib/flows/fake-db.test-helper';
 
 const h = vi.hoisted(() => ({
   tables: {} as Record<string, Record<string, unknown>[]>,
-  rpc: vi.fn(async () => ({ data: 0, error: null })),
+  txCalls: 0,
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/account', () => ({
-  requireRole: vi.fn(async () => ({})),
+  requireRole: vi.fn(async () => ({ accountId: 'acct-1', userId: 'u-1', role: 'admin' })),
   toErrorResponse: vi.fn(() =>
     Response.json({ error: 'auth failed' }, { status: 403 })
   ),
 }));
 
-vi.mock('@/lib/flows/admin-client', async () => {
-  const { createFakeDb } = await import('@/lib/flows/fake-db.test-helper');
-  return { supabaseAdmin: () => createFakeDb(h.tables as FakeTables) };
-});
-
-vi.mock('@/lib/supabase/server', async () => {
-  const { createFakeDb } = await import('@/lib/flows/fake-db.test-helper');
-  return {
-    createClient: async () => ({
-      ...createFakeDb(h.tables as FakeTables),
-      auth: { getUser: async () => ({ data: { user: { id: 'u-1' } } }) },
-      rpc: h.rpc,
-    }),
-  };
-});
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
+}));
 
 import { PUT } from './route';
 
@@ -69,7 +59,79 @@ function put(body: unknown) {
 }
 
 beforeEach(() => {
-  h.rpc.mockClear();
+  h.txCalls = 0;
+  const execSql = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.flows')) {
+      const [id, acct] = params as [string, string];
+      return {
+        rows: h.tables.flows.filter((f) => f.id === id && f.account_id === acct),
+      };
+    }
+    if (sql.includes('DELETE FROM public.flow_nodes')) {
+      const [flowId] = params as [string];
+      h.tables.flow_nodes = h.tables.flow_nodes.filter(
+        (n) => n.flow_id !== flowId
+      );
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.flow_nodes')) {
+      const [flowId] = params as [string];
+      return {
+        rows: h.tables.flow_nodes.filter((n) => n.flow_id === flowId),
+      };
+    }
+    if (sql.includes('INSERT INTO public.flow_nodes')) {
+      const [flow_id, node_key, node_type, configJson, posX, posY] = params as [
+        string,
+        string,
+        string,
+        string,
+        number,
+        number,
+      ];
+      h.tables.flow_nodes.push({
+        flow_id,
+        node_key,
+        node_type,
+        config: JSON.parse(configJson),
+        position_x: posX,
+        position_y: posY,
+      });
+      return { rows: [] };
+    }
+    if (sql.includes('UPDATE public.flows')) {
+      const id = params[params.length - 2] as string;
+      const acct = params[params.length - 1] as string;
+      const flow = h.tables.flows.find(
+        (f) => f.id === id && f.account_id === acct
+      );
+      if (flow) {
+        const setPart = sql.split('SET ')[1]?.split(' WHERE ')[0] ?? '';
+        for (const expr of setPart.split(',').map((s) => s.trim())) {
+          const [col, valExpr] = expr.split('=').map((s) => s.trim());
+          const m = valExpr?.match(/^\$(\d+)/);
+          if (m) {
+            const v = params[Number(m[1]) - 1];
+            flow[col] =
+              (col === 'trigger_config' || col === 'fallback_policy') &&
+              typeof v === 'string'
+                ? JSON.parse(v)
+                : v;
+          }
+        }
+      }
+      return { rows: flow ? [flow] : [] };
+    }
+    return { rows: [] };
+  };
+
+  h.query.mockImplementation(execSql);
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (c: { query: typeof execSql }) => Promise<unknown>) => {
+      h.txCalls++;
+      return fn({ query: execSql });
+    }
+  );
 });
 
 describe('PUT /api/flows/[id]', () => {
@@ -82,7 +144,7 @@ describe('PUT /api/flows/[id]', () => {
     expect(
       json.issues.some((i: { severity: string }) => i.severity === 'error')
     ).toBe(true);
-    expect(h.rpc).not.toHaveBeenCalled();
+    expect(h.txCalls).toBe(0);
   });
 
   it('validates a header-only save on a live flow against the stored nodes', async () => {
@@ -91,18 +153,15 @@ describe('PUT /api/flows/[id]', () => {
     expect(res.status).toBe(422);
   });
 
-  it('replaces nodes atomically through the RPC when the graph is valid', async () => {
+  it('replaces nodes atomically inside a transaction when the graph is valid', async () => {
     seed('active');
     const res = await put({ nodes: VALID_NODES });
     expect(res.status).toBe(200);
-    expect(h.rpc).toHaveBeenCalledWith('replace_flow_graph', {
-      p_flow_id: 'flow-1',
-      p_nodes: VALID_NODES.map((n) => ({ ...n, position_x: 0, position_y: 0 })),
-      p_flow: {},
-    });
+    expect(h.txCalls).toBe(1);
+    expect(h.tables.flow_nodes).toHaveLength(2);
   });
 
-  it('swaps the entry node in the same RPC as the nodes it points at', async () => {
+  it('swaps the entry node in the same transaction as the nodes it points at', async () => {
     seed('active');
     const nodes = [
       {
@@ -114,23 +173,18 @@ describe('PUT /api/flows/[id]', () => {
     ];
     const res = await put({ name: ' Renamed ', entry_node_id: 'hello', nodes });
     expect(res.status).toBe(200);
-    expect(h.rpc).toHaveBeenCalledTimes(1);
-    expect(h.rpc).toHaveBeenCalledWith('replace_flow_graph', {
-      p_flow_id: 'flow-1',
-      p_nodes: nodes.map((n) => ({ ...n, position_x: 0, position_y: 0 })),
-      p_flow: { name: 'Renamed', entry_node_id: 'hello' },
-    });
+    expect(h.txCalls).toBe(1);
     expect(h.tables.flows[0]).toMatchObject({
-      name: 'Welcome',
-      entry_node_id: 'start',
+      name: 'Renamed',
+      entry_node_id: 'hello',
     });
   });
 
-  it('updates header-only saves directly without the RPC', async () => {
+  it('updates header-only saves inside a transaction', async () => {
     seed('draft');
     const res = await put({ name: 'Renamed' });
     expect(res.status).toBe(200);
-    expect(h.rpc).not.toHaveBeenCalled();
+    expect(h.txCalls).toBe(1);
     expect(h.tables.flows[0]).toMatchObject({ name: 'Renamed' });
   });
 
@@ -138,7 +192,7 @@ describe('PUT /api/flows/[id]', () => {
     seed('draft');
     const res = await put({ nodes: DANGLING_NODES });
     expect(res.status).toBe(200);
-    expect(h.rpc).toHaveBeenCalledTimes(1);
+    expect(h.txCalls).toBe(1);
   });
 
   it.each([99999999, 0, -1, '24'])(

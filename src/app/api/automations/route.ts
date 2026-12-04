@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { supabaseAdmin } from '@/lib/automations/admin-client';
+import {
+  getCurrentAccount,
+  requireRole,
+  toErrorResponse,
+} from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { getTemplate } from '@/lib/automations/templates';
 import {
   insertSteps,
@@ -16,59 +19,26 @@ import { getT } from '@/lib/i18n/translate';
 const t = getT('Api');
 
 export async function GET() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user)
-    return NextResponse.json(
-      { error: t('common.unauthorized') },
-      { status: 401 }
-    );
-
-  const { data, error } = await supabase
-    .from('automations')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error)
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ automations: data ?? [] });
-}
-
-export async function POST(request: Request) {
-  // Creating an automation is a write — the RLS automations_insert policy
-  // requires `agent`, but this route inserts via the service-role client
-  // which bypasses RLS, so the role must be enforced here.
   try {
-    await requireRole('agent');
+    const { accountId } = await getCurrentAccount();
+    const { rows } = await query(
+      `SELECT * FROM public.automations
+       WHERE account_id = $1
+       ORDER BY created_at DESC`,
+      [accountId]
+    );
+    return NextResponse.json({ automations: rows });
   } catch (err) {
     return toErrorResponse(err);
   }
+}
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user)
-    return NextResponse.json(
-      { error: t('common.unauthorized') },
-      { status: 401 }
-    );
-
-  // Resolve the caller's account_id — `automations.account_id` is NOT
-  // NULL post-017, so an INSERT without it trips the not-null constraint
-  // even though the admin client bypasses RLS.
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', user.id)
-    .single();
-  const accountId = profile?.account_id as string | undefined;
-  if (!accountId) {
-    return NextResponse.json(
-      { error: t('common.profileNotLinked') },
-      { status: 403 }
-    );
+export async function POST(request: Request) {
+  let ctx;
+  try {
+    ctx = await requireRole('agent');
+  } catch (err) {
+    return toErrorResponse(err);
   }
 
   const body = await request.json().catch(() => null);
@@ -112,10 +82,6 @@ export async function POST(request: Request) {
     );
   }
 
-  // Block activation of a clearly broken automation up-front instead of
-  // letting every trigger silently produce a failed log row. Drafts
-  // (is_active=false) are allowed to be incomplete so users can save
-  // progress mid-build.
   if (is_active) {
     const issues = [
       ...validateTriggerForActivation(
@@ -137,24 +103,38 @@ export async function POST(request: Request) {
     }
   }
 
-  const admin = supabaseAdmin();
-  const { data: automation, error: insertErr } = await admin
-    .from('automations')
-    .insert({
-      user_id: user.id,
-      account_id: accountId,
-      name: effectiveName,
-      description: effectiveDescription ?? null,
-      trigger_type: effectiveTriggerType,
-      trigger_config: effectiveTriggerConfig ?? {},
-      is_active: !!is_active,
-    })
-    .select()
-    .single();
-
-  if (insertErr || !automation) {
+  let automation: { id: string } & Record<string, unknown>;
+  try {
+    const { rows } = await query<{ id: string } & Record<string, unknown>>(
+      `INSERT INTO public.automations (
+         user_id, account_id, name, description, trigger_type, trigger_config, is_active
+       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+       RETURNING *`,
+      [
+        ctx.userId,
+        ctx.accountId,
+        effectiveName,
+        effectiveDescription ?? null,
+        effectiveTriggerType,
+        JSON.stringify(effectiveTriggerConfig ?? {}),
+        !!is_active,
+      ]
+    );
+    if (!rows[0]) {
+      return NextResponse.json(
+        { error: t('common.insertFailed') },
+        { status: 500 }
+      );
+    }
+    automation = rows[0];
+  } catch (insertErr) {
     return NextResponse.json(
-      { error: insertErr?.message ?? t('common.insertFailed') },
+      {
+        error:
+          insertErr instanceof Error
+            ? insertErr.message
+            : t('common.insertFailed'),
+      },
       { status: 500 }
     );
   }

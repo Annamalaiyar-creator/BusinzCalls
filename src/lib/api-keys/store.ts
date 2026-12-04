@@ -11,7 +11,7 @@
 // and read-only here makes it easy to audit.
 // ============================================================
 
-import { supabaseAdmin } from '@/lib/flows/admin-client';
+import { query } from '@/lib/db/pool';
 import { ApiError } from '@/lib/api/v1/respond';
 
 /** Shape of an `api_keys` row as the auth path consumes it. */
@@ -35,20 +35,30 @@ export interface ApiKeyRow {
 export async function findActiveKeyByHash(
   hash: string
 ): Promise<ApiKeyRow | null> {
-  const { data, error } = await supabaseAdmin()
-    .from('api_keys')
-    .select('id, account_id, created_by, name, scopes, expires_at, revoked_at')
-    .eq('key_hash', hash)
-    .maybeSingle();
-
-  if (error) {
-    console.error('[api-keys/store] lookup error:', error.message);
+  const { rows, rowCount } = await query<{
+    id: string;
+    account_id: string;
+    created_by: string | null;
+    name: string;
+    scopes: string[];
+    expires_at: string | null;
+    revoked_at: string | null;
+  }>(
+    `SELECT id, account_id, created_by, name, scopes, expires_at, revoked_at
+     FROM public.api_keys
+     WHERE key_hash = $1
+     LIMIT 1`,
+    [hash]
+  ).catch((error) => {
+    console.error('[api-keys/store] lookup error:', error instanceof Error ? error.message : error);
     throw new ApiError(
       'unavailable',
       'API key verification is temporarily unavailable; retry shortly',
       503
     );
-  }
+  });
+
+  const data = rowCount && rowCount > 0 ? rows[0] : null;
   if (!data) return null;
 
   // Liveness checks in JS rather than SQL so the failure modes are
@@ -69,13 +79,15 @@ export async function findActiveKeyByHash(
 export async function getAccountName(
   accountId: string
 ): Promise<string | null> {
-  const { data, error } = await supabaseAdmin()
-    .from('accounts')
-    .select('name')
-    .eq('id', accountId)
-    .maybeSingle();
-  if (error || !data) return null;
-  return (data.name as string) ?? null;
+  try {
+    const res = await query<{ name: string }>(
+      `SELECT name FROM public.accounts WHERE id = $1 LIMIT 1`,
+      [accountId]
+    );
+    return res.rows[0]?.name ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -84,16 +96,13 @@ export async function getAccountName(
  * it must never fail the request the caller is actually making.
  */
 export function touchLastUsed(id: string): void {
-  void supabaseAdmin()
-    .from('api_keys')
-    .update({ last_used_at: new Date().toISOString() })
-    .eq('id', id)
-    .then(({ error }) => {
-      if (error) {
-        console.warn(
-          '[api-keys/store] last_used_at bump failed:',
-          error.message
-        );
-      }
-    });
+  void query(
+    `UPDATE public.api_keys SET last_used_at = now() WHERE id = $1`,
+    [id]
+  ).catch((error) => {
+    console.warn(
+      '[api-keys/store] last_used_at bump failed:',
+      error instanceof Error ? error.message : error
+    );
+  });
 }

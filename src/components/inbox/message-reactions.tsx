@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import { cn } from '@/lib/utils';
 import type { MessageReaction } from '@/types';
-import { groupReactions } from '@/lib/inbox/business-reaction';
+import { groupReactions } from '@/lib/inbox/business-reaction-utils';
 
 interface MessageReactionsProps {
   reactions: MessageReaction[];

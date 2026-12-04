@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
 import {
   dedupeByPhone,
   findExistingContact,
@@ -8,6 +16,10 @@ import {
   normalizeKey,
   pickBestPhoneMatch,
 } from './dedupe';
+
+beforeEach(() => {
+  h.query.mockReset();
+});
 
 describe('normalizeKey', () => {
   it('strips every non-digit', () => {
@@ -82,64 +94,60 @@ describe('dedupeByPhone', () => {
 });
 
 describe('findExistingContact', () => {
-  function stubDb(rows: Array<{ id: string; phone: string }>) {
-    const calls: { column: string; values: string[] }[] = [];
-    const builder = {
-      select: () => builder,
-      eq: () => builder,
-      in: (column: string, values: string[]) => {
-        calls.push({ column, values });
-        return Promise.resolve({ data: rows, error: null });
-      },
-    };
-    const db = { from: () => builder } as unknown as SupabaseClient;
-    return { db, calls };
-  }
-
   it('returns a trunk-variant match via phonesMatch', async () => {
-    const { db } = stubDb([{ id: 'c1', phone: '37063949836' }]);
-    const hit = await findExistingContact(db, 'acct', '+370 063 949 836');
+    h.query.mockResolvedValueOnce({
+      rows: [{ id: 'c1', phone: '37063949836' }],
+    });
+    const hit = await findExistingContact('acct', '+370 063 949 836');
     expect(hit?.id).toBe('c1');
   });
 
   it('looks candidates up by the exact number and its trunk variants', async () => {
-    const { db, calls } = stubDb([]);
-    await findExistingContact(db, 'acct', '+370 63949836');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].column).toBe('phone_normalized');
-    expect(calls[0].values).toContain('37063949836');
-    expect(calls[0].values).toContain('370063949836');
+    h.query.mockResolvedValueOnce({ rows: [] });
+    await findExistingContact('acct', '+370 63949836');
+    expect(h.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = h.query.mock.calls[0];
+    expect(sql).toContain('phone_normalized');
+    expect(params[1]).toContain('37063949836');
+    expect(params[1]).toContain('370063949836');
   });
 
   it('prefers the exact contact over an earlier trunk-variant candidate', async () => {
-    const { db } = stubDb([
-      { id: 'fuzzy', phone: '370063949836' },
-      { id: 'exact', phone: '37063949836' },
-    ]);
-    const hit = await findExistingContact(db, 'acct', '+37063949836');
+    h.query.mockResolvedValueOnce({
+      rows: [
+        { id: 'fuzzy', phone: '370063949836' },
+        { id: 'exact', phone: '37063949836' },
+      ],
+    });
+    const hit = await findExistingContact('acct', '+37063949836');
     expect(hit?.id).toBe('exact');
   });
 
   it('does not return a Chicago contact for a New York number', async () => {
-    const { db } = stubDb([{ id: 'nyc', phone: '12125551234' }]);
-    expect(await findExistingContact(db, 'acct', '+13125551234')).toBeNull();
+    h.query.mockResolvedValueOnce({
+      rows: [{ id: 'nyc', phone: '12125551234' }],
+    });
+    expect(await findExistingContact('acct', '+13125551234')).toBeNull();
   });
 
   it('does not return a +1 contact for a +44 number with the same subscriber digits', async () => {
-    const { db } = stubDb([{ id: 'us', phone: '12125551234' }]);
-    expect(await findExistingContact(db, 'acct', '+442125551234')).toBeNull();
+    h.query.mockResolvedValueOnce({
+      rows: [{ id: 'us', phone: '12125551234' }],
+    });
+    expect(await findExistingContact('acct', '+442125551234')).toBeNull();
   });
 
   it('returns null when no candidate matches', async () => {
-    const { db } = stubDb([{ id: 'c1', phone: '15559999999' }]);
-    const hit = await findExistingContact(db, 'acct', '+1 555-123-4567');
+    h.query.mockResolvedValueOnce({
+      rows: [{ id: 'c1', phone: '15559999999' }],
+    });
+    const hit = await findExistingContact('acct', '+1 555-123-4567');
     expect(hit).toBeNull();
   });
 
   it('returns null for an empty phone without querying', async () => {
-    const { db, calls } = stubDb([{ id: 'c1', phone: '15551234567' }]);
-    expect(await findExistingContact(db, 'acct', '   ')).toBeNull();
-    expect(calls).toHaveLength(0);
+    expect(await findExistingContact('acct', '   ')).toBeNull();
+    expect(h.query).not.toHaveBeenCalled();
   });
 });
 

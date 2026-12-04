@@ -15,16 +15,14 @@ import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { useRealtime } from '@/hooks/use-realtime';
 import { Button } from '@/components/ui/button';
-import { loadActivity } from '@/lib/dashboard/queries';
 import type { ActivityItem } from '@/lib/dashboard/types';
 import {
   browserTimeZone,
-  loadOverview,
   needsSetup,
   parseOverviewRange,
   type DashboardOverview,
   type OverviewRange,
-} from '@/lib/dashboard/overview';
+} from '@/lib/dashboard/overview-utils';
 import { derivePresence } from '@/lib/presence';
 
 import { ActivityFeed } from '@/components/dashboard/activity-feed';
@@ -66,7 +64,14 @@ function DashboardPageInner() {
 
   const refresh = useCallback((days: OverviewRange) => {
     const request = ++requestRef.current;
-    loadOverview(createClient(), days, browserTimeZone())
+    const tz = browserTimeZone();
+    fetch(
+      `/api/dashboard/overview?range=${encodeURIComponent(String(days))}&tz=${encodeURIComponent(tz)}`
+    )
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as DashboardOverview;
+      })
       .then((data) => {
         if (request !== requestRef.current) return;
         setOverview(data);
@@ -85,7 +90,11 @@ function DashboardPageInner() {
   }, [range, refresh]);
 
   useEffect(() => {
-    loadActivity(createClient(), 50)
+    fetch('/api/dashboard/activity?limit=50')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as ActivityItem[];
+      })
       .then(setActivity)
       .catch((err) => console.error('[dashboard] activity failed:', err))
       .finally(() => setActivityLoading(false));

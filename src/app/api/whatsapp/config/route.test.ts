@@ -24,77 +24,93 @@ let storedConfig:
     })
   | null = null;
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: callerRole },
-            error: null,
-          };
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null };
-        case 'whatsapp_config':
-          return { data: storedConfig, error: null };
-        default:
-          return { data: null, error: null };
-      }
-    };
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
+  lookups: 0,
+}));
 
-    const b: Record<string, unknown> = {};
-    const chain = () => b;
-    for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(chain);
-    b.insert = vi.fn((row: Record<string, unknown>) => {
-      if (table === 'whatsapp_config') configInserts.push(row);
-      return b;
-    });
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      if (table === 'whatsapp_config') configUpdates.push(patch);
-      return b;
-    });
-    b.delete = vi.fn(() => {
-      if (table === 'whatsapp_config') configDeletes += 1;
-      return b;
-    });
-    b.single = vi.fn(async () => result());
-    b.maybeSingle = vi.fn(async () => result());
-    b.then = (resolve: (v: unknown) => unknown) =>
-      resolve({ data: null, error: null });
-    return b;
+vi.mock('@/lib/auth/session', () => ({
+  getActiveNativeSession: vi.fn(async () =>
+    signedIn ? { userId: 'user-1' } : null
+  ),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
+}));
+
+function parseSqlColumns(sql: string, params: unknown[]): Record<string, unknown> {
+  const obj: Record<string, unknown> = {};
+  if (sql.includes('SET ')) {
+    const setPart = sql.split('SET ')[1]?.split(' WHERE ')[0] ?? '';
+    for (const expr of setPart.split(',').map((s) => s.trim())) {
+      const [col, valExpr] = expr.split('=').map((s) => s.trim());
+      const m = valExpr?.match(/^\$(\d+)/);
+      if (m) obj[col] = params[Number(m[1]) - 1];
+      else if (valExpr === 'NULL' || valExpr === 'null') obj[col] = null;
+      else if (valExpr === 'true' || valExpr === 'false') obj[col] = valExpr === 'true';
+      else if (valExpr?.startsWith("'") && valExpr.endsWith("'")) obj[col] = valExpr.slice(1, -1);
+    }
+  } else if (sql.includes('INSERT INTO')) {
+    const colMatch = sql.match(/\(([\s\S]*?)\)\s*VALUES\s*\(([\s\S]*?)\)/i);
+    if (colMatch) {
+      const cols = colMatch[1].split(',').map((s) => s.trim());
+      const vals = colMatch[2].split(',').map((s) => s.trim());
+      cols.forEach((col, i) => {
+        const v = vals[i] ?? '';
+        const m = v.match(/^\$(\d+)/);
+        if (m) obj[col] = params[Number(m[1]) - 1];
+        else if (v === 'NULL' || v === 'null') obj[col] = null;
+        else if (v.startsWith("'") && v.endsWith("'")) obj[col] = v.slice(1, -1);
+      });
+    }
   }
-
-  return {
-    auth: {
-      getUser: vi.fn(async () =>
-        signedIn
-          ? { data: { user: { id: 'user-1' } }, error: null }
-          : { data: { user: null }, error: { message: 'no session' } }
-      ),
-    },
-    from: vi.fn((table: string) => builder(table)),
-  };
+  return obj;
 }
 
-let supabaseMock = makeSupabaseMock();
+function setupSqlMock() {
+  h.query.mockReset();
+  h.withTenantTransaction.mockReset();
+  const execSql = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.profiles')) {
+      return { rows: [{ account_id: 'acct-1', account_role: callerRole }] };
+    }
+    if (sql.includes('FROM public.accounts')) {
+      return { rows: [{ id: 'acct-1', name: 'Acme' }] };
+    }
+    if (sql.includes('DELETE FROM public.whatsapp_config')) {
+      configDeletes += 1;
+      return { rows: [{ id: 'cfg-1' }], rowCount: 1 };
+    }
+    if (sql.includes('FROM public.whatsapp_config')) {
+      if (sql.includes('phone_number_id = $1') && sql.includes('account_id <> $2')) {
+        h.lookups += 1;
+        return { rows: [] };
+      }
+      return { rows: storedConfig ? [storedConfig] : [] };
+    }
+    if (sql.includes('INSERT INTO public.whatsapp_config')) {
+      const row = parseSqlColumns(sql, params);
+      configInserts.push(row);
+      return { rows: [row] };
+    }
+    if (sql.includes('UPDATE public.whatsapp_config')) {
+      const patch = parseSqlColumns(sql, params);
+      configUpdates.push(patch);
+      return { rows: [{ ...(storedConfig ?? STORED_CONFIG), ...patch }] };
+    }
+    return { rows: [] };
+  };
+  h.query.mockImplementation(execSql);
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (c: { query: typeof execSql }) => Promise<unknown>) =>
+      fn({ query: execSql })
+  );
+}
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => supabaseMock),
-}));
-
-const serviceRole = vi.hoisted(() => ({ lookups: 0 }));
-
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(() => ({
-    from: vi.fn(() => {
-      serviceRole.lookups += 1;
-      const b: Record<string, unknown> = {};
-      for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b);
-      b.maybeSingle = vi.fn(async () => ({ data: null, error: null }));
-      return b;
-    }),
-  })),
-}));
+const serviceRole = h;
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: vi.fn(() => 'plaintext-token'),
@@ -151,7 +167,7 @@ beforeEach(() => {
   configUpdates.length = 0;
   configDeletes = 0;
   serviceRole.lookups = 0;
-  supabaseMock = makeSupabaseMock();
+  setupSqlMock();
   for (const fn of Object.values(meta)) fn.mockClear();
 });
 

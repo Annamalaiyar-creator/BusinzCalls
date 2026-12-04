@@ -9,67 +9,82 @@ type Write = {
 const writes: Write[] = [];
 let existingTemplate: Record<string, unknown> | null = null;
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    let write: Write | null = null;
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: 'admin' },
-            error: null,
-          };
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null };
-        case 'whatsapp_config':
-          return {
-            data: { waba_id: 'waba-1', access_token: 'enc' },
-            error: null,
-          };
-        case 'message_templates':
-          return write
-            ? { data: { id: 'tpl-1', ...write.row }, error: null }
-            : { data: existingTemplate, error: null };
-        default:
-          return { data: null, error: null };
-      }
-    };
-    const b: Record<string, unknown> = {};
-    b.select = vi.fn(() => b);
-    for (const op of ['eq', 'is']) {
-      b[op] = vi.fn((column: string, value: unknown) => {
-        write?.filters.push([op, column, value]);
-        return b;
-      });
-    }
-    for (const kind of ['insert', 'update'] as const) {
-      b[kind] = vi.fn((row: Record<string, unknown>) => {
-        write = { kind, row, filters: [] };
-        writes.push(write);
-        return b;
-      });
-    }
-    b.single = vi.fn(async () => result());
-    b.maybeSingle = vi.fn(async () => result());
-    return b;
-  }
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
 
-  return {
-    auth: {
-      getUser: vi.fn(async () => ({
-        data: { user: { id: 'user-1' } },
-        error: null,
-      })),
-    },
-    from: vi.fn((table: string) => builder(table)),
-  };
+vi.mock('@/lib/auth/session', () => ({
+  getActiveNativeSession: vi.fn(async () => ({ userId: 'user-1' })),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
+function parseSqlColumns(sql: string, params: unknown[]): Record<string, unknown> {
+  const obj: Record<string, unknown> = {};
+  if (sql.includes('SET ')) {
+    const setPart = sql.split('SET ')[1]?.split(' WHERE ')[0] ?? '';
+    for (const expr of setPart.split(',').map((s) => s.trim())) {
+      const [col, valExpr] = expr.split('=').map((s) => s.trim());
+      const m = valExpr?.match(/^\$(\d+)/);
+      if (m) obj[col] = params[Number(m[1]) - 1];
+      else if (valExpr === 'NULL' || valExpr === 'null') obj[col] = null;
+      else if (valExpr?.startsWith("'") && valExpr.endsWith("'")) obj[col] = valExpr.slice(1, -1);
+    }
+  } else if (sql.includes('INSERT INTO')) {
+    const colMatch = sql.match(/\(([\s\S]*?)\)\s*VALUES\s*\(([\s\S]*?)\)/i);
+    if (colMatch) {
+      const cols = colMatch[1].split(',').map((s) => s.trim());
+      const vals = colMatch[2].split(',').map((s) => s.trim());
+      cols.forEach((col, i) => {
+        const v = vals[i] ?? '';
+        const m = v.match(/^\$(\d+)/);
+        if (m) obj[col] = params[Number(m[1]) - 1];
+        else if (v === 'NULL' || v === 'null') obj[col] = null;
+        else if (v.startsWith("'") && v.endsWith("'")) obj[col] = v.slice(1, -1);
+      });
+    }
+  }
+  return obj;
 }
 
-let supabaseMock = makeSupabaseMock();
-
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => supabaseMock),
-}));
+function setupSqlMock() {
+  h.query.mockReset();
+  h.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.profiles')) {
+      return { rows: [{ account_id: 'acct-1', account_role: 'admin' }] };
+    }
+    if (sql.includes('FROM public.accounts')) {
+      return { rows: [{ id: 'acct-1', name: 'Acme' }] };
+    }
+    if (sql.includes('FROM public.whatsapp_config')) {
+      return { rows: [{ waba_id: 'waba-1', access_token: 'enc' }] };
+    }
+    if (sql.includes('FROM public.message_templates')) {
+      return { rows: existingTemplate ? [existingTemplate] : [] };
+    }
+    if (sql.includes('UPDATE public.message_templates')) {
+      const row = parseSqlColumns(sql, params);
+      writes.push({
+        kind: 'update',
+        row,
+        filters: [
+          ['eq', 'id', String(params[params.length - 2])],
+          ['eq', 'account_id', String(params[params.length - 1])],
+          ['is', 'meta_template_id', null],
+        ],
+      });
+      return { rows: [{ id: 'tpl-1', ...row }] };
+    }
+    if (sql.includes('INSERT INTO public.message_templates')) {
+      const row = parseSqlColumns(sql, params);
+      writes.push({ kind: 'insert', row, filters: [] });
+      return { rows: [{ id: 'tpl-1', ...row }] };
+    }
+    return { rows: [] };
+  });
+}
 
 const submitMessageTemplate = vi.fn();
 
@@ -104,7 +119,7 @@ beforeEach(() => {
   writes.length = 0;
   existingTemplate = null;
   submitMessageTemplate.mockReset();
-  supabaseMock = makeSupabaseMock();
+  setupSqlMock();
   vi.stubEnv('WHATSAPP_TEMPLATES_DRY_RUN', 'true');
 });
 

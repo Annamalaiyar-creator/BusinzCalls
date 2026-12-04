@@ -9,7 +9,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import type { Change } from '@/lib/dashboard/overview';
+import type { Change } from '@/lib/dashboard/overview-utils';
 import { cn } from '@/lib/utils';
 import { Skeleton } from './skeleton';
 

@@ -27,7 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { DashboardOverview } from '@/lib/dashboard/overview';
+import type { DashboardOverview } from '@/lib/dashboard/overview-utils';
 import { derivePresence, type PresenceStatus } from '@/lib/presence';
 import { cn } from '@/lib/utils';
 import { initialsOf } from './initials';

@@ -24,6 +24,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { generateApiKey } from '@/lib/api-keys/keys';
 import { normalizeScopes } from '@/lib/api-keys/scopes';
 import {
@@ -51,13 +52,17 @@ export async function GET() {
     // resolved account context.
     const ctx = await getCurrentAccount();
 
-    const { data, error } = await ctx.supabase
-      .from('api_keys')
-      .select(SAFE_COLUMNS)
-      .eq('account_id', ctx.accountId)
-      .order('created_at', { ascending: false });
-
-    if (error) {
+    let data: unknown[];
+    try {
+      const res = await query(
+        `SELECT ${SAFE_COLUMNS}
+         FROM public.api_keys
+         WHERE account_id = $1
+         ORDER BY created_at DESC`,
+        [ctx.accountId]
+      );
+      data = res.rows;
+    } catch (error) {
       console.error('[GET /api/account/api-keys] fetch error:', error);
       return NextResponse.json(
         { error: t('account.apiKeys.loadFailed') },
@@ -65,7 +70,7 @@ export async function GET() {
       );
     }
 
-    return NextResponse.json({ keys: data ?? [] });
+    return NextResponse.json({ keys: data });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -126,22 +131,25 @@ export async function POST(request: Request) {
 
     const { plaintext, hash, prefix } = generateApiKey();
 
-    const { data, error } = await ctx.supabase
-      .from('api_keys')
-      .insert({
-        account_id: ctx.accountId,
-        created_by: ctx.userId,
-        name: rawName,
-        key_prefix: prefix,
-        key_hash: hash,
-        scopes,
-        expires_at: expiresAt,
-      })
-      .select(SAFE_COLUMNS)
-      .single();
-
-    if (error || !data) {
+    let data: unknown;
+    try {
+      const res = await query(
+        `INSERT INTO public.api_keys (
+           account_id, created_by, name, key_prefix, key_hash, scopes, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6::text[], $7)
+         RETURNING ${SAFE_COLUMNS}`,
+        [ctx.accountId, ctx.userId, rawName, prefix, hash, scopes, expiresAt]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[POST /api/account/api-keys] insert error:', error);
+      return NextResponse.json(
+        { error: t('account.apiKeys.createFailed') },
+        { status: 500 }
+      );
+    }
+
+    if (!data) {
       return NextResponse.json(
         { error: t('account.apiKeys.createFailed') },
         { status: 500 }

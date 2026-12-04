@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
     // reaction to Meta before mirroring it locally — so, as on /send, a
     // missing role check let a read-only viewer put a visible reaction on
     // the customer's message even though RLS blocked the local mirror.
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
 
     const limit = checkRateLimit(`react:${userId}`, RATE_LIMITS.react);
     if (!limit.success) {
@@ -52,13 +53,20 @@ export async function POST(request: Request) {
     }
 
     // Resolve target message + its conversation; verify ownership.
-    const { data: targetMessage, error: msgError } = await supabase
-      .from('messages')
-      .select('id, message_id, conversation_id')
-      .eq('id', message_id)
-      .maybeSingle();
+    const { rows: msgRows } = await query<{
+      id: string;
+      message_id: string | null;
+      conversation_id: string;
+    }>(
+      `SELECT id, message_id, conversation_id
+       FROM public.messages
+       WHERE id = $1
+       LIMIT 1`,
+      [message_id]
+    );
+    const targetMessage = msgRows[0];
 
-    if (msgError || !targetMessage) {
+    if (!targetMessage) {
       return NextResponse.json(
         { error: t('react.messageNotFound') },
         { status: 404 }
@@ -71,23 +79,32 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t('react.notSent') }, { status: 400 });
     }
 
-    const { data: conversation, error: convError } = await supabase
-      .from('conversations')
-      .select('id, account_id, contact:contacts(phone, wa_user_id)')
-      .eq('id', targetMessage.conversation_id)
-      .eq('account_id', accountId)
-      .maybeSingle();
+    const { rows: convRows } = await query<{
+      id: string;
+      account_id: string;
+      phone: string | null;
+      wa_user_id: string | null;
+    }>(
+      `SELECT c.id, c.account_id, ct.phone, ct.wa_user_id
+       FROM public.conversations c
+       LEFT JOIN public.contacts ct ON ct.id = c.contact_id
+       WHERE c.id = $1 AND c.account_id = $2
+       LIMIT 1`,
+      [targetMessage.conversation_id, accountId]
+    );
+    const conversation = convRows[0];
 
-    if (convError || !conversation) {
+    if (!conversation) {
       return NextResponse.json(
         { error: t('common.conversationNotFound') },
         { status: 404 }
       );
     }
 
-    const contact = Array.isArray(conversation.contact)
-      ? conversation.contact[0]
-      : conversation.contact;
+    const contact = {
+      phone: conversation.phone,
+      wa_user_id: conversation.wa_user_id,
+    };
     // Phone number, or the business-scoped user ID for a contact Meta
     // never gave us a number for (issue #519).
     const sendTarget = resolveContactSendTarget(contact);
@@ -99,13 +116,20 @@ export async function POST(request: Request) {
     }
 
     // WhatsApp config + access token. Account-scoped post-multi-user.
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token')
-      .eq('account_id', accountId)
-      .single();
+    const { rows: configs } = await query<{
+      phone_number_id: string;
+      access_token: string;
+    }>(
+      `SELECT phone_number_id, access_token
+       FROM public.whatsapp_config
+       WHERE account_id = $1
+       ORDER BY is_default DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const config = configs[0];
 
-    if (configError || !config) {
+    if (!config) {
       return NextResponse.json(
         { error: t('common.whatsappNotConfiguredDot') },
         { status: 400 }
@@ -134,7 +158,7 @@ export async function POST(request: Request) {
 
     // Mirror into DB. Empty emoji = removal.
     if (emoji === '') {
-      const delError = await removeBusinessReaction(supabase, targetMessage.id);
+      const delError = await removeBusinessReaction(targetMessage.id);
 
       if (delError) {
         console.error('[whatsapp/react] DB delete failed:', delError.message);
@@ -145,7 +169,6 @@ export async function POST(request: Request) {
       }
     } else {
       const upsertError = await setBusinessReaction(
-        supabase,
         {
           messageId: targetMessage.id,
           conversationId: targetMessage.conversation_id,

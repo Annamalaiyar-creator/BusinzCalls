@@ -1,33 +1,24 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchAllPages } from '@/lib/supabase/paged-query';
+import { query } from '@/lib/db/pool';
 import type { MessageTemplate, Tag } from '@/types';
 
-export function fetchAccountTemplates(
-  db: SupabaseClient,
+export async function fetchAccountTemplates(
   accountId: string
 ): Promise<MessageTemplate[]> {
-  return fetchAllPages<MessageTemplate>((from, to) =>
-    db
-      .from('message_templates')
-      .select('*')
-      .eq('account_id', accountId)
-      .order('created_at', { ascending: false })
-      .order('id')
-      .range(from, to)
+  const { rows } = await query<MessageTemplate>(
+    `SELECT * FROM public.message_templates
+     WHERE account_id = $1
+     ORDER BY created_at DESC, id ASC`,
+    [accountId]
   );
+  return rows;
 }
 
-export function fetchAccountTags(
-  db: SupabaseClient,
-  accountId: string
-): Promise<Tag[]> {
-  return fetchAllPages<Tag>((from, to) =>
-    db
-      .from('tags')
-      .select('*')
-      .eq('account_id', accountId)
-      .order('created_at', { ascending: true })
-      .order('id')
-      .range(from, to)
+export async function fetchAccountTags(accountId: string): Promise<Tag[]> {
+  const { rows } = await query<Tag>(
+    `SELECT * FROM public.tags
+     WHERE account_id = $1
+     ORDER BY created_at ASC, id ASC`,
+    [accountId]
   );
+  return rows;
 }

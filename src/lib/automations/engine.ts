@@ -18,7 +18,7 @@ import type {
   CreateDealStepConfig,
   AssignConversationStepConfig,
 } from '@/types';
-import { supabaseAdmin } from './admin-client';
+import { query } from '@/lib/db/pool';
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write';
 import {
   MAX_TAG_CHAIN_DEPTH,
@@ -80,78 +80,62 @@ export async function runAutomationsForTrigger(
   input: DispatchInput
 ): Promise<void> {
   try {
-    const db = supabaseAdmin();
-
-    // Tenant isolation. `contactId` can be caller-supplied (the manual
-    // POST /api/automations/engine entrypoint reads it straight from the
-    // request body), and every step below runs through the service-role
-    // client, which bypasses RLS. So before any step can touch the
-    // contact, verify it actually belongs to this account. A foreign or
-    // forged id is refused silently — callers are fire-and-forget, and a
-    // distinct error would leak whether a given contact UUID exists.
     if (input.contactId) {
-      const { data: owned, error: ownErr } = await db
-        .from('contacts')
-        .select('id')
-        .eq('id', input.contactId)
-        .eq('account_id', input.accountId)
-        .maybeSingle();
-      if (ownErr) {
-        console.error('[automations] contact ownership check failed:', ownErr);
-        return;
-      }
-      if (!owned) {
-        console.warn(
-          '[automations] contact not in account, refusing dispatch',
-          input.contactId
+      try {
+        const { rows: ownedRows } = await query<{ id: string }>(
+          `SELECT id FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
+          [input.contactId, input.accountId]
         );
+        if (ownedRows.length === 0) {
+          console.warn(
+            '[automations] contact not in account, refusing dispatch',
+            input.contactId
+          );
+          return;
+        }
+      } catch (ownErr) {
+        console.error('[automations] contact ownership check failed:', ownErr);
         return;
       }
     }
 
-    // Same argument for `context.conversation_id` (GHSA-m4fx-g6pr-hrw8).
-    // It rides in on the same caller-supplied body, and every send step
-    // writes a `messages` row and a `conversations` preview update keyed
-    // on it through the service-role client — so an unvalidated id let a
-    // caller inject a message into another tenant's conversation. Refuse
-    // the same way: silently, with no existence oracle.
     if (input.context?.conversation_id) {
-      const { data: conv, error: convErr } = await db
-        .from('conversations')
-        .select('id')
-        .eq('id', input.context.conversation_id)
-        .eq('account_id', input.accountId)
-        .maybeSingle();
-      if (convErr) {
+      try {
+        const { rows: convRows } = await query<{ id: string }>(
+          `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+          [input.context.conversation_id, input.accountId]
+        );
+        if (convRows.length === 0) {
+          console.warn(
+            '[automations] conversation not in account, refusing dispatch',
+            input.context.conversation_id
+          );
+          return;
+        }
+      } catch (convErr) {
         console.error(
           '[automations] conversation ownership check failed:',
           convErr
         );
         return;
       }
-      if (!conv) {
-        console.warn(
-          '[automations] conversation not in account, refusing dispatch',
-          input.context.conversation_id
-        );
-        return;
-      }
     }
 
-    const { data: automations, error } = await db
-      .from('automations')
-      .select('*')
-      .eq('account_id', input.accountId)
-      .eq('trigger_type', input.triggerType)
-      .eq('is_active', true);
-
-    if (error) {
+    let automations: Automation[];
+    try {
+      const res = await query<Automation>(
+        `SELECT * FROM public.automations
+         WHERE account_id = $1 AND trigger_type = $2 AND is_active = true`,
+        [input.accountId, input.triggerType]
+      );
+      automations = res.rows;
+    } catch (error) {
       console.error('[automations] fetch failed:', error);
       return;
     }
-    if (!automations || automations.length === 0) return;
+    if (automations.length === 0) return;
 
-    for (const automation of automations as Automation[]) {
+    for (const automation of automations) {
       if (!triggerMatches(automation, input.context)) continue;
       try {
         await executeAutomation(automation, input);
@@ -185,18 +169,27 @@ export async function resumePendingExecution(pending: {
   parked_step_id?: string | null;
   context: AutomationContext;
 }): Promise<void> {
-  const db = supabaseAdmin();
-  const { data: automation, error } = await db
-    .from('automations')
-    .select('*')
-    .eq('id', pending.automation_id)
-    .single();
-
-  if (error || !automation) {
+  let automation: Automation | undefined;
+  try {
+    const res = await query<Automation>(
+      `SELECT * FROM public.automations WHERE id = $1 LIMIT 1`,
+      [pending.automation_id]
+    );
+    automation = res.rows[0];
+  } catch (error) {
     console.error(
       '[automations] resume: missing automation',
       pending.automation_id,
       error
+    );
+    await markPending(pending.id, 'failed');
+    return;
+  }
+
+  if (!automation) {
+    console.error(
+      '[automations] resume: missing automation',
+      pending.automation_id
     );
     await markPending(pending.id, 'failed');
     return;
@@ -263,46 +256,41 @@ export async function resumeAwaitingReply(
 ): Promise<boolean> {
   let claimedId: string | null = null;
   try {
-    const db = supabaseAdmin();
-    // Newest first; a park supersedes older waits, so normally there is
-    // at most one. The deadline is checked here rather than trusted to
-    // the cron sweep, so an expired wait is never resumed even when the
-    // cron isn't running.
-    const { data: rows, error } = await db
-      .from('automation_pending_executions')
-      .select('*')
-      .eq('account_id', input.accountId)
-      .eq('contact_id', input.contactId)
-      .eq('status', 'awaiting_reply')
-      .gt('run_at', new Date().toISOString())
-      .order('created_at', { ascending: false })
-      .limit(1);
-    if (error) {
+    let pending: PendingRow | undefined;
+    try {
+      const res = await query<PendingRow>(
+        `SELECT * FROM public.automation_pending_executions
+         WHERE account_id = $1 AND contact_id = $2
+           AND status = 'awaiting_reply' AND run_at > now()
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [input.accountId, input.contactId]
+      );
+      pending = res.rows[0];
+    } catch (error) {
       console.error('[automations] awaiting-reply lookup failed:', error);
       return false;
     }
-    const pending = rows?.[0] as PendingRow | undefined;
     if (!pending) return false;
 
-    // Claim it. Gated on the CURRENT status so two deliveries racing on
-    // the same parked run can't both resume it.
-    const { data: claim } = await db
-      .from('automation_pending_executions')
-      .update({ status: 'running' })
-      .eq('id', pending.id)
-      .eq('status', 'awaiting_reply')
-      .select('id')
-      .maybeSingle();
-    if (!claim) return false;
+    const { rows: claimRows } = await query<{ id: string }>(
+      `UPDATE public.automation_pending_executions
+       SET status = 'running'
+       WHERE id = $1 AND status = 'awaiting_reply'
+       RETURNING id`,
+      [pending.id]
+    );
+    if (claimRows.length === 0) return false;
     claimedId = pending.id;
 
-    const { data: automation } = await db
-      .from('automations')
-      .select('*')
-      .eq('id', pending.automation_id)
-      .eq('account_id', input.accountId)
-      .maybeSingle();
-    if (!automation || !(automation as Automation).is_active) {
+    const { rows: autoRows } = await query<Automation>(
+      `SELECT * FROM public.automations
+       WHERE id = $1 AND account_id = $2
+       LIMIT 1`,
+      [pending.automation_id, input.accountId]
+    );
+    const automation = autoRows[0];
+    if (!automation || !automation.is_active) {
       // Paused or deleted while waiting: drop the wait and let the
       // message go through the normal triggers instead.
       await markPending(pending.id, 'expired');
@@ -358,18 +346,20 @@ export async function resumeAwaitingReply(
 export async function expireAwaitingReplies(
   now: Date = new Date()
 ): Promise<number> {
-  const db = supabaseAdmin();
-  const { data, error } = await db
-    .from('automation_pending_executions')
-    .update({ status: 'expired' })
-    .eq('status', 'awaiting_reply')
-    .lte('run_at', now.toISOString())
-    .select('id, log_id');
-  if (error) {
+  let rows: Array<{ id: string; log_id: string | null }>;
+  try {
+    const res = await query<{ id: string; log_id: string | null }>(
+      `UPDATE public.automation_pending_executions
+       SET status = 'expired'
+       WHERE status = 'awaiting_reply' AND run_at <= $1
+       RETURNING id, log_id`,
+      [now.toISOString()]
+    );
+    rows = res.rows;
+  } catch (error) {
     console.error('[automations] expire awaiting replies failed:', error);
     return 0;
   }
-  const rows = (data ?? []) as { id: string; log_id: string | null }[];
   for (const row of rows) {
     await setLogError(row.log_id, tErr('noReplyWithin24h'));
   }
@@ -401,18 +391,17 @@ async function resolveResumePoint(
   automationId: string
 ): Promise<ResumePoint | null> {
   if (pending.parked_step_id) {
-    const { data: parkedStep, error } = await supabaseAdmin()
-      .from('automation_steps')
-      .select('id, parent_step_id, branch, position')
-      .eq('id', pending.parked_step_id)
-      .eq('automation_id', automationId)
-      .maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!parkedStep) return null;
-    const step = parkedStep as Pick<
-      AutomationStep,
-      'parent_step_id' | 'branch' | 'position'
-    >;
+    const { rows } = await query<
+      Pick<AutomationStep, 'parent_step_id' | 'branch' | 'position'>
+    >(
+      `SELECT id, parent_step_id, branch, position
+       FROM public.automation_steps
+       WHERE id = $1 AND automation_id = $2
+       LIMIT 1`,
+      [pending.parked_step_id, automationId]
+    );
+    const step = rows[0];
+    if (!step) return null;
     return {
       parentStepId: step.parent_step_id ?? null,
       branch: step.parent_step_id ? (step.branch ?? 'yes') : null,
@@ -433,69 +422,58 @@ export async function claimPendingExecution(
   id: string,
   now: Date = new Date()
 ): Promise<boolean> {
-  const { data } = await supabaseAdmin()
-    .from('automation_pending_executions')
-    .update({ status: 'running', claimed_at: now.toISOString() })
-    .eq('id', id)
-    .eq('status', 'pending')
-    .select('id')
-    .maybeSingle();
-  return Boolean(data);
+  const { rows } = await query<{ id: string }>(
+    `UPDATE public.automation_pending_executions
+     SET status = 'running', claimed_at = $2
+     WHERE id = $1 AND status = 'pending'
+     RETURNING id`,
+    [id, now.toISOString()]
+  );
+  return rows.length > 0;
 }
 
 export async function requeueStalledExecutions(
   now: Date = new Date()
 ): Promise<number> {
-  const { data, error } = await supabaseAdmin()
-    .from('automation_pending_executions')
-    .update({ status: 'pending', claimed_at: null })
-    .eq('status', 'running')
-    .lt('claimed_at', new Date(now.getTime() - STALLED_CLAIM_MS).toISOString())
-    .select('id');
-  if (error) {
+  try {
+    const { rows } = await query<{ id: string }>(
+      `UPDATE public.automation_pending_executions
+       SET status = 'pending', claimed_at = NULL
+       WHERE status = 'running' AND claimed_at < $1
+       RETURNING id`,
+      [new Date(now.getTime() - STALLED_CLAIM_MS).toISOString()]
+    );
+    return rows.length;
+  } catch (error) {
     console.error('[automations] requeue stalled executions failed:', error);
     return 0;
   }
-  return (data ?? []).length;
 }
 
-// ------------------------------------------------------------
-// Internal execution
-// ------------------------------------------------------------
-
 async function executeAutomation(automation: Automation, input: DispatchInput) {
-  const db = supabaseAdmin();
-
-  const { data: log, error: logErr } = await db
-    .from('automation_logs')
-    .insert({
-      automation_id: automation.id,
-      // Tenancy: matches automation.account_id (NOT NULL post-017).
-      account_id: automation.account_id,
-      // Audit: keeps the historical "author of this automation"
-      // pointer so logs still attribute to the right user even
-      // after teammates join the account.
-      user_id: automation.user_id,
-      contact_id: input.contactId ?? null,
-      trigger_event: input.triggerType,
-      steps_executed: [],
-      // Seeded pessimistically. The row is written BEFORE any step runs,
-      // and every terminal path below overwrites it (`appendResults` at
-      // the outermost scope, or `finalizeLog`). Seeding 'success' meant a
-      // run that died mid-flight — the process frozen, the pod recycled —
-      // left a permanent `status: 'success'` with `steps_executed: []`,
-      // indistinguishable from an automation that genuinely had nothing
-      // to do. 'failed' inverts that: the status only becomes success if
-      // execution actually reached the end. See issue #409.
-      status: 'failed',
-    })
-    .select()
-    .single();
-
-  if (logErr || !log) {
+  let log: { id: string } | undefined;
+  try {
+    const res = await query<{ id: string }>(
+      `INSERT INTO public.automation_logs (
+         automation_id, account_id, user_id, contact_id,
+         trigger_event, steps_executed, status
+       ) VALUES ($1, $2, $3, $4, $5, '[]'::jsonb, 'failed')
+       RETURNING id`,
+      [
+        automation.id,
+        automation.account_id,
+        automation.user_id,
+        input.contactId ?? null,
+        input.triggerType,
+      ]
+    );
+    log = res.rows[0];
+  } catch (logErr) {
     console.error('[automations] cannot create log:', logErr);
     return;
   }
+
+  if (!log) return;
 
   await executeStepsFrom({
     automation,
@@ -508,17 +486,15 @@ async function executeAutomation(automation: Automation, input: DispatchInput) {
     triggerEvent: input.triggerType,
   });
 
-  // Atomic counter update via the SQL function from migration 007.
-  // Doing this with a client-side read-modify-write raced when the
-  // same automation fired for two contacts simultaneously — both
-  // would read N and both write N+1, losing one count permanently.
-  const { error: rpcErr } = await db.rpc(
-    'increment_automation_execution_count',
-    {
-      p_automation_id: automation.id,
-    }
-  );
-  if (rpcErr) {
+  try {
+    await query(
+      `UPDATE public.automations
+       SET execution_count = execution_count + 1,
+           last_executed_at = now()
+       WHERE id = $1`,
+      [automation.id]
+    );
+  } catch (rpcErr) {
     console.error('[automations] increment counter failed:', rpcErr);
   }
 }
@@ -542,29 +518,37 @@ interface ExecuteArgs {
 type ScopeOutcome = 'completed' | 'suspended' | 'failed';
 
 async function executeStepsFrom(args: ExecuteArgs): Promise<ScopeOutcome> {
-  const db = supabaseAdmin();
-
-  const baseQuery = db
-    .from('automation_steps')
-    .select('*')
-    .eq('automation_id', args.automation.id)
-    .gte('position', args.startPosition)
-    .order('position', { ascending: true });
-
-  const scoped =
-    args.parentStepId === null
-      ? baseQuery.is('parent_step_id', null)
-      : baseQuery
-          .eq('parent_step_id', args.parentStepId)
-          .eq('branch', args.branch ?? 'yes');
-
-  const { data: steps, error: stepsErr } = await scoped;
-
-  if (stepsErr) {
-    await finalizeLog(args.logId, 'failed', stepsErr.message);
+  let steps: AutomationStep[];
+  try {
+    const res =
+      args.parentStepId === null
+        ? await query<AutomationStep>(
+            `SELECT * FROM public.automation_steps
+             WHERE automation_id = $1 AND position >= $2 AND parent_step_id IS NULL
+             ORDER BY position ASC`,
+            [args.automation.id, args.startPosition]
+          )
+        : await query<AutomationStep>(
+            `SELECT * FROM public.automation_steps
+             WHERE automation_id = $1 AND position >= $2 AND parent_step_id = $3 AND branch = $4
+             ORDER BY position ASC`,
+            [
+              args.automation.id,
+              args.startPosition,
+              args.parentStepId,
+              args.branch ?? 'yes',
+            ]
+          );
+    steps = res.rows;
+  } catch (stepsErr) {
+    await finalizeLog(
+      args.logId,
+      'failed',
+      stepsErr instanceof Error ? stepsErr.message : String(stepsErr)
+    );
     return 'failed';
   }
-  if (!steps || steps.length === 0) {
+  if (steps.length === 0) {
     if (args.parentStepId === null && args.logId) {
       await finalizeLog(args.logId, 'success', null);
     }
@@ -575,31 +559,35 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<ScopeOutcome> {
   let status: 'success' | 'partial' | 'failed' = 'success';
   let errorMessage: string | null = null;
 
-  for (const step of steps as AutomationStep[]) {
-    // `wait` is the suspension point: enqueue and stop processing this
-    // scope. The cron endpoint will pick it up later.
+  for (const step of steps) {
     if (step.step_type === 'wait') {
       const cfg = step.step_config as WaitStepConfig;
       const ms = waitMs(cfg);
-      const { error: waitErr } = await db
-        .from('automation_pending_executions')
-        .insert({
-          automation_id: args.automation.id,
-          // Tenancy: account_id required NOT NULL post-017.
-          account_id: args.automation.account_id,
-          user_id: args.automation.user_id,
-          contact_id: args.contactId,
-          log_id: args.logId,
-          parent_step_id: args.parentStepId,
-          branch: args.branch,
-          next_step_position: step.position + 1,
-          parked_step_id: step.id,
-          context: args.context,
-          run_at: new Date(Date.now() + ms).toISOString(),
-          status: 'pending',
+      try {
+        await query(
+          `INSERT INTO public.automation_pending_executions (
+             automation_id, account_id, user_id, contact_id, log_id,
+             parent_step_id, branch, next_step_position, parked_step_id,
+             context, run_at, status
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, 'pending')`,
+          [
+            args.automation.id,
+            args.automation.account_id,
+            args.automation.user_id,
+            args.contactId,
+            args.logId,
+            args.parentStepId,
+            args.branch,
+            step.position + 1,
+            step.id,
+            JSON.stringify(args.context ?? {}),
+            new Date(Date.now() + ms).toISOString(),
+          ]
+        );
+      } catch (waitErr) {
+        errorMessage = tErr('scheduleWaitFailed', {
+          message: waitErr instanceof Error ? waitErr.message : String(waitErr),
         });
-      if (waitErr) {
-        errorMessage = tErr('scheduleWaitFailed', { message: waitErr.message });
         results.push({
           step_id: step.id,
           step_type: step.step_type,
@@ -713,27 +701,24 @@ async function suspend(
  * it, in the condition's own scope, all the way back to the root.
  */
 async function runResumed(args: ExecuteArgs): Promise<void> {
-  const db = supabaseAdmin();
   let outcome = await executeStepsFrom(args);
   let owner = args.parentStepId;
 
   while (outcome === 'completed' && owner !== null) {
-    const { data: cond } = await db
-      .from('automation_steps')
-      .select('id, parent_step_id, branch, position')
-      .eq('id', owner)
-      .eq('automation_id', args.automation.id)
-      .maybeSingle();
-    if (!cond) {
-      // The condition was deleted while the run was parked — nothing
-      // left to climb into. What did run, ran successfully.
+    const { rows: condRows } = await query<
+      Pick<AutomationStep, 'parent_step_id' | 'branch' | 'position'>
+    >(
+      `SELECT parent_step_id, branch, position
+       FROM public.automation_steps
+       WHERE id = $1 AND automation_id = $2
+       LIMIT 1`,
+      [owner, args.automation.id]
+    );
+    const c = condRows[0];
+    if (!c) {
       await setLogStatus(args.logId, 'success');
       return;
     }
-    const c = cond as Pick<
-      AutomationStep,
-      'parent_step_id' | 'branch' | 'position'
-    >;
     owner = c.parent_step_id ?? null;
     outcome = await executeStepsFrom({
       ...args,
@@ -743,8 +728,6 @@ async function runResumed(args: ExecuteArgs): Promise<void> {
     });
   }
 
-  // A nested scope never sets the log status itself, so a failure there
-  // has to be promoted here or the log stays `partial` forever.
   if (outcome === 'failed' && owner !== null) {
     await setLogStatus(args.logId, 'failed');
   }
@@ -767,39 +750,46 @@ async function parkForReply(
 ): Promise<void> {
   if (!args.contactId)
     throw new Error(tErr('needsContact', { step: step.step_type }));
-  const db = supabaseAdmin();
-  const { error: supErr } = await db
-    .from('automation_pending_executions')
-    .update({ status: 'superseded' })
-    .eq('account_id', args.automation.account_id)
-    .eq('contact_id', args.contactId)
-    .eq('status', 'awaiting_reply');
-  if (supErr)
-    throw new Error(tErr('parkForReplyFailed', { message: supErr.message }));
-  const { error } = await db.from('automation_pending_executions').insert({
-    automation_id: args.automation.id,
-    account_id: args.automation.account_id,
-    user_id: args.automation.user_id,
-    contact_id: args.contactId,
-    log_id: args.logId,
-    parent_step_id: args.parentStepId,
-    branch: args.branch,
-    next_step_position: step.position + 1,
-    parked_step_id: step.id,
-    context: args.context,
-    // For awaiting_reply rows run_at is the reply deadline (migration 045).
-    run_at: new Date(Date.now() + REPLY_WAIT_MS).toISOString(),
-    status: 'awaiting_reply',
-  });
-  if (error)
-    throw new Error(tErr('parkForReplyFailed', { message: error.message }));
+  try {
+    await query(
+      `UPDATE public.automation_pending_executions
+       SET status = 'superseded'
+       WHERE account_id = $1 AND contact_id = $2 AND status = 'awaiting_reply'`,
+      [args.automation.account_id, args.contactId]
+    );
+    await query(
+      `INSERT INTO public.automation_pending_executions (
+         automation_id, account_id, user_id, contact_id, log_id,
+         parent_step_id, branch, next_step_position, parked_step_id,
+         context, run_at, status
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, 'awaiting_reply')`,
+      [
+        args.automation.id,
+        args.automation.account_id,
+        args.automation.user_id,
+        args.contactId,
+        args.logId,
+        args.parentStepId,
+        args.branch,
+        step.position + 1,
+        step.id,
+        JSON.stringify(args.context ?? {}),
+        new Date(Date.now() + REPLY_WAIT_MS).toISOString(),
+      ]
+    );
+  } catch (err) {
+    throw new Error(
+      tErr('parkForReplyFailed', {
+        message: err instanceof Error ? err.message : String(err),
+      })
+    );
+  }
 }
 
 async function runStep(
   step: AutomationStep,
   args: ExecuteArgs
 ): Promise<string> {
-  const db = supabaseAdmin();
 
   switch (step.step_type) {
     case 'send_message': {
@@ -881,7 +871,7 @@ async function runStep(
       const cfg = step.step_config as TagStepConfig;
       if (!args.contactId || !cfg.tag_id)
         throw new Error(tErr('needsContactAndTag', { step: 'add_tag' }));
-      const added = await addContactTagIfAbsent(db, {
+      const added = await addContactTagIfAbsent({
         accountId: args.automation.account_id,
         contactId: args.contactId,
         tagId: cfg.tag_id,
@@ -916,16 +906,13 @@ async function runStep(
     }
 
     case 'remove_tag': {
-      // See add_tag: tenant scoping relies on the runAutomationsForTrigger
-      // ownership guard, since contact_tags carries no account_id.
       const cfg = step.step_config as TagStepConfig;
       if (!args.contactId || !cfg.tag_id)
         throw new Error(tErr('needsContactAndTag', { step: 'remove_tag' }));
-      await db
-        .from('contact_tags')
-        .delete()
-        .eq('contact_id', args.contactId)
-        .eq('tag_id', cfg.tag_id);
+      await query(
+        `DELETE FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
+        [args.contactId, cfg.tag_id]
+      );
       return `tag ${cfg.tag_id} removed`;
     }
 
@@ -935,22 +922,19 @@ async function runStep(
         throw new Error(tErr('needsContact', { step: 'assign_conversation' }));
       let agentId = cfg.agent_id;
       if (cfg.mode === 'round_robin') {
-        // Pick any member of the account. The existing implementation
-        // only ever returned the automation's author; preserving that
-        // shape until a real round-robin algorithm replaces it.
-        const { data: profiles } = await db
-          .from('profiles')
-          .select('user_id')
-          .eq('account_id', args.automation.account_id)
-          .limit(1);
-        agentId = profiles?.[0]?.user_id;
+        const { rows: profiles } = await query<{ user_id: string }>(
+          `SELECT user_id FROM public.profiles WHERE account_id = $1 LIMIT 1`,
+          [args.automation.account_id]
+        );
+        agentId = profiles[0]?.user_id;
       }
       if (!agentId) return 'no agent resolved';
-      await db
-        .from('conversations')
-        .update({ assigned_agent_id: agentId })
-        .eq('account_id', args.automation.account_id)
-        .eq('contact_id', args.contactId);
+      await query(
+        `UPDATE public.conversations
+         SET assigned_agent_id = $1, updated_at = now()
+         WHERE account_id = $2 AND contact_id = $3`,
+        [agentId, args.automation.account_id, args.contactId]
+      );
       return `assigned to ${agentId}`;
     }
 
@@ -958,38 +942,26 @@ async function runStep(
       const cfg = step.step_config as UpdateContactFieldStepConfig;
       if (!args.contactId)
         throw new Error(tErr('needsContact', { step: 'update_contact_field' }));
-      // Resolve workflow variables ({{ vars.* }}, {{ message.text }}) so custom
-      // values can be populated dynamically from the triggering context.
       const value = interpolate(cfg.value, args);
 
-      // Custom fields are encoded as `custom:<custom_field_id>`; anything else
-      // is a built-in contact column.
       if (cfg.field.startsWith('custom:')) {
         const customFieldId = cfg.field.slice('custom:'.length);
         if (!customFieldId) {
           return `field ${cfg.field} not writable from automations`;
         }
-        // Defense in depth: the service-role client bypasses RLS, so confirm
-        // the field definition belongs to this account before writing.
-        const { data: field } = await db
-          .from('custom_fields')
-          .select('id')
-          .eq('id', customFieldId)
-          .eq('account_id', args.automation.account_id)
-          .maybeSingle();
-        if (!field) {
+        const { rows: fieldRows } = await query<{ id: string }>(
+          `SELECT id FROM public.custom_fields WHERE id = $1 AND account_id = $2 LIMIT 1`,
+          [customFieldId, args.automation.account_id]
+        );
+        if (fieldRows.length === 0) {
           return `field ${cfg.field} not writable from automations`;
         }
-        // Upsert on the table's UNIQUE(contact_id, custom_field_id) so repeated
-        // runs overwrite rather than duplicate. Tenancy is enforced above and,
-        // for the contact side, by the entry-point ownership guard.
-        await db.from('contact_custom_values').upsert(
-          {
-            contact_id: args.contactId,
-            custom_field_id: customFieldId,
-            value,
-          },
-          { onConflict: 'contact_id,custom_field_id' }
+        await query(
+          `INSERT INTO public.contact_custom_values (contact_id, custom_field_id, value)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (contact_id, custom_field_id)
+           DO UPDATE SET value = EXCLUDED.value`,
+          [args.contactId, customFieldId, value]
         );
         return `custom field updated`;
       }
@@ -998,14 +970,12 @@ async function runStep(
       if (!allowed.has(cfg.field)) {
         return `field ${cfg.field} not writable from automations`;
       }
-      // Defense in depth: scope the service-role write to the account so
-      // a future caller that skips the entry-point ownership guard still
-      // cannot write across tenants.
-      await db
-        .from('contacts')
-        .update({ [cfg.field]: value, updated_at: new Date().toISOString() })
-        .eq('id', args.contactId)
-        .eq('account_id', args.automation.account_id);
+      await query(
+        `UPDATE public.contacts
+         SET ${cfg.field} = $1, updated_at = now()
+         WHERE id = $2 AND account_id = $3`,
+        [value, args.contactId, args.automation.account_id]
+      );
       return `${cfg.field} updated`;
     }
 
@@ -1013,28 +983,26 @@ async function runStep(
       const cfg = step.step_config as CreateDealStepConfig;
       if (!cfg.pipeline_id || !cfg.stage_id)
         throw new Error(tErr('needsPipelineStage'));
-      // Match the account's configured default currency rather than
-      // the static `deals.currency` DB default — keeps automation-
-      // created deals consistent with the one-currency-per-account
-      // rule (issue #218). Fall back to USD if the row is somehow
-      // missing the value (pre-021 forks).
-      const { data: acct } = await db
-        .from('accounts')
-        .select('default_currency')
-        .eq('id', args.automation.account_id)
-        .maybeSingle();
-      await db.from('deals').insert({
-        // Tenancy + audit, same split as automation_logs above.
-        account_id: args.automation.account_id,
-        user_id: args.automation.user_id,
-        pipeline_id: cfg.pipeline_id,
-        stage_id: cfg.stage_id,
-        contact_id: args.contactId,
-        title: interpolate(cfg.title, args),
-        value: cfg.value ?? 0,
-        currency: acct?.default_currency ?? 'USD',
-        status: 'open',
-      });
+      const { rows: acctRows } = await query<{ default_currency: string }>(
+        `SELECT default_currency FROM public.accounts WHERE id = $1 LIMIT 1`,
+        [args.automation.account_id]
+      );
+      await query(
+        `INSERT INTO public.deals (
+           account_id, user_id, pipeline_id, stage_id, contact_id,
+           title, value, currency, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open')`,
+        [
+          args.automation.account_id,
+          args.automation.user_id,
+          cfg.pipeline_id,
+          cfg.stage_id,
+          args.contactId,
+          interpolate(cfg.title, args),
+          cfg.value ?? 0,
+          acctRows[0]?.default_currency ?? 'USD',
+        ]
+      );
       return 'deal created';
     }
 
@@ -1069,11 +1037,12 @@ async function runStep(
     case 'close_conversation': {
       if (!args.contactId)
         throw new Error(tErr('needsContact', { step: 'close_conversation' }));
-      await db
-        .from('conversations')
-        .update({ status: 'closed', updated_at: new Date().toISOString() })
-        .eq('account_id', args.automation.account_id)
-        .eq('contact_id', args.contactId);
+      await query(
+        `UPDATE public.conversations
+         SET status = 'closed', closed_at = now(), updated_at = now()
+         WHERE account_id = $1 AND contact_id = $2`,
+        [args.automation.account_id, args.contactId]
+      );
       return 'conversation closed';
     }
 
@@ -1096,39 +1065,42 @@ async function runStep(
 async function resolveConversationId(args: ExecuteArgs): Promise<string> {
   const fromCtx = args.context.conversation_id;
   if (fromCtx) {
-    // Re-verify rather than trust the context. Dispatch already checks
-    // a caller-supplied id, but a resumed run replays a context that
-    // was persisted rows ago, and this is the last point before a
-    // service-role write keyed on it (GHSA-m4fx-g6pr-hrw8).
-    const { data, error } = await supabaseAdmin()
-      .from('conversations')
-      .select('id')
-      .eq('id', fromCtx)
-      .eq('account_id', args.automation.account_id)
-      .maybeSingle();
-    if (error)
+    let rows: Array<{ id: string }>;
+    try {
+      const res = await query<{ id: string }>(
+        `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [fromCtx, args.automation.account_id]
+      );
+      rows = res.rows;
+    } catch (error) {
       throw new Error(
         getT('LibErrors.send')('conversationLookupFailed', {
-          message: error.message,
+          message: error instanceof Error ? error.message : String(error),
         })
       );
-    if (!data?.id) throw new Error(tErr('conversationNotInAccount'));
-    return data.id as string;
+    }
+    if (rows.length === 0) throw new Error(tErr('conversationNotInAccount'));
+    return rows[0].id;
   }
   if (!args.contactId) throw new Error(tErr('noContactForConversation'));
-  const { data, error } = await supabaseAdmin()
-    .from('conversations')
-    .select('id')
-    .eq('account_id', args.automation.account_id)
-    .eq('contact_id', args.contactId)
-    .maybeSingle();
-  if (error)
+  let rows: Array<{ id: string }>;
+  try {
+    const res = await query<{ id: string }>(
+      `SELECT id FROM public.conversations
+       WHERE account_id = $1 AND contact_id = $2
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [args.automation.account_id, args.contactId]
+    );
+    rows = res.rows;
+  } catch (error) {
     throw new Error(
       getT('LibErrors.send')('conversationLookupFailed', {
-        message: error.message,
+        message: error instanceof Error ? error.message : String(error),
       })
     );
-  if (!data?.id) {
+  }
+  if (rows.length === 0) {
     throw new Error(
       tErr(
         args.triggerEvent === 'tag_added'
@@ -1137,7 +1109,7 @@ async function resolveConversationId(args: ExecuteArgs): Promise<string> {
       )
     );
   }
-  return data.id as string;
+  return rows[0].id;
 }
 
 /** Letter, digit or underscore in any script — the "inside a word" test. */
@@ -1229,32 +1201,25 @@ async function evaluateCondition(
   cfg: ConditionStepConfig,
   args: ExecuteArgs
 ): Promise<boolean> {
-  const db = supabaseAdmin();
   switch (cfg.subject) {
     case 'tag_presence': {
       if (!args.contactId || !cfg.operand) return false;
-      // contact_tags has no account_id column (its RLS keys off the parent
-      // contact), so tenant scoping here relies on the contact-ownership
-      // guard in runAutomationsForTrigger.
-      const { count } = await db
-        .from('contact_tags')
-        .select('id', { count: 'exact', head: true })
-        .eq('contact_id', args.contactId)
-        .eq('tag_id', cfg.operand);
-      return (count ?? 0) > 0;
+      const { rows } = await query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
+        [args.contactId, cfg.operand]
+      );
+      return Number(rows[0]?.cnt ?? 0) > 0;
     }
     case 'contact_field': {
       if (!args.contactId || !cfg.operand || !(cfg.value ?? '').trim())
         return false;
-      // Scope to the account so the condition can't be turned into a
-      // cross-tenant read oracle via the service-role client.
-      const { data } = await db
-        .from('contacts')
-        .select(cfg.operand)
-        .eq('id', args.contactId)
-        .eq('account_id', args.automation.account_id)
-        .maybeSingle();
-      const v = (data as Record<string, unknown> | null)?.[cfg.operand];
+      const allowedFields = new Set(['phone', 'name', 'email', 'company', 'wa_username']);
+      if (!allowedFields.has(cfg.operand)) return false;
+      const { rows } = await query<Record<string, unknown>>(
+        `SELECT ${cfg.operand} FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [args.contactId, args.automation.account_id]
+      );
+      const v = rows[0]?.[cfg.operand];
       return v != null && String(v) === String(cfg.value);
     }
     case 'message_content': {
@@ -1297,24 +1262,26 @@ async function appendResults(
   errorMessage: string | null
 ) {
   if (!logId) return;
-  const db = supabaseAdmin();
-  const { data: existing } = await db
-    .from('automation_logs')
-    .select('steps_executed, status')
-    .eq('id', logId)
-    .single();
-  const merged = [
-    ...((existing?.steps_executed as AutomationLogStepResult[] | undefined) ??
-      []),
-    ...newItems,
-  ];
-  const update: Record<string, unknown> = { steps_executed: merged };
-  // Only overwrite status on the outermost scope — nested branches pass null.
+  const { rows } = await query<{ steps_executed: AutomationLogStepResult[] | null }>(
+    `SELECT steps_executed FROM public.automation_logs WHERE id = $1 LIMIT 1`,
+    [logId]
+  );
+  const merged = [...(rows[0]?.steps_executed ?? []), ...newItems];
+  const setClauses = ['steps_executed = $1::jsonb'];
+  const values: unknown[] = [JSON.stringify(merged)];
   if (status !== null) {
-    update.status = status;
+    values.push(status);
+    setClauses.push(`status = $${values.length}`);
   }
-  if (errorMessage) update.error_message = errorMessage;
-  await db.from('automation_logs').update(update).eq('id', logId);
+  if (errorMessage) {
+    values.push(errorMessage);
+    setClauses.push(`error_message = $${values.length}`);
+  }
+  values.push(logId);
+  await query(
+    `UPDATE public.automation_logs SET ${setClauses.join(', ')} WHERE id = $${values.length}`,
+    values
+  );
 }
 
 async function finalizeLog(
@@ -1323,36 +1290,34 @@ async function finalizeLog(
   errorMessage: string | null
 ) {
   if (!logId) return;
-  await supabaseAdmin()
-    .from('automation_logs')
-    .update({ status, error_message: errorMessage })
-    .eq('id', logId);
+  await query(
+    `UPDATE public.automation_logs SET status = $1, error_message = $2 WHERE id = $3`,
+    [status, errorMessage, logId]
+  );
 }
 
-/** Status-only update, for when error_message must be left as it is. */
 async function setLogStatus(
   logId: string | null,
   status: 'success' | 'partial' | 'failed'
 ) {
   if (!logId) return;
-  await supabaseAdmin()
-    .from('automation_logs')
-    .update({ status })
-    .eq('id', logId);
+  await query(
+    `UPDATE public.automation_logs SET status = $1 WHERE id = $2`,
+    [status, logId]
+  );
 }
 
-/** Explain why a parked run ended without touching its status. */
 async function setLogError(logId: string | null, errorMessage: string) {
   if (!logId) return;
-  await supabaseAdmin()
-    .from('automation_logs')
-    .update({ error_message: errorMessage })
-    .eq('id', logId);
+  await query(
+    `UPDATE public.automation_logs SET error_message = $1 WHERE id = $2`,
+    [errorMessage, logId]
+  );
 }
 
 async function markPending(id: string, status: 'done' | 'failed' | 'expired') {
-  await supabaseAdmin()
-    .from('automation_pending_executions')
-    .update({ status })
-    .eq('id', id);
+  await query(
+    `UPDATE public.automation_pending_executions SET status = $1 WHERE id = $2`,
+    [status, id]
+  );
 }

@@ -5,7 +5,6 @@ import { toast } from 'sonner';
 import { Loader2, Plus, Tag as TagIcon, X } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
-import { fetchAccountTags } from '@/lib/settings/account-catalog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -67,10 +66,13 @@ export function TagManager() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user?.id, accountId]);
 
-  async function fetchTags(acctId: string) {
+  async function fetchTags(_acctId: string) {
     try {
       setLoading(true);
-      setTags(await fetchAccountTags(supabase, acctId));
+      const res = await fetch('/api/account/tags');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { tags?: Tag[] };
+      setTags(data.tags ?? []);
     } catch (err) {
       console.error('Failed to fetch tags:', err);
       toast.error(t('failedToLoadTags'));

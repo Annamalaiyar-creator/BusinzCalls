@@ -1,31 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FakeTables } from '@/lib/flows/fake-db.test-helper';
 
 const h = vi.hoisted(() => ({
   tables: {} as Record<string, Record<string, unknown>[]>,
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/account', () => ({
-  requireRole: vi.fn(async () => ({})),
+  requireRole: vi.fn(async () => ({ accountId: 'acct-1', userId: 'u-1', role: 'admin' })),
   toErrorResponse: vi.fn(() =>
     Response.json({ error: 'auth failed' }, { status: 403 })
   ),
 }));
 
-vi.mock('@/lib/flows/admin-client', async () => {
-  const { createFakeDb } = await import('@/lib/flows/fake-db.test-helper');
-  return { supabaseAdmin: () => createFakeDb(h.tables as FakeTables) };
-});
-
-vi.mock('@/lib/supabase/server', async () => {
-  const { createFakeDb } = await import('@/lib/flows/fake-db.test-helper');
-  return {
-    createClient: async () => ({
-      ...createFakeDb(h.tables as FakeTables),
-      auth: { getUser: async () => ({ data: { user: { id: 'u-1' } } }) },
-    }),
-  };
-});
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
+}));
 
 import { POST } from './route';
 
@@ -54,6 +45,46 @@ beforeEach(() => {
       { id: 'run-other', flow_id: 'flow-2', status: 'active' },
     ],
   };
+
+  const execSql = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.flows')) {
+      const [id, acct] = params as [string, string];
+      return {
+        rows: h.tables.flows.filter(
+          (f) => f.id === id && (!acct || f.account_id === acct)
+        ),
+      };
+    }
+    if (sql.includes('FROM public.flow_nodes')) {
+      return { rows: [] };
+    }
+    if (sql.includes('UPDATE public.flows')) {
+      const [status, id, acct] = params as [string, string, string];
+      const hit = h.tables.flows.filter(
+        (f) => f.id === id && f.account_id === acct
+      );
+      for (const f of hit) f.status = status;
+      return { rows: hit };
+    }
+    if (sql.includes('UPDATE public.flow_runs')) {
+      const [reason, flowId] = params as [string, string, string];
+      const hit = h.tables.flow_runs.filter(
+        (r) => r.flow_id === flowId && r.status === 'active'
+      );
+      for (const r of hit) {
+        r.status = 'cancelled';
+        r.end_reason = reason;
+      }
+      return { rows: hit };
+    }
+    return { rows: [] };
+  };
+
+  h.query.mockImplementation(execSql);
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (c: { query: typeof execSql }) => Promise<unknown>) =>
+      fn({ query: execSql })
+  );
 });
 
 function runById(id: string) {

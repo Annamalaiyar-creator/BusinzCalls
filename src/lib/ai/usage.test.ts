@@ -1,17 +1,23 @@
-import { describe, it, expect, vi } from 'vitest';
-import { logAiUsage } from './usage';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-function fakeDb() {
-  const insert = vi.fn().mockResolvedValue({ error: null });
-  const db = { from: vi.fn(() => ({ insert })) };
-  return { db: db as unknown as SupabaseClient, insert, from: db.from };
-}
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
+import { logAiUsage } from './usage';
+
+beforeEach(() => {
+  h.query.mockReset();
+});
 
 describe('logAiUsage', () => {
   it('inserts a row mapping normalized usage to the log columns', async () => {
-    const { db, insert, from } = fakeDb();
-    await logAiUsage(db, {
+    h.query.mockResolvedValueOnce({ rows: [] });
+    await logAiUsage({
       accountId: 'acct-1',
       conversationId: 'conv-1',
       mode: 'auto_reply',
@@ -19,22 +25,23 @@ describe('logAiUsage', () => {
       model: 'claude-x',
       usage: { promptTokens: 30, completionTokens: 6, totalTokens: 36 },
     });
-    expect(from).toHaveBeenCalledWith('ai_usage_log');
-    expect(insert).toHaveBeenCalledWith({
-      account_id: 'acct-1',
-      conversation_id: 'conv-1',
-      mode: 'auto_reply',
-      provider: 'anthropic',
-      model: 'claude-x',
-      prompt_tokens: 30,
-      completion_tokens: 6,
-      total_tokens: 36,
-    });
+    expect(h.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = h.query.mock.calls[0];
+    expect(sql).toContain('INSERT INTO public.ai_usage_log');
+    expect(params).toEqual([
+      'acct-1',
+      'conv-1',
+      'auto_reply',
+      'anthropic',
+      'claude-x',
+      30,
+      6,
+      36,
+    ]);
   });
 
   it('is a no-op when the provider reported no usage', async () => {
-    const { db, from } = fakeDb();
-    await logAiUsage(db, {
+    await logAiUsage({
       accountId: 'acct-1',
       conversationId: null,
       mode: 'draft',
@@ -42,14 +49,13 @@ describe('logAiUsage', () => {
       model: 'gpt-x',
       usage: null,
     });
-    expect(from).not.toHaveBeenCalled();
+    expect(h.query).not.toHaveBeenCalled();
   });
 
   it('never throws when the insert errors', async () => {
-    const insert = vi.fn().mockResolvedValue({ error: { message: 'boom' } });
-    const db = { from: vi.fn(() => ({ insert })) } as unknown as SupabaseClient;
+    h.query.mockRejectedValueOnce(new Error('boom'));
     await expect(
-      logAiUsage(db, {
+      logAiUsage({
         accountId: 'acct-1',
         conversationId: 'conv-1',
         mode: 'draft',

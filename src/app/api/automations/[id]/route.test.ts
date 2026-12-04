@@ -16,8 +16,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // ------------------------------------------------------------
 
 const h = vi.hoisted(() => ({
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
   state: {
-    /** The one automation row the fake DB holds. */
     row: {
       id: 'auto-1',
       account_id: 'acc-old',
@@ -28,12 +29,15 @@ const h = vi.hoisted(() => ({
       trigger_type: 'keyword_match',
       trigger_config: { keywords: ['hi'] },
     } as Record<string, unknown>,
-    /** Account the mocked `requireRole` / `getCurrentAccount` resolve. */
     callerAccountId: 'acc-new',
     callerUserId: 'user-removed',
-    /** Writes the fake DB accepted, by table + operation. */
     writes: [] as { table: string; op: string; filters: [string, unknown][] }[],
   },
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
 }));
 
 vi.mock('next/server', () => ({
@@ -83,68 +87,6 @@ vi.mock('@/lib/automations/steps-tree', () => ({
   insertSteps: async () => null,
 }));
 
-/**
- * Minimal PostgREST-shaped stub: `.eq()` accumulates filters, and a
- * terminal call only sees the row when every filter matches it. That
- * makes the fake enforce the same predicate the real database would,
- * so a handler that forgets `account_id` genuinely reads the foreign
- * row instead of the test having to assert on call shapes.
- */
-function chain(table: string, op: string) {
-  const filters: [string, unknown][] = [];
-  const matches = () => filters.every(([col, val]) => h.state.row[col] === val);
-  const api = {
-    eq(col: string, val: unknown) {
-      filters.push([col, val]);
-      return api;
-    },
-    maybeSingle: async () => ({
-      data: matches() ? h.state.row : null,
-      error: null,
-    }),
-    single: async () => ({
-      data: matches() ? h.state.row : null,
-      error: matches() ? null : { message: 'no rows' },
-    }),
-    select: () => api,
-    order: () => api,
-    then(resolve: (v: { data: unknown; error: null }) => unknown) {
-      // Terminal `await` on an update/delete with no .select().
-      if (op !== 'select' && matches()) {
-        h.state.writes.push({ table, op, filters: [...filters] });
-      }
-      const data = op === 'select' ? null : matches() ? [h.state.row] : [];
-      return Promise.resolve({ data, error: null }).then(resolve);
-    },
-  };
-  return api;
-}
-
-vi.mock('@/lib/automations/admin-client', () => ({
-  supabaseAdmin: () => ({
-    from: (table: string) => ({
-      select: () => chain(table, 'select'),
-      update: () => chain(table, 'update'),
-      delete: () => chain(table, 'delete'),
-      insert: (row: Record<string, unknown>) => {
-        h.state.writes.push({
-          table,
-          op: 'insert',
-          filters: Object.entries(row),
-        });
-        return {
-          select: () => ({
-            single: async () => ({
-              data: { ...row, id: 'auto-copy' },
-              error: null,
-            }),
-          }),
-        };
-      },
-    }),
-  }),
-}));
-
 import { GET, PATCH, DELETE } from './route';
 import { POST as DUPLICATE } from './duplicate/route';
 
@@ -153,6 +95,68 @@ const params = Promise.resolve({ id: 'auto-1' });
 beforeEach(() => {
   h.state.writes = [];
   h.state.callerAccountId = 'acc-new';
+  h.query.mockReset();
+  const execSql = async (sql: string, qParams: unknown[] = []) => {
+    if (sql.includes('DELETE FROM public.automations')) {
+      const [id, acct] = qParams as [string, string];
+      const match =
+        h.state.row.id === id && (!acct || h.state.row.account_id === acct);
+      if (match) {
+        h.state.writes.push({
+          table: 'automations',
+          op: 'delete',
+          filters: [
+            ['id', id],
+            ['account_id', acct],
+          ],
+        });
+      }
+      return { rows: match ? [{ id }] : [] };
+    }
+    if (sql.includes('FROM public.automations')) {
+      const [id, acct] = qParams as [string, string];
+      const match =
+        h.state.row.id === id && (!acct || h.state.row.account_id === acct);
+      return { rows: match ? [h.state.row] : [] };
+    }
+    if (sql.includes('UPDATE public.automations')) {
+      const id = qParams[qParams.length - 2] as string;
+      const acct = qParams[qParams.length - 1] as string;
+      const match =
+        h.state.row.id === id && (!acct || h.state.row.account_id === acct);
+      if (match) {
+        h.state.writes.push({
+          table: 'automations',
+          op: 'update',
+          filters: [
+            ['id', id],
+            ['account_id', acct],
+          ],
+        });
+      }
+      return { rows: match ? [h.state.row] : [] };
+    }
+    if (sql.includes('INSERT INTO public.automations')) {
+      const inserted = {
+        id: 'auto-copy',
+        account_id: qParams[0],
+        user_id: qParams[1],
+        name: qParams[2],
+      };
+      h.state.writes.push({
+        table: 'automations',
+        op: 'insert',
+        filters: Object.entries(inserted),
+      });
+      return { rows: [inserted] };
+    }
+    return { rows: [] };
+  };
+  h.query.mockImplementation(execSql);
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (c: { query: typeof execSql }) => Promise<unknown>) =>
+      fn({ query: execSql })
+  );
 });
 
 describe('automations/[id] tenancy (GHSA-xvrq-88hg-44q6)', () => {

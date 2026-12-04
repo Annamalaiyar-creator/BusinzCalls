@@ -2,6 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 let storedConfig: Record<string, unknown> | null = null;
 const getPhoneNumberHealth = vi.fn();
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
 
 vi.mock('@/lib/auth/account', async () => {
   const actual =
@@ -15,15 +22,6 @@ vi.mock('@/lib/auth/account', async () => {
       accountId: 'acct-1',
       role: 'viewer',
       account: { id: 'acct-1', name: 'Acme' },
-      supabase: {
-        from: () => {
-          const b: Record<string, unknown> = {};
-          b.select = () => b;
-          b.eq = () => b;
-          b.maybeSingle = async () => ({ data: storedConfig, error: null });
-          return b;
-        },
-      },
     })),
   };
 });
@@ -40,6 +38,9 @@ import { GET } from './route';
 beforeEach(() => {
   storedConfig = null;
   getPhoneNumberHealth.mockReset();
+  h.query.mockReset().mockImplementation(async () => ({
+    rows: storedConfig ? [storedConfig] : [],
+  }));
 });
 
 describe('GET /api/whatsapp/health', () => {

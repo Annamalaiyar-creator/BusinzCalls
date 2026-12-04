@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -19,7 +20,7 @@ const MAX_MESSAGE_LENGTH = 1000;
 // configured via env vars; otherwise returns 503.
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
 
     const limit = checkRateLimit(`voice-call:${userId}`, RATE_LIMITS.voiceCall);
     if (!limit.success) return rateLimitResponse(limit);
@@ -54,14 +55,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid "voice".' }, { status: 400 });
     }
 
-    // Only numbers already saved as a contact in this account can be called.
-    const { data: contact, error: contactError } = await supabase
-      .from('contacts')
-      .select('id, phone')
-      .eq('id', contactId)
-      .eq('account_id', accountId)
-      .maybeSingle();
-    if (contactError) throw contactError;
+    const { rows: contactRows } = await query<{ id: string; phone: string }>(
+      `SELECT id, phone FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      [contactId, accountId]
+    );
+    const contact = contactRows[0];
     if (!contact) {
       return NextResponse.json(
         { error: 'Contact not found.' },
@@ -86,17 +84,16 @@ export async function POST(request: Request) {
 
     const result = await makeOutboundCall({ to, message, voice });
 
-    // Best-effort log. RLS scopes to the caller's account.
-    const { error: logError } = await supabase.from('voice_calls').insert({
-      account_id: accountId,
-      initiated_by: userId,
-      contact_id: contact.id,
-      to_number: to,
-      message,
-      provider_call_sid: result.sid,
-      status: result.status,
-    });
-    if (logError) console.error('[voice/call] failed to log call:', logError);
+    try {
+      await query(
+        `INSERT INTO public.voice_calls (
+           account_id, initiated_by, contact_id, to_number, message, provider_call_sid, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [accountId, userId, contact.id, to, message, result.sid, result.status]
+      );
+    } catch (logError) {
+      console.error('[voice/call] failed to log call:', logError);
+    }
 
     return NextResponse.json({ success: true, ...result });
   } catch (error) {

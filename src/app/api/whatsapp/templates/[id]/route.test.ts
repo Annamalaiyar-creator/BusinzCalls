@@ -32,69 +32,61 @@ let templateRow: Record<string, unknown> = TEMPLATE;
 const templateUpdates: Record<string, unknown>[] = [];
 let templateDeletes = 0;
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: callerRole },
-            error: null,
-          };
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null };
-        case 'message_templates':
-          return { data: templateRow, error: null };
-        case 'whatsapp_config':
-          return {
-            data: {
-              id: 'cfg-1',
-              account_id: 'acct-1',
-              phone_number_id: 'PNID-1',
-              waba_id: 'WABA-1',
-              access_token: 'enc-token',
-            },
-            error: null,
-          };
-        default:
-          return { data: null, error: null };
-      }
-    };
-
-    const b: Record<string, unknown> = {};
-    const chain = () => b;
-    for (const m of ['select', 'eq', 'in', 'order', 'limit'])
-      b[m] = vi.fn(chain);
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      if (table === 'message_templates') templateUpdates.push(patch);
-      return b;
-    });
-    b.delete = vi.fn(() => {
-      if (table === 'message_templates') templateDeletes += 1;
-      return b;
-    });
-    b.single = vi.fn(async () => result());
-    b.maybeSingle = vi.fn(async () => result());
-    b.then = (resolve: (v: unknown) => unknown) => resolve(result());
-    return b;
-  }
-
-  return {
-    auth: {
-      getUser: vi.fn(async () => ({
-        data: { user: { id: 'user-1' } },
-        error: null,
-      })),
-    },
-    from: vi.fn((table: string) => builder(table)),
-  };
-}
-
-let supabaseMock = makeSupabaseMock();
-
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => supabaseMock),
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
 }));
+
+vi.mock('@/lib/auth/session', () => ({
+  getActiveNativeSession: vi.fn(async () => ({ userId: 'user-1' })),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
+function setupSqlMock() {
+  h.query.mockReset();
+  h.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.profiles')) {
+      return { rows: [{ account_id: 'acct-1', account_role: callerRole }] };
+    }
+    if (sql.includes('FROM public.accounts')) {
+      return { rows: [{ id: 'acct-1', name: 'Acme' }] };
+    }
+    if (sql.includes('FROM public.whatsapp_config')) {
+      return {
+        rows: [
+          {
+            id: 'cfg-1',
+            account_id: 'acct-1',
+            phone_number_id: 'PNID-1',
+            waba_id: 'WABA-1',
+            access_token: 'enc-token',
+          },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.message_templates')) {
+      return { rows: templateRow ? [templateRow] : [] };
+    }
+    if (sql.includes('UPDATE public.message_templates')) {
+      const patch: Record<string, unknown> = {};
+      if (sql.includes('category = $1')) {
+        patch.category = params[0];
+        patch.status = 'PENDING';
+      } else {
+        patch.submission_error = params[0];
+      }
+      templateUpdates.push(patch);
+      return { rows: [{ ...templateRow, ...patch }] };
+    }
+    if (sql.includes('DELETE FROM public.message_templates')) {
+      templateDeletes += 1;
+      return { rows: [] };
+    }
+    return { rows: [] };
+  });
+}
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: vi.fn(() => 'plaintext-token'),
@@ -140,7 +132,7 @@ beforeEach(() => {
   templateDeletes = 0;
   callerRole = 'admin';
   templateRow = TEMPLATE;
-  supabaseMock = makeSupabaseMock();
+  setupSqlMock();
   meta.editMessageTemplate.mockClear();
   meta.deleteMessageTemplate.mockClear();
 });

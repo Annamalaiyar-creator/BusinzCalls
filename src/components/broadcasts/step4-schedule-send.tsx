@@ -1,8 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { countAudience, type AudienceConfig } from '@/lib/broadcast-audience';
-import { createClient } from '@/lib/supabase/client';
+import type { AudienceConfig } from '@/lib/broadcast-audience';
 import { MessageTemplate } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -50,7 +49,15 @@ export function Step4ScheduleSend({
     async function calculateReach() {
       setLoadingReach(true);
       try {
-        setEstimatedReach((await countAudience(createClient(), audience)) ?? 0);
+        const res = await fetch('/api/whatsapp/broadcast/audience', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'count', audience }),
+        });
+        const data = res.ok
+          ? ((await res.json()) as { count?: number | null })
+          : { count: 0 };
+        setEstimatedReach(data.count ?? 0);
       } catch {
         setEstimatedReach(0);
       } finally {

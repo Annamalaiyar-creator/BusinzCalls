@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { formatCurrency } from '@/lib/currency';
-import { ratio, type DashboardOverview } from '@/lib/dashboard/overview';
+import { ratio, type DashboardOverview } from '@/lib/dashboard/overview-utils';
 import { EmptyState } from './empty-state';
 import { Skeleton } from './skeleton';
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -12,28 +13,17 @@ import { generateReply } from '@/lib/ai/generate';
 import { buildSystemPrompt } from '@/lib/ai/defaults';
 import { latestUserMessage } from '@/lib/ai/query';
 import { logAiUsage } from '@/lib/ai/usage';
-import { supabaseAdmin } from '@/lib/ai/admin-client';
 import { AiError } from '@/lib/ai/types';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-/**
- * POST /api/ai/draft  (agent+)
- *
- * Body: { conversation_id }
- * Returns: { draft } — a suggested reply for the agent to edit + send.
- *
- * Uses the account's configured provider/key (BYO). Read-only: it never
- * sends or stores anything, just hands text back to the composer.
- */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft);
     if (!userLimit.success) return rateLimitResponse(userLimit);
-    // Also cap the whole team's draws on the shared BYO provider key.
     const accountLimit = checkRateLimit(
       `ai-draft-acct:${accountId}`,
       RATE_LIMITS.aiDraftAccount
@@ -52,20 +42,21 @@ export async function POST(request: Request) {
       );
     }
 
-    // RLS scopes the SSR client to the caller's account, so a missing
-    // row means "not yours / not found" either way.
-    const { data: conversation, error: convErr } = await supabase
-      .from('conversations')
-      .select('id')
-      .eq('id', conversationId)
-      .maybeSingle();
-    if (convErr) {
+    let conversation: { id: string } | undefined;
+    try {
+      const res = await query<{ id: string }>(
+        `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [conversationId, accountId]
+      );
+      conversation = res.rows[0];
+    } catch (convErr) {
       console.error('[ai/draft] conversation lookup error:', convErr);
       return NextResponse.json(
         { error: t('common.failedToLoadConversation') },
         { status: 500 }
       );
     }
+
     if (!conversation) {
       return NextResponse.json(
         { error: t('common.conversationNotFound') },
@@ -73,8 +64,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const config = await loadAiConfig(supabase, accountId).catch((err) => {
-      // Decrypt failure — surface distinctly from "not configured".
+    const config = await loadAiConfig(accountId).catch((err) => {
       console.error('[ai/draft] loadAiConfig error:', err);
       throw new AiError(t('ai.storedKeyUndecryptable'), {
         code: 'key_decrypt_failed',
@@ -91,9 +81,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const messages = await buildConversationContext(supabase, conversationId);
-    // Nothing to draft from — a brand-new thread with no customer text
-    // would otherwise produce a nonsensical reply-to-nothing.
+    const messages = await buildConversationContext(conversationId);
     if (messages.length === 0) {
       return NextResponse.json(
         {
@@ -104,10 +92,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Ground the draft in the account's knowledge base (best-effort —
-    // returns [] when there's no KB or retrieval fails).
     const knowledge = await retrieveKnowledge(
-      supabase,
       accountId,
       config,
       latestUserMessage(messages)
@@ -125,25 +110,14 @@ export async function POST(request: Request) {
       messages,
     });
 
-    // Record spend on the account's BYO key. Best-effort + via the
-    // service role (the log has no `authenticated` INSERT policy). This
-    // must not fail or delay the draft the agent is waiting on, so:
-    //  - the whole thing is wrapped (constructing the admin client throws
-    //    if the service-role key is unset — that must not 500 the draft);
-    //  - it's fire-and-forget (`void`), not awaited, so the response
-    //    isn't held for a DB round-trip.
-    try {
-      void logAiUsage(supabaseAdmin(), {
-        accountId,
-        conversationId,
-        mode: 'draft',
-        provider: config.provider,
-        model: config.model,
-        usage,
-      });
-    } catch (logErr) {
-      console.error('[ai/draft] usage log skipped:', logErr);
-    }
+    void logAiUsage({
+      accountId,
+      conversationId,
+      mode: 'draft',
+      provider: config.provider,
+      model: config.model,
+      usage,
+    });
 
     return NextResponse.json({ draft: text });
   } catch (err) {

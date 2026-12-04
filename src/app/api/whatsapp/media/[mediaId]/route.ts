@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
@@ -13,7 +14,7 @@ import { mediaProxyHeaders } from '@/lib/media/proxy-response-headers';
 const t = getT('Api');
 
 export async function GET(
-  request: Request,
+  _request: Request,
   { params }: { params: Promise<{ mediaId: string }> }
 ) {
   try {
@@ -26,51 +27,23 @@ export async function GET(
       );
     }
 
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: t('common.unauthorized') },
-        { status: 401 }
-      );
-    }
+    const { accountId, userId } = await getCurrentAccount();
 
     const limit = checkRateLimit(
-      `whatsapp-media:${user.id}`,
+      `whatsapp-media:${userId}`,
       RATE_LIMITS.whatsappMedia
     );
     if (!limit.success) return rateLimitResponse(limit);
 
-    // Resolve the caller's account_id — whatsapp_config is one-per-
-    // account post-multi-user, so a teammate fetching media for a
-    // conversation in the shared inbox needs the account's config,
-    // not their personal (non-existent) row.
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('account_id')
-      .eq('user_id', user.id)
-      .maybeSingle();
-    const accountId = profile?.account_id as string | undefined;
-    if (!accountId) {
-      return NextResponse.json(
-        { error: t('common.profileNotLinked') },
-        { status: 403 }
-      );
-    }
-
-    // Fetch and decrypt WhatsApp config
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('account_id', accountId)
-      .single();
-
-    if (configError || !config) {
+    const { rows } = await query<{ access_token: string }>(
+      `SELECT access_token FROM public.whatsapp_config
+       WHERE account_id = $1
+       ORDER BY is_default DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const config = rows[0];
+    if (!config) {
       return NextResponse.json(
         { error: t('common.whatsappNotConfigured') },
         { status: 400 }
@@ -78,11 +51,7 @@ export async function GET(
     }
 
     const accessToken = decrypt(config.access_token);
-
-    // Get the download URL from Meta
     const mediaInfo = await getMediaUrl({ mediaId, accessToken });
-
-    // Download the binary data
     const { buffer, contentType } = await downloadMedia({
       downloadUrl: mediaInfo.url,
       accessToken,
@@ -93,6 +62,12 @@ export async function GET(
       headers: mediaProxyHeaders(mediaId, contentType || mediaInfo.mimeType),
     });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.name === 'UnauthorizedError' || error.name === 'ForbiddenError')
+    ) {
+      return toErrorResponse(error);
+    }
     console.error('Error in WhatsApp media GET:', error);
     return NextResponse.json(
       { error: t('media.fetchFailed') },

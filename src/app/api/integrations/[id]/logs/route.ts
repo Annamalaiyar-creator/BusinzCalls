@@ -1,30 +1,37 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { supabase, accountId } = await requireRole('agent');
+    const { accountId } = await requireRole('agent');
     const { id } = await params;
-    const { data: integration } = await supabase
-      .from('integrations')
-      .select('id')
-      .eq('id', id)
-      .eq('account_id', accountId)
-      .maybeSingle();
-    if (!integration)
+
+    const { rows: intRows } = await query<{ id: string }>(
+      `SELECT id FROM public.integrations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      [id, accountId]
+    );
+    if (intRows.length === 0)
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
-    const { data, error } = await supabase
-      .from('integration_sync_logs')
-      .select('*')
-      .eq('integration_id', id)
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ logs: data ?? [] });
+
+    try {
+      const { rows } = await query(
+        `SELECT * FROM public.integration_sync_logs
+         WHERE integration_id = $1 AND account_id = $2
+         ORDER BY created_at DESC
+         LIMIT 50`,
+        [id, accountId]
+      );
+      return NextResponse.json({ logs: rows });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 }
+      );
+    }
   } catch (err) {
     return toErrorResponse(err);
   }

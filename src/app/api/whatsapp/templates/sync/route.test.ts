@@ -4,89 +4,64 @@ const templateUpdates: { patch: Record<string, unknown>; id: unknown }[] = [];
 const templateInserts: Record<string, unknown>[] = [];
 let localTemplates: { id: string }[] = [];
 
-function makeSupabaseMock() {
-  function builder(table: string) {
-    const filters: [string, unknown][] = [];
-    let pendingUpdate: Record<string, unknown> | null = null;
-
-    const result = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: 'admin' },
-            error: null,
-          };
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null };
-        case 'whatsapp_config':
-          return {
-            data: {
-              id: 'cfg-1',
-              account_id: 'acct-1',
-              waba_id: 'WABA-1',
-              access_token: 'enc',
-            },
-            error: null,
-          };
-        case 'message_templates':
-          return { data: localTemplates, error: null };
-        default:
-          return { data: null, error: null };
-      }
-    };
-
-    const b: Record<string, unknown> = {};
-    const chain = () => b;
-    for (const m of ['select', 'order', 'limit']) b[m] = vi.fn(chain);
-    b.eq = vi.fn((column: string, value: unknown) => {
-      filters.push([column, value]);
-      if (pendingUpdate && column === 'id') {
-        templateUpdates.push({ patch: pendingUpdate, id: value });
-      }
-      return b;
-    });
-    b.update = vi.fn((patch: Record<string, unknown>) => {
-      pendingUpdate = patch;
-      return b;
-    });
-    b.insert = vi.fn((row: Record<string, unknown>) => {
-      if (table === 'message_templates') templateInserts.push(row);
-      return b;
-    });
-    b.single = vi.fn(async () => result());
-    b.maybeSingle = vi.fn(async () => {
-      if (table === 'message_templates') {
-        return localTemplates.length > 1
-          ? { data: null, error: { message: 'multiple rows returned' } }
-          : { data: localTemplates[0] ?? null, error: null };
-      }
-      return result();
-    });
-    b.then = (resolve: (v: unknown) => unknown) =>
-      resolve(
-        pendingUpdate || table !== 'message_templates'
-          ? { data: null, error: null }
-          : result()
-      );
-    return b;
-  }
-
-  return {
-    auth: {
-      getUser: vi.fn(async () => ({
-        data: { user: { id: 'syncing-admin' } },
-        error: null,
-      })),
-    },
-    from: vi.fn((table: string) => builder(table)),
-  };
-}
-
-let supabaseMock = makeSupabaseMock();
-
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => supabaseMock),
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
 }));
+
+vi.mock('@/lib/auth/session', () => ({
+  getActiveNativeSession: vi.fn(async () => ({ userId: 'syncing-admin' })),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
+function setupSqlMock() {
+  h.query.mockReset();
+  h.query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.profiles')) {
+      return { rows: [{ account_id: 'acct-1', account_role: 'admin' }] };
+    }
+    if (sql.includes('FROM public.accounts')) {
+      return { rows: [{ id: 'acct-1', name: 'Acme' }] };
+    }
+    if (sql.includes('FROM public.whatsapp_config')) {
+      return {
+        rows: [
+          {
+            id: 'cfg-1',
+            account_id: 'acct-1',
+            waba_id: 'WABA-1',
+            access_token: 'enc',
+          },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.message_templates')) {
+      return { rows: localTemplates };
+    }
+    if (sql.includes('UPDATE public.message_templates')) {
+      templateUpdates.push({
+        id: params[12],
+        patch: {
+          account_id: params[13],
+          meta_template_id: params[9],
+          status: params[8],
+        },
+      });
+      return { rows: [] };
+    }
+    if (sql.includes('INSERT INTO public.message_templates')) {
+      templateInserts.push({
+        account_id: params[0],
+        user_id: params[1],
+        name: params[2],
+      });
+      return { rows: [] };
+    }
+    return { rows: [] };
+  });
+}
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: vi.fn(() => 'plaintext-token'),
@@ -111,7 +86,7 @@ beforeEach(() => {
   templateUpdates.length = 0;
   templateInserts.length = 0;
   localTemplates = [];
-  supabaseMock = makeSupabaseMock();
+  setupSqlMock();
   vi.stubGlobal(
     'fetch',
     vi.fn(

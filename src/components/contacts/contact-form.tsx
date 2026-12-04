@@ -7,11 +7,10 @@ import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag } from '@/types';
 import {
-  findExistingContact,
   isExactMatch,
   isUniqueViolation,
   type ExistingContact,
-} from '@/lib/contacts/dedupe';
+} from '@/lib/contacts/dedupe-utils';
 import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
 import {
   Dialog,
@@ -95,7 +94,13 @@ export function ContactForm({
     }
     setCheckingDup(true);
     try {
-      const existing = await findExistingContact(supabase, accountId, value);
+      const res = await fetch(
+        `/api/contacts/lookup?phone=${encodeURIComponent(value)}`
+      );
+      const data = res.ok
+        ? ((await res.json()) as { contact?: ExistingContact | null })
+        : { contact: null };
+      const existing = data.contact ?? null;
       setDupMatch(
         existing
           ? { contact: existing, exact: isExactMatch(existing, value) }
@@ -219,11 +224,13 @@ export function ContactForm({
       if (isUniqueViolation(err)) {
         toast.error(t('toastConflict'));
         if (!isEdit && accountId) {
-          const existing = await findExistingContact(
-            supabase,
-            accountId,
-            phone.trim()
+          const res = await fetch(
+            `/api/contacts/lookup?phone=${encodeURIComponent(phone.trim())}`
           );
+          const data = res.ok
+            ? ((await res.json()) as { contact?: ExistingContact | null })
+            : { contact: null };
+          const existing = data.contact ?? null;
           if (existing) setDupMatch({ contact: existing, exact: true });
         }
         return;

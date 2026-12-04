@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
 
 import {
   renderTemplateBody,
@@ -9,6 +16,10 @@ import {
   templateHeaderMediaUrl,
 } from './template-body';
 import type { MessageTemplate } from '@/types';
+
+beforeEach(() => {
+  h.query.mockReset();
+});
 
 function row(over: Partial<MessageTemplate>): MessageTemplate {
   return {
@@ -23,26 +34,6 @@ function row(over: Partial<MessageTemplate>): MessageTemplate {
   } as MessageTemplate;
 }
 
-/**
- * Minimal `from().select().eq().eq()` thenable — the same surface
- * resolveTemplateRow uses. Records the filters so a test can assert
- * the lookup is account-scoped.
- */
-function dbReturning(
-  rows: unknown[],
-  filters: Record<string, unknown> = {}
-): SupabaseClient {
-  const builder = {
-    select: () => builder,
-    eq: (col: string, val: unknown) => {
-      filters[col] = val;
-      return builder;
-    },
-    then: (resolve: (r: { data: unknown[] }) => unknown) =>
-      resolve({ data: rows }),
-  };
-  return { from: () => builder } as unknown as SupabaseClient;
-}
 
 describe('renderTemplateBody', () => {
   it('substitutes positional placeholders', () => {
@@ -103,95 +94,64 @@ describe('templateBodyParams', () => {
 
 describe('resolveTemplateRow', () => {
   it('scopes the lookup to the account and template name', async () => {
-    const filters: Record<string, unknown> = {};
-    await resolveTemplateRow(
-      dbReturning([row({})], filters),
-      'acct-1',
-      'order_update',
-      'en_US'
-    );
-    expect(filters).toEqual({ account_id: 'acct-1', name: 'order_update' });
+    h.query.mockResolvedValueOnce({ rows: [row({})] });
+    await resolveTemplateRow('acct-1', 'order_update', 'en_US');
+    expect(h.query).toHaveBeenCalledTimes(1);
+    expect(h.query.mock.calls[0][1]).toEqual(['acct-1', 'order_update']);
   });
 
   it("matches a synced 'en' row when the caller asks for 'en_US' (#483)", async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([row({ language: 'en' })]),
-      'acct-1',
-      'order_update',
-      'en_US'
-    );
+    h.query.mockResolvedValueOnce({ rows: [row({ language: 'en' })] });
+    const resolved = await resolveTemplateRow('acct-1', 'order_update', 'en_US');
     expect(resolved.row?.language).toBe('en');
-    // Caller pinned a language — that is what Meta is sent.
     expect(resolved.language).toBe('en_US');
   });
 
   it("resolves a bare 'en' row when the caller omits the language, and sends 'en'", async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([row({ language: 'en' })]),
-      'acct-1',
-      'order_update',
-      null
-    );
+    h.query.mockResolvedValueOnce({ rows: [row({ language: 'en' })] });
+    const resolved = await resolveTemplateRow('acct-1', 'order_update', null);
     expect(resolved.row?.language).toBe('en');
-    // The old code pinned 'en_US' here, which Meta rejects as a
-    // missing translation.
     expect(resolved.language).toBe('en');
   });
 
   it('prefers an exact language match over a base-language sibling', async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([
-        row({ id: 'a', language: 'en' }),
-        row({ id: 'b', language: 'en_GB' }),
-      ]),
-      'acct-1',
-      'order_update',
-      'en_GB'
-    );
+    h.query.mockResolvedValueOnce({
+      rows: [row({ id: 'a', language: 'en' }), row({ id: 'b', language: 'en_GB' })],
+    });
+    const resolved = await resolveTemplateRow('acct-1', 'order_update', 'en_GB');
     expect(resolved.row?.id).toBe('b');
   });
 
   it('prefers en_US then en when no language is requested', async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([
+    h.query.mockResolvedValueOnce({
+      rows: [
         row({ id: 'es', language: 'es' }),
         row({ id: 'us', language: 'en_US' }),
         row({ id: 'en', language: 'en' }),
-      ]),
-      'acct-1',
-      'order_update'
-    );
+      ],
+    });
+    const resolved = await resolveTemplateRow('acct-1', 'order_update');
     expect(resolved.row?.id).toBe('us');
   });
 
   it('returns no row when the account has none, keeping the requested language', async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([]),
-      'acct-1',
-      'missing',
-      'fr'
-    );
+    h.query.mockResolvedValueOnce({ rows: [] });
+    const resolved = await resolveTemplateRow('acct-1', 'missing', 'fr');
     expect(resolved).toEqual({ row: null, malformed: false, language: 'fr' });
   });
 
   it('reports a row that matched by name but fails the shape guard', async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([{ id: 'tpl-1', language: 'en_US' /* no body_text */ }]),
-      'acct-1',
-      'order_update',
-      'en_US'
-    );
+    h.query.mockResolvedValueOnce({
+      rows: [{ id: 'tpl-1', language: 'en_US' /* no body_text */ }],
+    });
+    const resolved = await resolveTemplateRow('acct-1', 'order_update', 'en_US');
     expect(resolved.malformed).toBe(true);
     expect(resolved.row).toBeNull();
   });
 
   it('sends the caller-pinned language even when no local row matches it', async () => {
-    const resolved = await resolveTemplateRow(
-      dbReturning([row({ language: 'es' })]),
-      'acct-1',
-      'order_update',
-      'de'
-    );
+    h.query.mockResolvedValueOnce({ rows: [row({ language: 'es' })] });
+    const resolved = await resolveTemplateRow('acct-1', 'order_update', 'de');
     expect(resolved.row).toBeNull();
     expect(resolved.language).toBe('de');
   });

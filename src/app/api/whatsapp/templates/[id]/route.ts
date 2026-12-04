@@ -5,6 +5,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
   deleteMessageTemplate,
@@ -78,7 +79,7 @@ export async function PATCH(
     }
     // Editing a template pushes a component replacement to Meta before
     // anything is written locally, so the role has to be checked here.
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
@@ -98,13 +99,22 @@ export async function PATCH(
 
     // RLS handles ownership, but we need the existing row to read
     // meta_template_id and status — fetch explicitly.
-    const { data: existing, error: lookupErr } = await supabase
-      .from('message_templates')
-      .select('id, name, status, category, meta_template_id, language')
-      .eq('id', id)
-      .eq('account_id', accountId)
-      .maybeSingle();
-    if (lookupErr || !existing) {
+    const { rows: existingRows } = await query<{
+      id: string;
+      name: string;
+      status: string;
+      category: string;
+      meta_template_id: string | null;
+      language: string;
+    }>(
+      `SELECT id, name, status, category, meta_template_id, language
+       FROM public.message_templates
+       WHERE id = $1 AND account_id = $2
+       LIMIT 1`,
+      [id, accountId]
+    );
+    const existing = existingRows[0];
+    if (!existing) {
       return NextResponse.json(
         { error: t('templates.notFound') },
         { status: 404 }
@@ -161,12 +171,16 @@ export async function PATCH(
     }
 
     if (!isDryRun()) {
-      const { data: config, error: configError } = await supabase
-        .from('whatsapp_config')
-        .select('*')
-        .eq('account_id', accountId)
-        .single();
-      if (configError || !config) {
+      const { rows: configs } = await query<{ access_token: string }>(
+        `SELECT access_token
+         FROM public.whatsapp_config
+         WHERE account_id = $1
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [accountId]
+      );
+      const config = configs[0];
+      if (!config) {
         return NextResponse.json(
           { error: t('common.whatsappNotConfiguredDot') },
           { status: 400 }
@@ -202,45 +216,59 @@ export async function PATCH(
       } catch (e) {
         const message =
           e instanceof Error ? e.message : t('templates.metaEditFailed');
-        await supabase
-          .from('message_templates')
-          .update({
-            submission_error: message,
-            last_submitted_at: new Date().toISOString(),
-          })
-          .eq('id', id)
-          .eq('account_id', accountId);
+        await query(
+          `UPDATE public.message_templates
+           SET submission_error = $1, last_submitted_at = $2
+           WHERE id = $3 AND account_id = $4`,
+          [message, new Date().toISOString(), id, accountId]
+        );
         return NextResponse.json({ error: message }, { status: 502 });
       }
     }
 
     // Meta accepted the edit — status flips back to PENDING for review.
-    const { data: row, error: updErr } = await supabase
-      .from('message_templates')
-      .update({
-        category: payload.category,
-        header_type: payload.header_type ?? null,
-        header_content: payload.header_content ?? null,
-        header_media_url: payload.header_media_url ?? null,
-        header_handle: payload.header_handle ?? null,
-        body_text: payload.body_text,
-        footer_text: payload.footer_text ?? null,
-        buttons: payload.buttons ?? null,
-        sample_values: payload.sample_values ?? null,
-        status: 'PENDING',
-        submission_error: null,
-        rejection_reason: null,
-        last_submitted_at: new Date().toISOString(),
-      })
-      .eq('id', id)
-      .eq('account_id', accountId)
-      .select()
-      .single();
-
-    if (updErr) {
+    let row: Record<string, unknown> | undefined;
+    try {
+      const { rows: updatedRows } = await query<Record<string, unknown>>(
+        `UPDATE public.message_templates
+         SET category = $1,
+             header_type = $2,
+             header_content = $3,
+             header_media_url = $4,
+             header_handle = $5,
+             body_text = $6,
+             footer_text = $7,
+             buttons = $8::jsonb,
+             sample_values = $9::jsonb,
+             status = 'PENDING',
+             submission_error = NULL,
+             rejection_reason = NULL,
+             last_submitted_at = $10,
+             updated_at = NOW()
+         WHERE id = $11 AND account_id = $12
+         RETURNING *`,
+        [
+          payload.category,
+          payload.header_type ?? null,
+          payload.header_content ?? null,
+          payload.header_media_url ?? null,
+          payload.header_handle ?? null,
+          payload.body_text,
+          payload.footer_text ?? null,
+          payload.buttons ? JSON.stringify(payload.buttons) : null,
+          payload.sample_values ? JSON.stringify(payload.sample_values) : null,
+          new Date().toISOString(),
+          id,
+          accountId,
+        ]
+      );
+      row = updatedRows[0];
+    } catch (updErr) {
       return NextResponse.json(
         {
-          error: t('templates.editedSaveFailed', { message: updErr.message }),
+          error: t('templates.editedSaveFailed', {
+            message: updErr instanceof Error ? updErr.message : String(updErr),
+          }),
         },
         { status: 500 }
       );
@@ -280,7 +308,7 @@ export async function DELETE(
     }
     // Deleting removes the template on Meta first; same reasoning as
     // the PATCH handler above.
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
@@ -288,13 +316,19 @@ export async function DELETE(
     );
     if (!limit.success) return rateLimitResponse(limit);
 
-    const { data: existing, error: lookupErr } = await supabase
-      .from('message_templates')
-      .select('id, name, meta_template_id')
-      .eq('id', id)
-      .eq('account_id', accountId)
-      .maybeSingle();
-    if (lookupErr || !existing) {
+    const { rows: existingRows } = await query<{
+      id: string;
+      name: string;
+      meta_template_id: string | null;
+    }>(
+      `SELECT id, name, meta_template_id
+       FROM public.message_templates
+       WHERE id = $1 AND account_id = $2
+       LIMIT 1`,
+      [id, accountId]
+    );
+    const existing = existingRows[0];
+    if (!existing) {
       return NextResponse.json(
         { error: t('templates.notFound') },
         { status: 404 }
@@ -302,12 +336,19 @@ export async function DELETE(
     }
 
     if (existing.meta_template_id && !isDryRun()) {
-      const { data: config, error: configError } = await supabase
-        .from('whatsapp_config')
-        .select('*')
-        .eq('account_id', accountId)
-        .single();
-      if (configError || !config || !config.waba_id) {
+      const { rows: configs } = await query<{
+        waba_id: string | null;
+        access_token: string;
+      }>(
+        `SELECT waba_id, access_token
+         FROM public.whatsapp_config
+         WHERE account_id = $1
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [accountId]
+      );
+      const config = configs[0];
+      if (!config || !config.waba_id) {
         return NextResponse.json(
           { error: t('templates.notConfiguredDelete') },
           { status: 400 }
@@ -328,15 +369,17 @@ export async function DELETE(
       }
     }
 
-    const { error: delErr } = await supabase
-      .from('message_templates')
-      .delete()
-      .eq('id', id)
-      .eq('account_id', accountId);
-    if (delErr) {
+    try {
+      await query(
+        `DELETE FROM public.message_templates WHERE id = $1 AND account_id = $2`,
+        [id, accountId]
+      );
+    } catch (delErr) {
       return NextResponse.json(
         {
-          error: t('templates.deletedLocalFailed', { message: delErr.message }),
+          error: t('templates.deletedLocalFailed', {
+            message: delErr instanceof Error ? delErr.message : String(delErr),
+          }),
         },
         { status: 500 }
       );

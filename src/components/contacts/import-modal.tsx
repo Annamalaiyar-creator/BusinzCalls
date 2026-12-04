@@ -7,16 +7,12 @@ import {
   dedupeByPhone,
   isUniqueViolation,
   normalizeKey,
-} from '@/lib/contacts/dedupe';
+} from '@/lib/contacts/dedupe-utils';
 import {
   parseContactCsv,
   type ParsedContactRow,
 } from '@/lib/contacts/parse-contact-csv';
-import {
-  assignImportedContactTags,
-  resolveImportTagIds,
-  type ContactTagAssignment,
-} from '@/lib/contacts/resolve-import-tags';
+import type { ContactTagAssignment } from '@/lib/contacts/resolve-import-tags';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import {
@@ -264,12 +260,22 @@ export function ImportModal({
       let tagIdByKey = new Map<string, string>();
       let skippedNames: string[] = [];
       if (allTagNames.length > 0) {
-        ({ tagIdByKey, skippedNames } = await resolveImportTagIds(supabase, {
-          accountId,
-          userId: user.id,
-          tagNames: allTagNames,
-          canCreateTags: canEditSettings,
-        }));
+        const res = await fetch('/api/contacts/import-tags', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'resolve',
+            tagNames: allTagNames,
+          }),
+        });
+        if (res.ok) {
+          const resolved = (await res.json()) as {
+            tagIdEntries?: [string, string][];
+            skippedNames?: string[];
+          };
+          tagIdByKey = new Map(resolved.tagIdEntries ?? []);
+          skippedNames = resolved.skippedNames ?? [];
+        }
       }
 
       const tagAssignments: ContactTagAssignment[] = [];
@@ -358,11 +364,18 @@ export function ImportModal({
       //    not mask a successful contact import.
       let tagsAssigned = 0;
       try {
-        tagsAssigned = await assignImportedContactTags(
-          supabase,
-          tagAssignments,
-          tagIdByKey
-        );
+        const res = await fetch('/api/contacts/import-tags', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'assign',
+            assignments: tagAssignments,
+            tagIdEntries: Array.from(tagIdByKey.entries()),
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as { assigned?: number };
+        tagsAssigned = data.assigned ?? 0;
       } catch {
         toast.warning(t('toastTagsWarning'));
       }

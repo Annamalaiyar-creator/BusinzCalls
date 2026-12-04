@@ -1,31 +1,25 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ eqCalls: [] as [string, unknown][] }));
+const mocks = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
 
-function fakeSupabase() {
-  const builder: Record<string, unknown> = {
-    select: () => builder,
-    eq: (column: string, value: unknown) => {
-      mocks.eqCalls.push([column, value]);
-      return builder;
-    },
-    or: () => builder,
-    order: () => builder,
-    limit: () => builder,
-    then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
-      resolve({ data: [], error: null }),
-  };
-  return { from: () => builder };
-}
+vi.mock('@/lib/db/pool', () => ({
+  query: mocks.query,
+}));
 
 vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({
-    supabase: fakeSupabase(),
     accountId: 'account-1',
   })),
 }));
 
 import { GET } from './route';
+
+beforeEach(() => {
+  mocks.query.mockReset();
+  mocks.query.mockResolvedValue({ rows: [] });
+});
 
 describe('GET /api/v1/conversations', () => {
   it('rejects a non-UUID contact_id with 400 bad_request', async () => {
@@ -43,6 +37,7 @@ describe('GET /api/v1/conversations', () => {
       new Request(`https://x.test/api/v1/conversations?contact_id=${contactId}`)
     );
     expect(res.status).toBe(200);
-    expect(mocks.eqCalls).toContainEqual(['contact_id', contactId]);
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.query.mock.calls[0][1]).toContain(contactId);
   });
 });

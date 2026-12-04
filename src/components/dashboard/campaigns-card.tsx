@@ -14,7 +14,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import { ratio, type DashboardOverview } from '@/lib/dashboard/overview';
+import { ratio, type DashboardOverview } from '@/lib/dashboard/overview-utils';
 import { cn } from '@/lib/utils';
 import { Skeleton } from './skeleton';
 import { useFormatDuration } from './use-format-duration';

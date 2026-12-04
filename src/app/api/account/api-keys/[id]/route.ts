@@ -15,6 +15,7 @@
 import { NextResponse } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -39,20 +40,17 @@ export async function DELETE(
 
     const { id } = await params;
 
-    // Scope the update by account_id as well as id so an admin can
-    // never revoke another account's key by guessing a UUID. (RLS
-    // already enforces this; the explicit filter is belt-and-braces
-    // and makes the "0 rows updated → 404" path precise.)
-    const { data, error } = await ctx.supabase
-      .from('api_keys')
-      .update({ revoked_at: new Date().toISOString() })
-      .eq('id', id)
-      .eq('account_id', ctx.accountId)
-      .is('revoked_at', null)
-      .select('id')
-      .maybeSingle();
-
-    if (error) {
+    let data: { id: string } | undefined;
+    try {
+      const res = await query<{ id: string }>(
+        `UPDATE public.api_keys
+         SET revoked_at = now()
+         WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
+         RETURNING id`,
+        [id, ctx.accountId]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[DELETE /api/account/api-keys/[id]] error:', error);
       return NextResponse.json(
         { error: t('account.apiKeys.revokeFailed') },

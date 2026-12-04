@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { query } from '@/lib/db/pool';
 
 const META_TEST_PHONE_IDS = new Set(['123456123', '123456789', '0']);
 
@@ -116,28 +116,26 @@ export interface WebhookLogInsert {
  * logging failures cannot disrupt Meta webhook acknowledgements.
  */
 export async function recordWebhookLog(
-  db: SupabaseClient,
   entry: WebhookLogInsert
 ): Promise<void> {
   try {
-    const table = db.from('whatsapp_webhook_logs') as unknown as {
-      insert?: (row: Record<string, unknown>) => Promise<{ error?: { message?: string } | null }>;
-    };
-    if (!table || typeof table.insert !== 'function') return;
-    const result = await table.insert({
-      account_id: entry.accountId,
-      phone_number_id: entry.phoneNumberId ?? null,
-      field: entry.field,
-      api_version: entry.apiVersion ?? null,
-      event_type: entry.eventType,
-      is_test: entry.isTest,
-      is_dry_run: entry.isDryRun,
-      status: entry.status,
-      summary: entry.summary,
-    });
-    if (result?.error) {
-      console.debug('[webhook-logs] failed to insert log:', result.error.message);
-    }
+    await query(
+      `INSERT INTO public.whatsapp_webhook_logs (
+         account_id, phone_number_id, field, api_version,
+         event_type, is_test, is_dry_run, status, summary
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+      [
+        entry.accountId ?? null,
+        entry.phoneNumberId ?? null,
+        entry.field,
+        entry.apiVersion ?? null,
+        entry.eventType,
+        entry.isTest,
+        entry.isDryRun,
+        entry.status,
+        JSON.stringify(entry.summary ?? {}),
+      ]
+    );
   } catch {
     // Non-fatal: logging must never disrupt webhook handling or tests.
   }

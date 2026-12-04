@@ -1,22 +1,22 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { query } from '@/lib/db/pool';
 
 export async function claimFirstInboundMessage(
-  db: SupabaseClient,
   conversation: { id: string; first_inbound_at?: string | null },
   receivedAt: string
 ): Promise<boolean> {
   if (conversation.first_inbound_at) return false;
 
-  const { data, error } = await db
-    .from('conversations')
-    .update({ first_inbound_at: receivedAt })
-    .eq('id', conversation.id)
-    .is('first_inbound_at', null)
-    .select('id');
-
-  if (error) {
+  try {
+    const res = await query<{ id: string }>(
+      `UPDATE public.conversations
+       SET first_inbound_at = $1
+       WHERE id = $2 AND first_inbound_at IS NULL
+       RETURNING id`,
+      [receivedAt, conversation.id]
+    );
+    return res.rows.length > 0;
+  } catch (error) {
     console.error('Error claiming first inbound message:', error);
     return false;
   }
-  return (data?.length ?? 0) > 0;
 }

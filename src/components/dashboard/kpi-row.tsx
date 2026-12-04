@@ -8,7 +8,7 @@ import {
   ratio,
   seriesValues,
   type DashboardOverview,
-} from '@/lib/dashboard/overview';
+} from '@/lib/dashboard/overview-utils';
 import { KpiTile, KpiTileSkeleton, TargetBar } from './kpi-tile';
 import { Sparkline } from './sparkline';
 import { useFormatDuration } from './use-format-duration';

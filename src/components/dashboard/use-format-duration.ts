@@ -2,7 +2,7 @@
 
 import { useCallback } from 'react';
 import { useTranslations } from 'next-intl';
-import { splitDuration } from '@/lib/dashboard/overview';
+import { splitDuration } from '@/lib/dashboard/overview-utils';
 
 export function useFormatDuration() {
   const t = useTranslations('Dashboard.overview.duration');

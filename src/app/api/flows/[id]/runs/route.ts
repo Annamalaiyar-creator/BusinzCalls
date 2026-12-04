@@ -1,68 +1,61 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-/**
- * GET /api/flows/[id]/runs
- *
- * Newest-first list of flow runs for a single flow, with the latest
- * event timeline embedded for each. Used by the run-history viewer
- * page (`/flows/[id]/runs`) to give the owner end-to-end visibility
- * into what the bot did with each customer.
- *
- * RLS does the ownership check (flow_runs has a `user_id` policy);
- * we also gate on the per-account beta flag so the route 404s for
- * non-beta accounts matching the rest of /api/flows.
- *
- * Limited to the 50 most recent runs. Pagination can come later;
- * the dashboard surface here is for debugging, not heavy querying.
- */
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: t('common.unauthorized') },
-      { status: 401 }
-    );
+  let accountId: string;
+  try {
+    const ctx = await getCurrentAccount();
+    accountId = ctx.accountId;
+  } catch (err) {
+    return toErrorResponse(err);
   }
 
-  // Confirm flow exists + caller owns it (RLS does this) before doing
-  // the run query — gives us a clean 404 instead of empty array.
-  const { data: flow } = await supabase
-    .from('flows')
-    .select('id, name')
-    .eq('id', id)
-    .maybeSingle();
+  const { rows: flowRows } = await query<{ id: string; name: string }>(
+    `SELECT id, name FROM public.flows WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    [id, accountId]
+  );
+  const flow = flowRows[0];
   if (!flow) {
     return NextResponse.json({ error: t('common.notFound') }, { status: 404 });
   }
 
-  // Pull runs + each run's contact name + each run's events. Two
-  // joined selects keep the round-trip count to the runs query + one
-  // per-run events query.
-  const { data: runs, error: runsErr } = await supabase
-    .from('flow_runs')
-    .select(
-      'id, status, current_node_key, started_at, last_advanced_at, ended_at, end_reason, vars, reprompt_count, contact:contacts(id, name, phone)'
-    )
-    .eq('flow_id', id)
-    .order('started_at', { ascending: false })
-    .limit(50);
-  if (runsErr) {
-    return NextResponse.json({ error: runsErr.message }, { status: 500 });
+  let runs: Array<{ id: string } & Record<string, unknown>>;
+  try {
+    const res = await query<{ id: string } & Record<string, unknown>>(
+      `SELECT r.id, r.status, r.current_node_key,
+              r.started_at::text AS started_at,
+              r.last_advanced_at::text AS last_advanced_at,
+              r.ended_at::text AS ended_at,
+              r.end_reason, r.vars, r.reprompt_count,
+              CASE
+                WHEN c.id IS NOT NULL THEN json_build_object('id', c.id, 'name', c.name, 'phone', c.phone)
+                ELSE NULL
+              END AS contact
+       FROM public.flow_runs r
+       LEFT JOIN public.contacts c ON c.id = r.contact_id
+       WHERE r.flow_id = $1 AND r.account_id = $2
+       ORDER BY r.started_at DESC
+       LIMIT 50`,
+      [id, accountId]
+    );
+    runs = res.rows;
+  } catch (runsErr) {
+    return NextResponse.json(
+      { error: runsErr instanceof Error ? runsErr.message : String(runsErr) },
+      { status: 500 }
+    );
   }
 
-  const runIds = (runs ?? []).map((r) => (r as { id: string }).id);
+  const runIds = runs.map((r) => r.id);
   let events: Array<{
     flow_run_id: string;
     event_type: string;
@@ -70,23 +63,34 @@ export async function GET(
     payload: Record<string, unknown>;
     created_at: string;
   }> = [];
+
   if (runIds.length > 0) {
-    const { data: evs, error: evsErr } = await supabase
-      .from('flow_run_events')
-      .select('flow_run_id, event_type, node_key, payload, created_at')
-      .in('flow_run_id', runIds)
-      .order('created_at', { ascending: true });
-    if (evsErr) {
-      // Non-fatal — the page can still show runs without timelines.
-      console.error('[flows-runs] events fetch failed:', evsErr.message);
-    } else if (evs) {
-      events = evs as typeof events;
+    try {
+      const res = await query<{
+        flow_run_id: string;
+        event_type: string;
+        node_key: string | null;
+        payload: Record<string, unknown>;
+        created_at: string;
+      }>(
+        `SELECT flow_run_id, event_type, node_key, payload, created_at::text AS created_at
+         FROM public.flow_run_events
+         WHERE flow_run_id = ANY($1::uuid[])
+         ORDER BY created_at ASC`,
+        [runIds]
+      );
+      events = res.rows;
+    } catch (evsErr) {
+      console.error(
+        '[flows-runs] events fetch failed:',
+        evsErr instanceof Error ? evsErr.message : evsErr
+      );
     }
   }
 
   return NextResponse.json({
     flow,
-    runs: runs ?? [],
+    runs,
     events,
   });
 }

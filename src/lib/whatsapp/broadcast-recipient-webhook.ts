@@ -1,5 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-
+import { query } from '@/lib/db/pool';
 import { allowedPredecessors, isRecipientStatus } from '@/lib/broadcast-status';
 
 export const BROADCAST_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -27,31 +26,49 @@ function failureMessage(failure: RecipientStatusFailure): string {
 }
 
 export async function applyBroadcastRecipientStatus(
-  db: SupabaseClient,
   event: RecipientStatusEvent
 ): Promise<RecipientStatusOutcome> {
   if (!isRecipientStatus(event.status)) return 'skipped';
   const predecessors = allowedPredecessors(event.status);
   if (predecessors.length === 0) return 'skipped';
 
-  const update: Record<string, unknown> = { status: event.status };
-  if (event.status === 'sent') update.sent_at = event.occurredAt;
-  if (event.status === 'delivered') update.delivered_at = event.occurredAt;
-  if (event.status === 'read') update.read_at = event.occurredAt;
-  if (event.failure) update.error_message = failureMessage(event.failure);
+  const setClauses = ['status = $1'];
+  const params: unknown[] = [event.status];
 
-  const { data, error } = await db
-    .from('broadcast_recipients')
-    .update(update)
-    .eq('whatsapp_message_id', event.whatsappMessageId)
-    .in('status', predecessors)
-    .select('id');
+  if (event.status === 'sent') {
+    params.push(event.occurredAt);
+    setClauses.push(`sent_at = $${params.length}`);
+  } else if (event.status === 'delivered') {
+    params.push(event.occurredAt);
+    setClauses.push(`delivered_at = $${params.length}`);
+  } else if (event.status === 'read') {
+    params.push(event.occurredAt);
+    setClauses.push(`read_at = $${params.length}`);
+  }
+  if (event.failure) {
+    params.push(failureMessage(event.failure));
+    setClauses.push(`error_message = $${params.length}`);
+  }
 
-  if (error) {
+  params.push(event.whatsappMessageId);
+  const wamidIdx = params.length;
+  params.push(predecessors);
+  const predIdx = params.length;
+
+  try {
+    const res = await query<{ id: string }>(
+      `UPDATE public.broadcast_recipients
+       SET ${setClauses.join(', ')}
+       WHERE whatsapp_message_id = $${wamidIdx}
+         AND status = ANY($${predIdx}::text[])
+       RETURNING id`,
+      params
+    );
+    return res.rows.length > 0 ? 'updated' : 'skipped';
+  } catch (error) {
     console.error('Error updating broadcast recipient status:', error);
     return 'error';
   }
-  return data && data.length > 0 ? 'updated' : 'skipped';
 }
 
 interface LatestBroadcastRecipient {
@@ -73,36 +90,40 @@ export function isReplyAttributable(
 }
 
 export async function flagBroadcastReply(
-  db: SupabaseClient,
   accountId: string,
   contactId: string,
   now: Date = new Date()
 ): Promise<RecipientStatusOutcome> {
-  const { data: rows, error } = await db
-    .from('broadcast_recipients')
-    .select('id, status, sent_at, broadcasts!inner(account_id)')
-    .eq('contact_id', contactId)
-    .eq('broadcasts.account_id', accountId)
-    .order('created_at', { ascending: false })
-    .limit(1);
-
-  if (error) {
+  let latest: LatestBroadcastRecipient | null = null;
+  try {
+    const res = await query<LatestBroadcastRecipient>(
+      `SELECT br.id, br.status, br.sent_at::text AS sent_at
+       FROM public.broadcast_recipients br
+       INNER JOIN public.broadcasts b ON b.id = br.broadcast_id
+       WHERE br.contact_id = $1 AND b.account_id = $2
+       ORDER BY br.created_at DESC
+       LIMIT 1`,
+      [contactId, accountId]
+    );
+    latest = res.rows[0] ?? null;
+  } catch (error) {
     console.error('Error fetching latest broadcast recipient:', error);
     return 'error';
   }
-  const latest = (rows?.[0] ?? null) as LatestBroadcastRecipient | null;
+
   if (!latest || !isReplyAttributable(latest, now)) return 'skipped';
 
-  const { data: updated, error: updateError } = await db
-    .from('broadcast_recipients')
-    .update({ status: 'replied', replied_at: now.toISOString() })
-    .eq('id', latest.id)
-    .in('status', allowedPredecessors('replied'))
-    .select('id');
-
-  if (updateError) {
-    console.error('Error marking broadcast recipient replied:', updateError);
+  try {
+    const res = await query<{ id: string }>(
+      `UPDATE public.broadcast_recipients
+       SET status = 'replied', replied_at = $1
+       WHERE id = $2 AND status = ANY($3::text[])
+       RETURNING id`,
+      [now.toISOString(), latest.id, allowedPredecessors('replied')]
+    );
+    return res.rows.length > 0 ? 'updated' : 'skipped';
+  } catch (updateError) {
+    console.error('Error flagging broadcast reply:', updateError);
     return 'error';
   }
-  return updated && updated.length > 0 ? 'updated' : 'skipped';
 }

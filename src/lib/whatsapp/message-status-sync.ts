@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { query } from '@/lib/db/pool';
 import {
   canAdvanceMessageStatus,
   furthestReachableStatus,
@@ -38,25 +38,28 @@ interface PendingStatusRow {
 export const PENDING_STATUS_TTL_MS = 24 * 60 * 60 * 1000;
 
 async function findAccountMessages(
-  db: SupabaseClient,
   accountId: string,
   wamid: string
 ): Promise<AccountMessage[] | null> {
-  const { data, error } = await db
-    .from('messages')
-    .select('id, conversation_id, status, conversations!inner(account_id)')
-    .eq('message_id', wamid)
-    .eq('conversations.account_id', accountId);
-
-  if (error) {
-    console.error('[message-status] message lookup failed:', error.message);
+  try {
+    const res = await query<AccountMessage>(
+      `SELECT m.id, m.conversation_id, m.status
+       FROM public.messages m
+       INNER JOIN public.conversations c ON c.id = m.conversation_id
+       WHERE m.message_id = $1 AND c.account_id = $2`,
+      [wamid, accountId]
+    );
+    return res.rows;
+  } catch (error) {
+    console.error(
+      '[message-status] message lookup failed:',
+      error instanceof Error ? error.message : error
+    );
     return null;
   }
-  return (data ?? []) as AccountMessage[];
 }
 
 async function advanceMessages(
-  db: SupabaseClient,
   rows: AccountMessage[],
   status: string,
   failure: MessageStatusFailure | null
@@ -66,91 +69,106 @@ async function advanceMessages(
     .map((row) => row.id);
   if (ids.length === 0) return [];
 
-  const patch: Record<string, unknown> = { status };
-  if (status === 'failed' && failure) {
-    patch.error_code = failure.code;
-    patch.error_title = failure.title;
-    patch.error_details = failure.details;
-  }
-
-  const { data, error } = await db
-    .from('messages')
-    .update(patch)
-    .in('id', ids)
-    .in('status', statusesAdvanceableTo(status))
-    .select('id, conversation_id');
-
-  if (error) {
-    console.error('[message-status] status update failed:', error.message);
+  const allowedPrior = statusesAdvanceableTo(status);
+  try {
+    const res =
+      status === 'failed' && failure
+        ? await query<AdvancedMessage>(
+            `UPDATE public.messages
+             SET status = $1,
+                 error_code = $2,
+                 error_title = $3,
+                 error_details = $4
+             WHERE id = ANY($5::uuid[])
+               AND status = ANY($6::text[])
+             RETURNING id, conversation_id`,
+            [status, failure.code, failure.title, failure.details, ids, allowedPrior]
+          )
+        : await query<AdvancedMessage>(
+            `UPDATE public.messages
+             SET status = $1
+             WHERE id = ANY($2::uuid[])
+               AND status = ANY($3::text[])
+             RETURNING id, conversation_id`,
+            [status, ids, allowedPrior]
+          );
+    return res.rows;
+  } catch (error) {
+    console.error(
+      '[message-status] status update failed:',
+      error instanceof Error ? error.message : error
+    );
     return [];
   }
-  return (data ?? []) as AdvancedMessage[];
 }
 
 async function storePendingStatus(
-  db: SupabaseClient,
   accountId: string,
   incoming: IncomingMessageStatus
 ): Promise<void> {
-  const { error } = await db.from('pending_message_statuses').upsert(
-    {
-      account_id: accountId,
-      wamid: incoming.wamid,
-      status: incoming.status,
-      error_code: incoming.failure?.code ?? null,
-      error_title: incoming.failure?.title ?? null,
-      error_details: incoming.failure?.details ?? null,
-      status_at: incoming.statusAt,
-    },
-    { onConflict: 'account_id,wamid,status', ignoreDuplicates: true }
-  );
-  if (error) {
+  try {
+    await query(
+      `INSERT INTO public.pending_message_statuses (
+         account_id, wamid, status, error_code, error_title, error_details, status_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (account_id, wamid, status) DO NOTHING`,
+      [
+        accountId,
+        incoming.wamid,
+        incoming.status,
+        incoming.failure?.code ?? null,
+        incoming.failure?.title ?? null,
+        incoming.failure?.details ?? null,
+        incoming.statusAt,
+      ]
+    );
+  } catch (error) {
     console.error(
       '[message-status] parking early status failed:',
-      error.message
+      error instanceof Error ? error.message : error
     );
     return;
   }
 
-  const { error: pruneError } = await db
-    .from('pending_message_statuses')
-    .delete()
-    .lt(
-      'created_at',
-      new Date(Date.now() - PENDING_STATUS_TTL_MS).toISOString()
+  try {
+    await query(
+      `DELETE FROM public.pending_message_statuses WHERE created_at < $1`,
+      [new Date(Date.now() - PENDING_STATUS_TTL_MS).toISOString()]
     );
-  if (pruneError) {
+  } catch (error) {
     console.error(
       '[message-status] pruning stale early statuses failed:',
-      pruneError.message
+      error instanceof Error ? error.message : error
     );
   }
 }
 
 export async function applyPendingMessageStatuses(
-  db: SupabaseClient,
   accountId: string,
   wamid: string
 ): Promise<AdvancedMessage[]> {
   if (!wamid) return [];
 
-  const { data: pending, error } = await db
-    .from('pending_message_statuses')
-    .select('status, error_code, error_title, error_details')
-    .eq('account_id', accountId)
-    .eq('wamid', wamid);
-
-  if (error) {
+  let parked: PendingStatusRow[];
+  try {
+    const res = await query<PendingStatusRow>(
+      `SELECT status, error_code, error_title, error_details
+       FROM public.pending_message_statuses
+       WHERE account_id = $1 AND wamid = $2`,
+      [accountId, wamid]
+    );
+    parked = res.rows;
+  } catch (error) {
     console.error(
       '[message-status] early status lookup failed:',
-      error.message
+      error instanceof Error ? error.message : error
     );
     return [];
   }
-  const parked = (pending ?? []) as PendingStatusRow[];
+
   if (parked.length === 0) return [];
 
-  const rows = await findAccountMessages(db, accountId, wamid);
+  const rows = await findAccountMessages(accountId, wamid);
   if (!rows || rows.length === 0) return [];
 
   const advanced: AdvancedMessage[] = [];
@@ -169,18 +187,19 @@ export async function applyPendingMessageStatuses(
             details: failed.error_details,
           }
         : null;
-    advanced.push(...(await advanceMessages(db, [row], target, failure)));
+    advanced.push(...(await advanceMessages([row], target, failure)));
   }
 
-  const { error: clearError } = await db
-    .from('pending_message_statuses')
-    .delete()
-    .eq('account_id', accountId)
-    .eq('wamid', wamid);
-  if (clearError) {
+  try {
+    await query(
+      `DELETE FROM public.pending_message_statuses
+       WHERE account_id = $1 AND wamid = $2`,
+      [accountId, wamid]
+    );
+  } catch (error) {
     console.error(
       '[message-status] clearing applied early statuses failed:',
-      clearError.message
+      error instanceof Error ? error.message : error
     );
   }
 
@@ -188,17 +207,16 @@ export async function applyPendingMessageStatuses(
 }
 
 export async function applyMessageStatus(
-  db: SupabaseClient,
   accountId: string,
   incoming: IncomingMessageStatus
 ): Promise<AdvancedMessage[]> {
   if (!isMessageStatus(incoming.status)) return [];
-  const rows = await findAccountMessages(db, accountId, incoming.wamid);
+  const rows = await findAccountMessages(accountId, incoming.wamid);
   if (!rows) return [];
   if (rows.length > 0) {
-    return advanceMessages(db, rows, incoming.status, incoming.failure);
+    return advanceMessages(rows, incoming.status, incoming.failure);
   }
 
-  await storePendingStatus(db, accountId, incoming);
-  return applyPendingMessageStatuses(db, accountId, incoming.wamid);
+  await storePendingStatus(accountId, incoming);
+  return applyPendingMessageStatuses(accountId, incoming.wamid);
 }

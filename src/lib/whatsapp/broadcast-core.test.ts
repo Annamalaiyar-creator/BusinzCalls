@@ -1,28 +1,41 @@
-import { describe, it, expect, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
+  findOrCreateContact: vi.fn(async () => ({ id: 'c1' })),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
+}));
+
+vi.mock('@/lib/whatsapp/encryption', () => ({
+  decrypt: () => 'plain-access-token',
+}));
+
+vi.mock('@/lib/api/v1/contacts', () => ({
+  findOrCreateContact: h.findOrCreateContact,
+}));
+
 import {
   createBroadcast,
   finalizeBroadcastStatus,
   BroadcastError,
 } from './broadcast-core';
 
-// Contact resolution and token decryption are exercised elsewhere — stub
-// them so these tests focus on the persistence boundary.
-vi.mock('@/lib/whatsapp/encryption', () => ({
-  decrypt: () => 'plain-access-token',
-}));
-vi.mock('@/lib/api/v1/contacts', () => ({
-  findOrCreateContact: vi.fn(async () => ({ id: 'c1' })),
-}));
-
-// These assertions all fire in the pure validation prologue, before
-// any Supabase call — a bare stub is enough.
-const db = {} as SupabaseClient;
+beforeEach(() => {
+  h.query.mockReset();
+  h.withTenantTransaction.mockReset();
+  h.findOrCreateContact.mockReset();
+  h.findOrCreateContact.mockResolvedValue({ id: 'c1' });
+});
 
 describe('createBroadcast validation', () => {
   it('rejects a missing template_name', async () => {
     await expect(
-      createBroadcast(db, 'acc', 'user', {
+      createBroadcast('acc', 'user', {
         templateName: '',
         recipients: [{ to: '+14155550123' }],
       })
@@ -31,7 +44,7 @@ describe('createBroadcast validation', () => {
 
   it('rejects an empty recipient list', async () => {
     await expect(
-      createBroadcast(db, 'acc', 'user', {
+      createBroadcast('acc', 'user', {
         templateName: 'promo',
         recipients: [],
       })
@@ -43,77 +56,55 @@ describe('createBroadcast validation', () => {
       to: '+14155550123',
     }));
     await expect(
-      createBroadcast(db, 'acc', 'user', { templateName: 'promo', recipients })
+      createBroadcast('acc', 'user', { templateName: 'promo', recipients })
     ).rejects.toMatchObject({ status: 400 });
   });
 });
 
-// Build a Supabase-shaped mock that gets createBroadcast past its config +
-// template lookups and into persistence. `rpcResult` is what the atomic
-// create_broadcast_with_recipients RPC returns.
-function makeDb(rpcResult: { data: unknown; error: unknown }) {
-  const calls = {
-    rpc: [] as { name: string; args: unknown }[],
-    // Incremented if the OLD non-atomic path (a direct broadcasts /
-    // broadcast_recipients insert) is ever reached — it must not be.
-    usedDirectInsert: 0,
-  };
-  const database = {
-    from(table: string) {
-      if (table === 'whatsapp_config') {
-        return {
-          select: () => ({
-            eq: () => ({
-              single: () =>
-                Promise.resolve({
-                  data: { phone_number_id: 'pn-1', access_token: 'enc' },
-                  error: null,
-                }),
-            }),
-          }),
-        };
-      }
-      if (table === 'message_templates') {
-        const chain: Record<string, unknown> = {
-          select: () => chain,
-          eq: () => chain,
-          maybeSingle: () => Promise.resolve({ data: null, error: null }),
-        };
-        return chain;
-      }
-      if (table === 'broadcasts' || table === 'broadcast_recipients') {
-        calls.usedDirectInsert++;
-        return {
-          insert: () => ({
-            select: () => ({
-              single: () =>
-                Promise.resolve({ data: { id: 'orphan' }, error: null }),
-            }),
-          }),
-        };
-      }
-      throw new Error(`unexpected table: ${table}`);
-    },
-    rpc(name: string, args: unknown) {
-      calls.rpc.push({ name, args });
-      return Promise.resolve(rpcResult);
-    },
-  } as unknown as SupabaseClient;
-  return { db: database, calls };
+function setupCreateBroadcastMocks(txImpl?: (sql: string) => unknown) {
+  h.query.mockImplementation(async (sql: string) => {
+    if (sql.includes('FROM public.whatsapp_config')) {
+      return {
+        rows: [{ phone_number_id: 'pn-1', access_token: 'enc' }],
+      };
+    }
+    if (sql.includes('FROM public.message_templates')) {
+      return { rows: [] };
+    }
+    return { rows: [] };
+  });
+
+  const txCalls: { sql: string; params: unknown[] }[] = [];
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (client: { query: typeof h.query }) => Promise<unknown>) => {
+      const client = {
+        query: vi.fn(async (sql: string, params: unknown[]) => {
+          txCalls.push({ sql, params });
+          if (txImpl) return txImpl(sql);
+          if (sql.includes('INSERT INTO public.broadcasts')) {
+            return { rows: [{ id: 'b-1' }] };
+          }
+          if (sql.includes('INSERT INTO public.broadcast_recipients')) {
+            return { rows: [{ id: 'r-1' }] };
+          }
+          return { rows: [] };
+        }),
+      };
+      return fn(client as unknown as { query: typeof h.query });
+    }
+  );
+  return { txCalls };
 }
 
 describe('createBroadcast recipient validation (#586)', () => {
   it('counts a recipient without a leading + as rejected instead of sending it abroad', async () => {
-    const { db } = makeDb({
-      data: [{ broadcast_id: 'b-1', recipient_id: 'r-1', contact_id: 'c1' }],
-      error: null,
-    });
+    setupCreateBroadcastMocks();
 
-    const plan = await createBroadcast(db, 'acc', 'user', {
+    const plan = await createBroadcast('acc', 'user', {
       templateName: 'promo',
       recipients: [
-        { to: '4155551212' }, // US national → Meta would read +41 (Switzerland)
-        { to: '14155550123' }, // country code but no + — indistinguishable
+        { to: '4155551212' },
+        { to: '14155550123' },
         { to: '+14155550123' },
       ],
     });
@@ -125,12 +116,9 @@ describe('createBroadcast recipient validation (#586)', () => {
   });
 
   it('counts recipients that resolve to an already-listed contact as duplicates', async () => {
-    const { db } = makeDb({
-      data: [{ broadcast_id: 'b-1', recipient_id: 'r-1', contact_id: 'c1' }],
-      error: null,
-    });
+    setupCreateBroadcastMocks();
 
-    const plan = await createBroadcast(db, 'acc', 'user', {
+    const plan = await createBroadcast('acc', 'user', {
       templateName: 'promo',
       recipients: [
         { to: '+14155550123', params: ['first'] },
@@ -147,152 +135,131 @@ describe('createBroadcast recipient validation (#586)', () => {
   });
 
   it('fails the whole request when no recipient carries a country code', async () => {
-    const { db, calls } = makeDb({ data: [], error: null });
+    setupCreateBroadcastMocks();
     await expect(
-      createBroadcast(db, 'acc', 'user', {
+      createBroadcast('acc', 'user', {
         templateName: 'promo',
         recipients: [{ to: '4155551212' }],
       })
     ).rejects.toMatchObject({ code: 'bad_request', status: 400 });
-    expect(calls.rpc).toHaveLength(0);
+    expect(h.withTenantTransaction).not.toHaveBeenCalled();
   });
 });
 
 describe('createBroadcast atomicity (#370)', () => {
-  it('creates parent + recipients through the atomic RPC, never a bare parent insert', async () => {
-    const { db, calls } = makeDb({
-      data: [{ broadcast_id: 'b-1', recipient_id: 'r-1', contact_id: 'c1' }],
-      error: null,
-    });
+  it('creates parent + recipients inside a single tenant transaction', async () => {
+    const { txCalls } = setupCreateBroadcastMocks();
 
-    const plan = await createBroadcast(db, 'acc', 'user', {
-      templateName: 'promo',
-      recipients: [{ to: '+14155550123' }],
-    });
-
-    expect(calls.rpc).toHaveLength(1);
-    expect(calls.rpc[0].name).toBe('create_broadcast_with_recipients');
-    expect(calls.usedDirectInsert).toBe(0);
-    expect(plan.broadcastId).toBe('b-1');
-    expect(plan.planned).toEqual([
-      { recipientRowId: 'r-1', phone: '14155550123', params: [] },
-    ]);
-  });
-
-  it('sends one params array per contact, even for a single-variable template', async () => {
-    const { db, calls } = makeDb({
-      data: [{ broadcast_id: 'b-1', recipient_id: 'r-1', contact_id: 'c1' }],
-      error: null,
-    });
-
-    await createBroadcast(db, 'acc', 'user', {
+    const plan = await createBroadcast('acc', 'user', {
       templateName: 'promo',
       recipients: [{ to: '+14155550123', params: ['Ann'] }],
     });
 
-    const args = calls.rpc[0].args as {
-      p_contact_ids: string[];
-      p_template_params: unknown;
-    };
-    expect(args.p_contact_ids).toEqual(['c1']);
-    expect(args.p_template_params).toEqual([['Ann']]);
+    expect(h.withTenantTransaction).toHaveBeenCalledTimes(1);
+    expect(txCalls[0].sql).toContain('INSERT INTO public.broadcasts');
+    expect(txCalls[1].sql).toContain('INSERT INTO public.broadcast_recipients');
+    expect(plan.broadcastId).toBe('b-1');
+    expect(plan.planned).toEqual([
+      { recipientRowId: 'r-1', phone: '14155550123', params: ['Ann'] },
+    ]);
   });
 
-  it('throws and leaves no orphaned parent when the atomic create fails', async () => {
-    const { db, calls } = makeDb({
-      data: null,
-      error: { message: 'recipient insert failed' },
+  it('throws when the transaction fails', async () => {
+    setupCreateBroadcastMocks((sql) => {
+      if (sql.includes('INSERT INTO public.broadcast_recipients')) {
+        throw new Error('recipient insert failed');
+      }
+      return { rows: [{ id: 'b-1' }] };
     });
 
     await expect(
-      createBroadcast(db, 'acc', 'user', {
+      createBroadcast('acc', 'user', {
         templateName: 'promo',
         recipients: [{ to: '+14155550123' }],
       })
-    ).rejects.toBeInstanceOf(BroadcastError);
-
-    // The RPC was the only persistence attempt; because it runs both
-    // inserts in a single transaction, its failure rolls the parent back —
-    // there is no separate parent insert that could survive as an orphan.
-    expect(calls.rpc).toHaveLength(1);
-    expect(calls.usedDirectInsert).toBe(0);
+    ).rejects.toThrow('Failed to create broadcast');
   });
 });
 
-// ============================================================
-// Terminal status (#472). Derived from the recipient rows, not from a
-// counter local to one delivery pass — a resume only sends the
-// leftovers, so "nothing sent this pass" must not condemn a campaign
-// that already delivered hundreds.
-// ============================================================
-
-function statusDb(
-  counts: Record<string, number>,
-  total: number,
-  writes: { update?: Record<string, unknown> }
-) {
-  return {
-    from(table: string) {
-      let status: string | null = null;
-      const b: Record<string, unknown> = {
-        select: () => b,
-        eq: (col: string, val: unknown) => {
-          if (col === 'status') status = val as string;
-          return b;
-        },
-        update: (row: Record<string, unknown>) => {
-          if (table === 'broadcasts') writes.update = row;
-          return b;
-        },
-        then: (resolve: (r: { count: number; error: null }) => unknown) =>
-          resolve({
-            count: status === null ? total : (counts[status] ?? 0),
-            error: null,
-          }),
-      };
-      return b;
-    },
-  } as unknown as SupabaseClient;
-}
-
 describe('finalizeBroadcastStatus', () => {
   it('leaves a capped pass in "sending" while recipients are still pending', async () => {
-    const writes: { update?: Record<string, unknown> } = {};
-    await finalizeBroadcastStatus(
-      statusDb({ pending: 25 }, 1025, writes),
-      'b-1'
-    );
-    // No write at all — the UI keeps offering Resume.
-    expect(writes.update).toBeUndefined();
+    h.query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            total: '1025',
+            pending: '25',
+            sent: '1000',
+            delivered: '0',
+            read: '0',
+            replied: '0',
+            failed: '0',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    await finalizeBroadcastStatus('b-1');
+    expect(h.query).toHaveBeenCalledTimes(2);
+    expect(h.query.mock.calls[1][0]).not.toContain('status = $2');
   });
 
   it('marks a fully-failed broadcast failed', async () => {
-    const writes: { update?: Record<string, unknown> } = {};
-    await finalizeBroadcastStatus(
-      statusDb({ pending: 0, failed: 10 }, 10, writes),
-      'b-1'
-    );
-    expect(writes.update?.status).toBe('failed');
+    h.query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            total: '10',
+            pending: '0',
+            sent: '0',
+            delivered: '0',
+            read: '0',
+            replied: '0',
+            failed: '10',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    await finalizeBroadcastStatus('b-1');
+    expect(h.query.mock.calls[1][1]).toEqual(['b-1', 'failed', 0, 0, 0, 0, 10]);
   });
 
   it('marks a partially-failed broadcast sent', async () => {
-    const writes: { update?: Record<string, unknown> } = {};
-    await finalizeBroadcastStatus(
-      statusDb({ pending: 0, failed: 3 }, 10, writes),
-      'b-1'
-    );
-    // 7 people got the message; failed_count carries the other 3.
-    expect(writes.update?.status).toBe('sent');
+    h.query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            total: '10',
+            pending: '0',
+            sent: '7',
+            delivered: '0',
+            read: '0',
+            replied: '0',
+            failed: '3',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    await finalizeBroadcastStatus('b-1');
+    expect(h.query.mock.calls[1][1]).toEqual(['b-1', 'sent', 7, 0, 0, 0, 3]);
   });
 
   it('does not condemn a campaign whose resume pass sent nothing new', async () => {
-    const writes: { update?: Record<string, unknown> } = {};
-    // 800 delivered on the original pass, the 200-recipient resume all
-    // failed. Pre-fix this wrote 'failed' off a pass-local counter.
-    await finalizeBroadcastStatus(
-      statusDb({ pending: 0, failed: 200 }, 1000, writes),
-      'b-1'
-    );
-    expect(writes.update?.status).toBe('sent');
+    h.query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            total: '1000',
+            pending: '0',
+            sent: '800',
+            delivered: '0',
+            read: '0',
+            replied: '0',
+            failed: '200',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    await finalizeBroadcastStatus('b-1');
+    expect(h.query.mock.calls[1][1]).toEqual(['b-1', 'sent', 800, 0, 0, 0, 200]);
   });
 });

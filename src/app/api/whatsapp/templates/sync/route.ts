@@ -5,6 +5,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { normalizeStatus } from '@/lib/whatsapp/template-status-normalize';
 import type { TemplateButton, TemplateSampleValues } from '@/types';
@@ -142,7 +143,7 @@ export async function POST() {
     // settings-class data: `canEditSettings` and the message_templates
     // insert/update RLS policies (migration 017) both require 'admin'.
     // Resolving account_id off the profile only proved membership.
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
@@ -150,13 +151,20 @@ export async function POST() {
     );
     if (!limit.success) return rateLimitResponse(limit);
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('account_id', accountId)
-      .single();
+    const { rows: configs } = await query<{
+      waba_id: string | null;
+      access_token: string;
+    }>(
+      `SELECT waba_id, access_token
+       FROM public.whatsapp_config
+       WHERE account_id = $1
+       ORDER BY is_default DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const config = configs[0];
 
-    if (configError || !config) {
+    if (!config) {
       return NextResponse.json(
         {
           error: t('common.whatsappNotConfiguredConnect'),
@@ -229,72 +237,120 @@ export async function POST() {
           ? headerFormat.toLowerCase()
           : null;
 
-      const row = {
-        // Account tenancy. account_id is NOT NULL on message_templates
-        // post-017, so an INSERT without it errors.
-        account_id: accountId,
-        name: t.name,
-        category: normalizeCategory(t.category),
-        language: t.language,
-        header_type: headerType,
-        header_content: header?.text ?? null,
-        header_handle: header?.example?.header_handle?.[0] ?? null,
-        body_text: body?.text ?? '',
-        footer_text: footer?.text ?? null,
-        buttons: parsedButtons.length ? parsedButtons : null,
-        sample_values: sampleValues,
-        status: normalizeStatus(t.status),
-        meta_template_id: t.id,
-        quality_score: normalizeQualityScore(t.quality_score),
-        updated_at: new Date().toISOString(),
-      };
+      const nowIso = new Date().toISOString();
+      const category = normalizeCategory(t.category);
+      const headerContent = header?.text ?? null;
+      const headerHandle = header?.example?.header_handle?.[0] ?? null;
+      const bodyText = body?.text ?? '';
+      const footerText = footer?.text ?? null;
+      const buttonsJson = parsedButtons.length
+        ? JSON.stringify(parsedButtons)
+        : null;
+      const sampleValuesJson = sampleValues
+        ? JSON.stringify(sampleValues)
+        : null;
+      const status = normalizeStatus(t.status);
+      const qualityScore = normalizeQualityScore(t.quality_score);
 
-      const { data: matches, error: lookupErr } = await supabase
-        .from('message_templates')
-        .select('id')
-        .eq('account_id', accountId)
-        .eq('name', t.name)
-        .eq('language', t.language)
-        .order('updated_at', { ascending: false })
-        .order('id')
-        .limit(1);
-      const existing = matches?.[0];
-
-      if (lookupErr) {
+      let existingId: string | undefined;
+      try {
+        const { rows: matches } = await query<{ id: string }>(
+          `SELECT id
+           FROM public.message_templates
+           WHERE account_id = $1 AND name = $2 AND language = $3
+           ORDER BY updated_at DESC, id
+           LIMIT 1`,
+          [accountId, t.name, t.language]
+        );
+        existingId = matches[0]?.id;
+      } catch (lookupErr) {
         errors.push({
           name: t.name,
           language: t.language,
-          message: lookupErr.message,
+          message:
+            lookupErr instanceof Error
+              ? lookupErr.message
+              : String(lookupErr),
         });
         continue;
       }
 
-      if (existing?.id) {
-        const { error: updErr } = await supabase
-          .from('message_templates')
-          .update(row)
-          .eq('id', existing.id);
-        if (updErr) {
+      if (existingId) {
+        try {
+          await query(
+            `UPDATE public.message_templates
+             SET category = $1,
+                 header_type = $2,
+                 header_content = $3,
+                 header_handle = $4,
+                 body_text = $5,
+                 footer_text = $6,
+                 buttons = $7::jsonb,
+                 sample_values = $8::jsonb,
+                 status = $9,
+                 meta_template_id = $10,
+                 quality_score = $11,
+                 updated_at = $12
+             WHERE id = $13 AND account_id = $14`,
+            [
+              category,
+              headerType,
+              headerContent,
+              headerHandle,
+              bodyText,
+              footerText,
+              buttonsJson,
+              sampleValuesJson,
+              status,
+              t.id,
+              qualityScore,
+              nowIso,
+              existingId,
+              accountId,
+            ]
+          );
+          updated++;
+        } catch (updErr) {
           errors.push({
             name: t.name,
             language: t.language,
-            message: updErr.message,
+            message:
+              updErr instanceof Error ? updErr.message : String(updErr),
           });
-        } else {
-          updated++;
         }
       } else {
-        const { error: insErr } = await supabase
-          .from('message_templates')
-          .insert({ ...row, user_id: userId });
-        if (insErr) {
+        try {
+          await query(
+            `INSERT INTO public.message_templates
+               (account_id, user_id, name, category, language, header_type, header_content, header_handle, body_text, footer_text, buttons, sample_values, status, meta_template_id, quality_score, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14, $15, $16)`,
+            [
+              accountId,
+              userId,
+              t.name,
+              category,
+              t.language,
+              headerType,
+              headerContent,
+              headerHandle,
+              bodyText,
+              footerText,
+              buttonsJson,
+              sampleValuesJson,
+              status,
+              t.id,
+              qualityScore,
+              nowIso,
+            ]
+          );
+          inserted++;
+        } catch (insErr) {
           errors.push({
             name: t.name,
             language: t.language,
-            message: insErr.message,
+            message:
+              insErr instanceof Error ? insErr.message : String(insErr),
           });
-        } else {
-          inserted++;
         }
       }
     }

@@ -1,13 +1,5 @@
-// ============================================================
-// GET  /api/v1/webhooks — list webhook endpoints (scope: webhooks:manage)
-// POST /api/v1/webhooks — register an endpoint    (scope: webhooks:manage)
-//
-// POST returns the signing `secret` in plaintext exactly once — store
-// it to verify the `X-Wacrm-Signature` on deliveries. wacrm keeps only
-// an encrypted copy and can never show it again.
-// ============================================================
-
 import { requireApiKey } from '@/lib/auth/api-context';
+import { query } from '@/lib/db/pool';
 import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { normalizeEvents } from '@/lib/webhooks/events';
@@ -22,23 +14,23 @@ export async function GET(request: Request) {
   try {
     const ctx = await requireApiKey(request, 'webhooks:manage');
 
-    const { data, error } = await ctx.supabase
-      .from('webhook_endpoints')
-      .select(WEBHOOK_PUBLIC_COLUMNS)
-      .eq('account_id', ctx.accountId)
-      .order('created_at', { ascending: false });
-
-    if (error) {
+    let data: Array<Record<string, unknown>>;
+    try {
+      const res = await query<Record<string, unknown>>(
+        `SELECT ${WEBHOOK_PUBLIC_COLUMNS}
+         FROM public.webhook_endpoints
+         WHERE account_id = $1
+         ORDER BY created_at DESC`,
+        [ctx.accountId]
+      );
+      data = res.rows;
+    } catch (error) {
       console.error('[api/v1/webhooks] list error:', error);
       return fail('internal', 'Failed to list webhooks', 500);
     }
 
-    // The roster is small and settings-class — return it whole (the
-    // list envelope's cursor is always null here).
     return okList(
-      (data ?? []).map((r) =>
-        serializeWebhookEndpoint(r as Record<string, unknown>)
-      ),
+      data.map((r) => serializeWebhookEndpoint(r)),
       null
     );
   } catch (err) {
@@ -75,27 +67,28 @@ export async function POST(request: Request) {
 
     const secret = generateWebhookSecret();
 
-    const { data: created, error } = await ctx.supabase
-      .from('webhook_endpoints')
-      .insert({
-        account_id: ctx.accountId,
-        created_by: ctx.createdBy,
-        url,
-        secret: encrypt(secret),
-        events,
-      })
-      .select(WEBHOOK_PUBLIC_COLUMNS)
-      .single();
-
-    if (error || !created) {
+    let created: Record<string, unknown> | undefined;
+    try {
+      const res = await query<Record<string, unknown>>(
+        `INSERT INTO public.webhook_endpoints (
+           account_id, created_by, url, secret, events
+         ) VALUES ($1, $2, $3, $4, $5::text[])
+         RETURNING ${WEBHOOK_PUBLIC_COLUMNS}`,
+        [ctx.accountId, ctx.createdBy, url, encrypt(secret), events]
+      );
+      created = res.rows[0];
+    } catch (error) {
       console.error('[api/v1/webhooks] create error:', error);
       return fail('internal', 'Failed to create webhook', 500);
     }
 
-    // Secret shown exactly once.
+    if (!created) {
+      return fail('internal', 'Failed to create webhook', 500);
+    }
+
     return ok(
       {
-        ...serializeWebhookEndpoint(created as Record<string, unknown>),
+        ...serializeWebhookEndpoint(created),
         secret,
       },
       201

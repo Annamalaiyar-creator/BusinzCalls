@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { query } from '@/lib/db/pool';
 import { resolveFallbackPolicy } from './fallback';
 
 const MS_PER_HOUR = 1000 * 60 * 60;
@@ -23,32 +23,33 @@ export function checkRunTimeout(
 }
 
 export async function markRunTimedOut(
-  db: SupabaseClient,
   runId: string,
   check: RunTimeoutCheck,
   reason: string,
   now: Date
 ): Promise<boolean> {
-  const { data: updated } = await db
-    .from('flow_runs')
-    .update({
-      status: 'timed_out',
-      ended_at: now.toISOString(),
-      end_reason: reason,
-    })
-    .eq('id', runId)
-    .eq('status', 'active')
-    .select('id');
+  const { rows: updated } = await query<{ id: string }>(
+    `UPDATE public.flow_runs
+     SET status = 'timed_out',
+         ended_at = $2,
+         end_reason = $3
+     WHERE id = $1 AND status = 'active'
+     RETURNING id`,
+    [runId, now.toISOString(), reason]
+  );
 
-  if (!Array.isArray(updated) || updated.length === 0) return false;
+  if (updated.length === 0) return false;
 
-  await db.from('flow_run_events').insert({
-    flow_run_id: runId,
-    event_type: 'timeout',
-    payload: {
-      age_hours: Math.round(check.ageHours * 10) / 10,
-      policy_hours: check.policyHours,
-    },
-  });
+  await query(
+    `INSERT INTO public.flow_run_events (flow_run_id, event_type, payload)
+     VALUES ($1, 'timeout', $2::jsonb)`,
+    [
+      runId,
+      JSON.stringify({
+        age_hours: Math.round(check.ageHours * 10) / 10,
+        policy_hours: check.policyHours,
+      }),
+    ]
+  );
   return true;
 }

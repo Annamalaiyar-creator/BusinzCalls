@@ -1,33 +1,19 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import type { AiConfig } from './types';
 import { chunkText } from './chunk';
-import { embedTexts, toVectorLiteral } from './embeddings';
-
-// ============================================================
-// Knowledge base: ingest (chunk + optionally embed) and hybrid
-// retrieve (semantic when an embeddings key is present, topped up with
-// lexical full-text search).
-// ============================================================
+import { embedTexts } from './embeddings';
 
 export interface IngestResult {
   keywordOnly: boolean;
   embedError: unknown;
 }
 
-const CHUNK_DELETE_BATCH = 100;
-
 interface MatchRow {
   id: string;
   content: string;
 }
 
-/**
- * (Re)build the chunks for one document. Re-chunks the content and —
- * when the account has an embeddings key — embeds each chunk. Runs under
- * whatever client the caller passes (service-role for ingest routes).
- */
 export async function ingestDocument(
-  db: SupabaseClient,
   accountId: string,
   config: Pick<AiConfig, 'embeddingsApiKey'>,
   documentId: string,
@@ -35,9 +21,6 @@ export async function ingestDocument(
 ): Promise<IngestResult> {
   const chunks = chunkText(content);
 
-  // Embed if a key is set, but DON'T let an embedding failure stop the
-  // chunks from being stored: a failed embed must still leave the
-  // document searchable lexically.
   let embeddings: number[][] | null = null;
   let embedError: unknown = null;
   if (config.embeddingsApiKey && chunks.length > 0) {
@@ -48,88 +31,65 @@ export async function ingestDocument(
     }
   }
 
-  const { data: previousChunks, error: listErr } = await db
-    .from('ai_knowledge_chunks')
-    .select('id')
-    .eq('document_id', documentId);
-  if (listErr) throw listErr;
+  await withTenantTransaction({ accountId }, async (client) => {
+    await client.query(
+      `DELETE FROM public.ai_knowledge_chunks WHERE document_id = $1 AND account_id = $2`,
+      [documentId, accountId]
+    );
 
-  if (chunks.length > 0) {
-    const rows = chunks.map((content, i) => ({
-      document_id: documentId,
-      account_id: accountId,
-      chunk_index: i,
-      content,
-      embedding: embeddings ? toVectorLiteral(embeddings[i]) : null,
-    }));
-    const { error: insErr } = await db.from('ai_knowledge_chunks').insert(rows);
-    if (insErr) throw insErr;
-  }
-
-  const previousIds = (previousChunks ?? []).map(
-    (row: { id: string }) => row.id
-  );
-  for (let i = 0; i < previousIds.length; i += CHUNK_DELETE_BATCH) {
-    const { error: delErr } = await db
-      .from('ai_knowledge_chunks')
-      .delete()
-      .in('id', previousIds.slice(i, i + CHUNK_DELETE_BATCH));
-    if (delErr) throw delErr;
-  }
+    for (let i = 0; i < chunks.length; i++) {
+      await client.query(
+        `INSERT INTO public.ai_knowledge_chunks (
+           document_id, account_id, chunk_index, content, embedding
+         ) VALUES ($1, $2, $3, $4, $5::double precision[])`,
+        [
+          documentId,
+          accountId,
+          i,
+          chunks[i],
+          embeddings ? embeddings[i] : null,
+        ]
+      );
+    }
+  });
 
   return { keywordOnly: embedError !== null, embedError };
 }
 
-/**
- * Retrieve up to `k` knowledge excerpts relevant to `queryText`.
- *
- * Semantic-primary when an embeddings key is configured (embed the
- * query → cosine-nearest chunks), then topped up with lexical full-text
- * matches to fill `k`. Lexical-only when there's no key. Best-effort:
- * any failure (no KB, embedding error, RPC error) degrades to fewer or
- * zero results and never throws into the draft / auto-reply path.
- */
 export async function retrieveKnowledge(
-  db: SupabaseClient,
   accountId: string,
   config: Pick<AiConfig, 'embeddingsApiKey'>,
   queryText: string,
   k = 5
 ): Promise<string[]> {
-  const query = queryText.trim();
-  if (!query || k <= 0) return [];
+  const q = queryText.trim();
+  if (!q || k <= 0) return [];
 
-  // Skip everything when the account has no knowledge base — otherwise
-  // every draft / auto-reply would pay for a query embedding + two RPCs
-  // just to get []. One cheap indexed COUNT (head, no rows) instead of a
-  // paid embeddings call on the hot path.
   try {
-    const { count, error } = await db
-      .from('ai_knowledge_chunks')
-      .select('id', { count: 'exact', head: true })
-      .eq('account_id', accountId);
-    if (error || !count) return [];
+    const countRes = await query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.ai_knowledge_chunks WHERE account_id = $1`,
+      [accountId]
+    );
+    if (!countRes.rows[0] || Number(countRes.rows[0].cnt) === 0) return [];
   } catch {
     return [];
   }
 
-  const picked = new Map<string, string>(); // id → content, preserves order
+  const picked = new Map<string, string>();
 
-  // Semantic path.
   if (config.embeddingsApiKey) {
     try {
-      const [queryEmbedding] = await embedTexts(config.embeddingsApiKey, [
-        query,
-      ]);
+      const [queryEmbedding] = await embedTexts(config.embeddingsApiKey, [q]);
       if (queryEmbedding) {
-        const { data, error } = await db.rpc('match_ai_knowledge_semantic', {
-          p_account_id: accountId,
-          p_query_embedding: toVectorLiteral(queryEmbedding),
-          p_match_count: k,
-        });
-        if (!error && Array.isArray(data)) {
-          for (const row of data as MatchRow[]) picked.set(row.id, row.content);
-        }
+        const { rows } = await query<MatchRow>(
+          `SELECT id, content
+           FROM public.ai_knowledge_chunks
+           WHERE account_id = $1 AND embedding IS NOT NULL
+           ORDER BY public.cosine_similarity(embedding, $2::double precision[]) DESC
+           LIMIT $3`,
+          [accountId, queryEmbedding, k]
+        );
+        for (const row of rows) picked.set(row.id, row.content);
       }
     } catch (err) {
       console.error(
@@ -139,19 +99,20 @@ export async function retrieveKnowledge(
     }
   }
 
-  // Lexical top-up (also the sole path when there's no embeddings key).
   if (picked.size < k) {
     try {
-      const { data, error } = await db.rpc('match_ai_knowledge_fts', {
-        p_account_id: accountId,
-        p_query: query,
-        p_match_count: k,
-      });
-      if (!error && Array.isArray(data)) {
-        for (const row of data as MatchRow[]) {
-          if (picked.size >= k) break;
-          if (!picked.has(row.id)) picked.set(row.id, row.content);
-        }
+      const { rows } = await query<MatchRow>(
+        `SELECT id, content
+         FROM public.ai_knowledge_chunks
+         WHERE account_id = $1
+           AND fts @@ plainto_tsquery('simple', $2)
+         ORDER BY ts_rank(fts, plainto_tsquery('simple', $2)) DESC
+         LIMIT $3`,
+        [accountId, q, k]
+      );
+      for (const row of rows) {
+        if (picked.size >= k) break;
+        if (!picked.has(row.id)) picked.set(row.id, row.content);
       }
     } catch (err) {
       console.error('[ai knowledge] lexical retrieval failed:', err);

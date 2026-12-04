@@ -1,4 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
 import {
   bucketDate,
   busiestBucket,
@@ -196,22 +204,41 @@ describe('setup', () => {
 });
 
 describe('loadOverview', () => {
-  it('calls the RPC with the range and time zone', async () => {
-    const rpc = vi.fn().mockResolvedValue({ data: { days: 30 }, error: null });
-    const result = await loadOverview({ rpc } as never, 30, 'Europe/Vilnius');
-    expect(rpc).toHaveBeenCalledWith('dashboard_overview', {
-      p_days: 30,
-      p_tz: 'Europe/Vilnius',
-    });
-    expect(result).toEqual({ days: 30 });
+  beforeEach(() => {
+    h.query.mockReset();
   });
 
-  it('throws the RPC error', async () => {
-    const rpc = vi
-      .fn()
-      .mockResolvedValue({ data: null, error: { message: 'boom' } });
-    await expect(loadOverview({ rpc } as never, 7, 'UTC')).rejects.toEqual({
-      message: 'boom',
+  it('queries native PostgreSQL overview stats for the account', async () => {
+    h.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM public.accounts')) {
+        return { rows: [{ reply_target_minutes: 15, default_currency: 'USD' }] };
+      }
+      if (sql.includes('unread_count')) {
+        return { rows: [{ waiting: '2', unassigned: '1', oldest_waiting_since: null }] };
+      }
+      if (sql.includes('closed_at')) {
+        return { rows: [{ new_curr: '5', new_prev: '3', res_curr: '4', res_prev: '2' }] };
+      }
+      return {
+        rows: [{
+          has_wa: true,
+          has_contacts: true,
+          has_templates: true,
+          member_count: '2',
+          has_convs: true,
+        }],
+      };
     });
+
+    const result = await loadOverview('acct-1', 30, 'Europe/Vilnius');
+    expect(result.days).toBe(30);
+    expect(result.attention.waiting).toBe(2);
+    expect(result.kpis.newConversations).toBe(5);
+    expect(result.setup.whatsappConnected).toBe(true);
+  });
+
+  it('propagates database errors', async () => {
+    h.query.mockRejectedValue(new Error('boom'));
+    await expect(loadOverview('acct-1', 7, 'UTC')).rejects.toThrow('boom');
   });
 });

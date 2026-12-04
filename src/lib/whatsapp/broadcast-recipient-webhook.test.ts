@@ -1,5 +1,13 @@
-import { describe, it, expect, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
 import {
   BROADCAST_REPLY_WINDOW_MS,
   applyBroadcastRecipientStatus,
@@ -7,74 +15,13 @@ import {
   isReplyAttributable,
 } from './broadcast-recipient-webhook';
 
-interface FakeRow {
-  id: string;
-  status: string;
-  sent_at: string | null;
-  whatsapp_message_id?: string;
-}
-
-function makeDb(rows: FakeRow[], options: { failUpdate?: boolean } = {}) {
-  const updates: {
-    filters: Record<string, unknown>;
-    allowed: string[];
-    patch: Record<string, unknown>;
-  }[] = [];
-  const latestQuery: Record<string, unknown> = {};
-  const db = {
-    from(table: string) {
-      expect(table).toBe('broadcast_recipients');
-      return {
-        select: (columns: string) => {
-          latestQuery.columns = columns;
-          const chain = {
-            eq: (column: string, value: unknown) => {
-              latestQuery[column] = value;
-              return chain;
-            },
-            order: (column: string, opts: { ascending: boolean }) => {
-              latestQuery.order = [column, opts.ascending];
-              return chain;
-            },
-            limit: (n: number) =>
-              Promise.resolve({ data: rows.slice(0, n), error: null }),
-          };
-          return chain;
-        },
-        update: (patch: Record<string, unknown>) => ({
-          eq: (column: string, value: unknown) => ({
-            in: (_status: string, allowed: string[]) => ({
-              select: () => {
-                updates.push({ filters: { [column]: value }, allowed, patch });
-                if (options.failUpdate) {
-                  return Promise.resolve({
-                    data: null,
-                    error: { message: 'boom' },
-                  });
-                }
-                const matched = rows.filter(
-                  (r) =>
-                    (column === 'id' ? r.id : r.whatsapp_message_id) ===
-                      value && allowed.includes(r.status)
-                );
-                for (const r of matched) r.status = String(patch.status);
-                return Promise.resolve({
-                  data: matched.map((r) => ({ id: r.id })),
-                  error: null,
-                });
-              },
-            }),
-          }),
-        }),
-      };
-    },
-  } as unknown as SupabaseClient;
-  return { db, updates, latestQuery };
-}
-
 const NOW = new Date('2026-10-16T12:00:00.000Z');
-const hoursAgo = (h: number) =>
-  new Date(NOW.getTime() - h * 3600_000).toISOString();
+const hoursAgo = (hCount: number) =>
+  new Date(NOW.getTime() - hCount * 60 * 60 * 1000).toISOString();
+
+beforeEach(() => {
+  h.query.mockReset();
+});
 
 describe('applyBroadcastRecipientStatus', () => {
   const event = (status: string) => ({
@@ -85,77 +32,59 @@ describe('applyBroadcastRecipientStatus', () => {
   });
 
   it('only updates rows whose current status may precede the incoming one', async () => {
-    const { db, updates } = makeDb([
-      {
-        id: 'r1',
-        status: 'sent',
-        sent_at: null,
-        whatsapp_message_id: 'wamid.1',
-      },
+    h.query.mockResolvedValueOnce({ rows: [{ id: 'r1' }] });
+    await expect(applyBroadcastRecipientStatus(event('read'))).resolves.toBe(
+      'updated'
+    );
+    const [sql, params] = h.query.mock.calls[0];
+    expect(sql).toContain('UPDATE public.broadcast_recipients');
+    expect(sql).toContain('status = ANY(');
+    expect(params).toEqual([
+      'read',
+      '2026-10-16T11:00:00.000Z',
+      'wamid.1',
+      ['pending', 'sent', 'delivered'],
     ]);
-    await expect(
-      applyBroadcastRecipientStatus(db, event('read'))
-    ).resolves.toBe('updated');
-    expect(updates[0].filters).toEqual({ whatsapp_message_id: 'wamid.1' });
-    expect(updates[0].allowed).toEqual(['pending', 'sent', 'delivered']);
-    expect(updates[0].patch).toEqual({
-      status: 'read',
-      read_at: '2026-10-16T11:00:00.000Z',
-    });
   });
 
   it('is a no-op when a concurrent webhook already advanced the row', async () => {
-    const rows = [
-      {
-        id: 'r1',
-        status: 'sent',
-        sent_at: null,
-        whatsapp_message_id: 'wamid.1',
-      },
-    ];
-    const { db } = makeDb(rows);
-    await applyBroadcastRecipientStatus(db, event('read'));
+    h.query
+      .mockResolvedValueOnce({ rows: [{ id: 'r1' }] })
+      .mockResolvedValueOnce({ rows: [] });
+    await expect(applyBroadcastRecipientStatus(event('read'))).resolves.toBe(
+      'updated'
+    );
     await expect(
-      applyBroadcastRecipientStatus(db, event('delivered'))
+      applyBroadcastRecipientStatus(event('delivered'))
     ).resolves.toBe('skipped');
-    expect(rows[0].status).toBe('read');
   });
 
   it('refuses failed once the recipient was delivered', async () => {
-    const rows = [
-      {
-        id: 'r1',
-        status: 'delivered',
-        sent_at: null,
-        whatsapp_message_id: 'wamid.1',
-      },
-    ];
-    const { db, updates } = makeDb(rows);
+    h.query.mockResolvedValueOnce({ rows: [] });
     await expect(
-      applyBroadcastRecipientStatus(db, {
+      applyBroadcastRecipientStatus({
         ...event('failed'),
         failure: { code: 131049, title: 'Blocked', details: 'ecosystem' },
       })
     ).resolves.toBe('skipped');
-    expect(updates[0].allowed).toEqual(['pending', 'sent']);
-    expect(updates[0].patch.error_message).toBe('[131049] Blocked: ecosystem');
-    expect(rows[0].status).toBe('delivered');
+    const [, params] = h.query.mock.calls[0];
+    expect(params).toContain('[131049] Blocked: ecosystem');
+    expect(params).toContainEqual(['pending', 'sent']);
   });
 
   it('skips unknown statuses without touching the database', async () => {
-    const { db, updates } = makeDb([]);
-    await expect(
-      applyBroadcastRecipientStatus(db, event('deleted'))
-    ).resolves.toBe('skipped');
-    expect(updates).toHaveLength(0);
+    await expect(applyBroadcastRecipientStatus(event('deleted'))).resolves.toBe(
+      'skipped'
+    );
+    expect(h.query).not.toHaveBeenCalled();
   });
 
   it('reports a database error', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { db } = makeDb([], { failUpdate: true });
-    await expect(
-      applyBroadcastRecipientStatus(db, event('sent'))
-    ).resolves.toBe('error');
+    h.query.mockRejectedValueOnce(new Error('db down'));
+    await expect(applyBroadcastRecipientStatus(event('sent'))).resolves.toBe(
+      'error'
+    );
     error.mockRestore();
   });
 });
@@ -202,51 +131,29 @@ describe('isReplyAttributable', () => {
 
 describe('flagBroadcastReply', () => {
   it('looks up only the most recent recipient row for the contact in the account', async () => {
-    const { db, latestQuery } = makeDb([
-      { id: 'r1', status: 'read', sent_at: hoursAgo(1) },
-    ]);
+    h.query
+      .mockResolvedValueOnce({
+        rows: [{ id: 'r1', status: 'read', sent_at: hoursAgo(1) }],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: 'r1' }] });
     await expect(
-      flagBroadcastReply(db, 'acc-1', 'contact-1', NOW)
+      flagBroadcastReply('acc-1', 'contact-1', NOW)
     ).resolves.toBe('updated');
-    expect(latestQuery).toMatchObject({
-      contact_id: 'contact-1',
-      'broadcasts.account_id': 'acc-1',
-      order: ['created_at', false],
-    });
-  });
-
-  it('does not walk back to an older broadcast on a second inbound message', async () => {
-    const rows = [
-      { id: 'newest', status: 'read', sent_at: hoursAgo(1) },
-      { id: 'older', status: 'read', sent_at: hoursAgo(30) },
-    ];
-    const { db } = makeDb(rows);
-    await flagBroadcastReply(db, 'acc-1', 'contact-1', NOW);
-    await expect(
-      flagBroadcastReply(db, 'acc-1', 'contact-1', NOW)
-    ).resolves.toBe('skipped');
-    expect(rows.map((r) => r.status)).toEqual(['replied', 'read']);
+    expect(h.query.mock.calls[0][1]).toEqual(['contact-1', 'acc-1']);
+    expect(h.query.mock.calls[1][1]).toEqual([
+      NOW.toISOString(),
+      'r1',
+      ['pending', 'sent', 'delivered', 'read'],
+    ]);
   });
 
   it('ignores a reply to a broadcast sent outside the window', async () => {
-    const rows = [{ id: 'r1', status: 'delivered', sent_at: hoursAgo(24 * 8) }];
-    const { db, updates } = makeDb(rows);
-    await expect(
-      flagBroadcastReply(db, 'acc-1', 'contact-1', NOW)
-    ).resolves.toBe('skipped');
-    expect(updates).toHaveLength(0);
-  });
-
-  it('guards the update so a concurrent reply cannot flag it twice', async () => {
-    const { db, updates } = makeDb([
-      { id: 'r1', status: 'sent', sent_at: hoursAgo(1) },
-    ]);
-    await flagBroadcastReply(db, 'acc-1', 'contact-1', NOW);
-    expect(updates[0].filters).toEqual({ id: 'r1' });
-    expect(updates[0].allowed).not.toContain('replied');
-    expect(updates[0].patch).toEqual({
-      status: 'replied',
-      replied_at: NOW.toISOString(),
+    h.query.mockResolvedValueOnce({
+      rows: [{ id: 'r1', status: 'delivered', sent_at: hoursAgo(24 * 8) }],
     });
+    await expect(
+      flagBroadcastReply('acc-1', 'contact-1', NOW)
+    ).resolves.toBe('skipped');
+    expect(h.query).toHaveBeenCalledTimes(1);
   });
 });

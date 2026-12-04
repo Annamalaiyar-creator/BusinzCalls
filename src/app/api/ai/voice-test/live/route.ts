@@ -3,7 +3,6 @@ import { retrieveKnowledge } from '@/lib/ai/knowledge';
 import { latestUserMessage } from '@/lib/ai/query';
 import { getT } from '@/lib/i18n/translate';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
-import { createClient } from '@/lib/supabase/server';
 import {
   answerStream,
   readFacts,
@@ -12,11 +11,8 @@ import {
 import { liveSession } from '@/lib/voice/live-session';
 
 const t = getT('Api');
-
-/** Answers are started early and sometimes dropped, so above the usual. */
 const LIMIT = { limit: 120, windowMs: 60_000 };
 
-/** POST (call token): answer with the local model, without sign-in checks. */
 export async function POST(request: Request) {
   const started = performance.now();
   const session = liveSession(request);
@@ -33,10 +29,9 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
-  // Runs as the signed-in person, so row security still applies.
+
   const knowledge = session.hasKnowledge
     ? await retrieveKnowledge(
-        await createClient(),
         session.accountId,
         session.config,
         latestUserMessage(messages)

@@ -1,23 +1,4 @@
-// ============================================================
-// Public-API broadcast core.
-//
-// Splits a broadcast into two phases so the HTTP route can persist +
-// acknowledge fast and fan out afterwards (in `after()`):
-//
-//   createBroadcast()  — validate, resolve contacts, insert the
-//                        `broadcasts` row + `broadcast_recipients`
-//                        rows (status 'pending'), return a plan.
-//   deliverBroadcast() — send each recipient's template via Meta
-//                        (phone-variant retry), stamp each recipient
-//                        row + the aggregate counts, finalize status.
-//
-// Recipient rows carry `whatsapp_message_id`, so the inbound webhook's
-// status handler (which matches on that column) updates delivered/read
-// for API broadcasts exactly as it does for dashboard ones.
-// ============================================================
-
-import type { SupabaseClient } from '@supabase/supabase-js';
-
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
@@ -29,7 +10,6 @@ import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import type { MessageTemplate } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
 
-/** Thrown by createBroadcast on a caller-visible failure; route maps it. */
 export class BroadcastError extends Error {
   readonly code: string;
   readonly status: number;
@@ -42,9 +22,7 @@ export class BroadcastError extends Error {
 }
 
 export interface BroadcastRecipientInput {
-  /** E.164 phone. */
   to: string;
-  /** Positional body params for the template ({{1}}, {{2}}…). */
   params?: string[];
 }
 
@@ -69,7 +47,6 @@ export interface BroadcastPlan {
   accessToken: string;
   templateRow: MessageTemplate | null;
   planned: PlannedRecipient[];
-  /** Phones rejected up front (invalid E.164) — counted as failed. */
   rejected: number;
 }
 
@@ -79,14 +56,7 @@ export interface CreatedBroadcastPlan extends BroadcastPlan {
 
 const MAX_RECIPIENTS = 1000;
 
-/**
- * Validate + persist a broadcast, resolving each recipient to a
- * contact. Returns a plan for {@link deliverBroadcast}. Throws
- * {@link BroadcastError} on bad input / missing config / a malformed
- * template / a DB failure — nothing is sent in this phase.
- */
 export async function createBroadcast(
-  db: SupabaseClient,
   accountId: string,
   auditUserId: string,
   params: CreateBroadcastParams
@@ -111,14 +81,19 @@ export async function createBroadcast(
     );
   }
 
-  // Config (fail fast + provides the audit trail owner already resolved
-  // by the caller). Meta send needs phone_number_id + decrypted token.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-  if (configError || !config) {
+  const { rows: configRows } = await query<{
+    phone_number_id: string;
+    access_token: string;
+  }>(
+    `SELECT phone_number_id, access_token
+     FROM public.whatsapp_config
+     WHERE account_id = $1
+     ORDER BY is_default DESC, created_at ASC
+     LIMIT 1`,
+    [accountId]
+  );
+  const config = configRows[0];
+  if (!config) {
     throw new BroadcastError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
@@ -127,10 +102,7 @@ export async function createBroadcast(
   }
   const accessToken = decrypt(config.access_token);
 
-  // Template row (once) for header/button components; guard a
-  // malformed local row rather than N identical opaque failures.
   const resolvedTemplate = await resolveTemplateRow(
-    db,
     accountId,
     templateName,
     params.templateLanguage
@@ -144,11 +116,6 @@ export async function createBroadcast(
   }
   const templateRow = resolvedTemplate.row;
 
-  // Resolve each recipient to a contact. Invalid phones are dropped
-  // (counted as rejected) rather than aborting the whole broadcast.
-  // `to` is raw integrator input, so the leading `+` is required — a
-  // national-format number would otherwise be delivered to whichever
-  // country its leading digits spell (issue #586).
   const resolved: { contactId: string; phone: string; params: string[] }[] = [];
   let rejected = 0;
   for (const r of recipients) {
@@ -158,7 +125,7 @@ export async function createBroadcast(
       rejected++;
       continue;
     }
-    const { id } = await findOrCreateContact(db, accountId, auditUserId, {
+    const { id } = await findOrCreateContact(accountId, auditUserId, {
       phone: to,
     });
     resolved.push({
@@ -170,11 +137,6 @@ export async function createBroadcast(
     });
   }
 
-  // Collapse recipients that resolved to the SAME contact (the caller
-  // listed a phone twice, or two numbers fuzzy-matched to one contact).
-  // Keep the first occurrence so the contact is messaged once and its
-  // params aren't silently overwritten by a later duplicate — and so
-  // the row↔params pairing below (keyed by contact_id) is unambiguous.
   const seenContact = new Set<string>();
   const deduped = resolved.filter((r) => {
     if (seenContact.has(r.contactId)) return false;
@@ -190,56 +152,57 @@ export async function createBroadcast(
     );
   }
 
-  // Persist the broadcast + its recipients. The count columns
-  // (sent/delivered/read/replied/failed) are owned by the DB aggregate
-  // trigger (migrations 003/005) and derived purely from
-  // broadcast_recipients rows — we deliberately do NOT seed them here
-  // (a manual value would be clobbered by the trigger on the first
-  // recipient change). `rejected` phones have no recipient row, so they
-  // are reported to the caller in the POST response, not in these
-  // persisted counts.
-  // Insert the parent broadcast and its recipient rows in ONE transaction
-  // (migration 037's create_broadcast_with_recipients). Previously these
-  // were two separate inserts: if the recipient insert failed, the parent
-  // was already persisted with status 'sending' and no recipients, leaving
-  // an orphaned campaign that looked like it was sending but had no
-  // delivery plan (issue #370). The function body is atomic, so a recipient
-  // failure now rolls the parent back and nothing orphaned survives.
-  const { data: createdRows, error: createErr } = await db.rpc(
-    'create_broadcast_with_recipients',
-    {
-      p_account_id: accountId,
-      p_user_id: auditUserId,
-      p_name: name || `API broadcast (${templateName})`,
-      p_template_name: templateName,
-      p_template_language: resolvedTemplate.language,
-      p_total_recipients: deduped.length,
-      p_contact_ids: deduped.map((r) => r.contactId),
-      // Frozen per-recipient params (migration 038) — without them a
-      // resume of this broadcast has no way to reconstruct {{1}}.
-      p_template_params: deduped.map((r) => r.params),
+  const { broadcastId, recipientRows } = await withTenantTransaction(
+    { accountId, userId: auditUserId },
+    async (client) => {
+      const bcRes = await client.query<{ id: string }>(
+        `INSERT INTO public.broadcasts (
+           account_id, user_id, name, template_name, template_language,
+           status, total_recipients
+         ) VALUES ($1, $2, $3, $4, $5, 'sending', $6)
+         RETURNING id`,
+        [
+          accountId,
+          auditUserId,
+          name || `API broadcast (${templateName})`,
+          templateName,
+          resolvedTemplate.language,
+          deduped.length,
+        ]
+      );
+      const bId = bcRes.rows[0].id;
+
+      const created: Array<{ recipient_id: string; contact_id: string }> = [];
+      for (const r of deduped) {
+        const recRes = await client.query<{ id: string }>(
+          `INSERT INTO public.broadcast_recipients (
+             broadcast_id, contact_id, status, template_params
+           ) VALUES ($1, $2, 'pending', $3::jsonb)
+           RETURNING id`,
+          [bId, r.contactId, JSON.stringify(r.params)]
+        );
+        created.push({
+          recipient_id: recRes.rows[0].id,
+          contact_id: r.contactId,
+        });
+      }
+
+      return { broadcastId: bId, recipientRows: created };
     }
-  );
-  if (createErr || !createdRows || createdRows.length === 0) {
-    console.error('[broadcast-core] create broadcast error:', createErr);
+  ).catch((err) => {
+    console.error('[broadcast-core] create broadcast error:', err);
     throw new BroadcastError('internal', 'Failed to create broadcast', 500);
-  }
+  });
 
-  const broadcastId = createdRows[0].broadcast_id as string;
-
-  // Pair each inserted recipient row back to its phone/params by
-  // contact_id — unambiguous now that duplicates are collapsed.
   const byContact = new Map(deduped.map((r) => [r.contactId, r]));
-  const planned: PlannedRecipient[] = createdRows.map(
-    (row: { recipient_id: string; contact_id: string }) => {
-      const r = byContact.get(row.contact_id)!;
-      return {
-        recipientRowId: row.recipient_id,
-        phone: r.phone,
-        params: r.params,
-      };
-    }
-  );
+  const planned: PlannedRecipient[] = recipientRows.map((row) => {
+    const r = byContact.get(row.contact_id)!;
+    return {
+      recipientRowId: row.recipient_id,
+      phone: r.phone,
+      params: r.params,
+    };
+  });
 
   return {
     broadcastId,
@@ -254,23 +217,7 @@ export async function createBroadcast(
   };
 }
 
-/**
- * Fan out a {@link BroadcastPlan}: send each recipient's template
- * (phone-variant retry) and stamp its `broadcast_recipients` row.
- * Best-effort per recipient — one failure never aborts the rest.
- * Designed to run inside `after()`.
- *
- * The per-status count columns on `broadcasts` are owned by the DB
- * aggregate trigger (migrations 003/005): each recipient-row update
- * below advances them automatically, and later Meta delivery/read
- * webhooks keep advancing them. We therefore never write those columns
- * here — only the terminal `status` — otherwise a manual value would
- * race and clobber the trigger-maintained counts.
- */
-export async function deliverBroadcast(
-  db: SupabaseClient,
-  plan: BroadcastPlan
-): Promise<void> {
+export async function deliverBroadcast(plan: BroadcastPlan): Promise<void> {
   for (const recipient of plan.planned) {
     const variants = phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
@@ -294,76 +241,105 @@ export async function deliverBroadcast(
         const message =
           error instanceof Error ? error.message : 'Unknown error';
         lastError = message;
-        // Only a "recipient not allowed" error is worth another variant.
         if (!isRecipientNotAllowedError(message)) break;
       }
     }
 
     if (sentMessageId) {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'sent',
-          sent_at: new Date().toISOString(),
-          whatsapp_message_id: sentMessageId,
-          error_message: null,
-        })
-        .eq('id', recipient.recipientRowId);
+      await query(
+        `UPDATE public.broadcast_recipients
+         SET status = 'sent',
+             sent_at = now(),
+             whatsapp_message_id = $2,
+             error_message = NULL
+         WHERE id = $1`,
+        [recipient.recipientRowId, sentMessageId]
+      );
     } else {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'failed',
-          error_message: lastError || 'Unknown error',
-        })
-        .eq('id', recipient.recipientRowId);
+      await query(
+        `UPDATE public.broadcast_recipients
+         SET status = 'failed',
+             error_message = $2
+         WHERE id = $1`,
+        [recipient.recipientRowId, lastError || 'Unknown error']
+      );
     }
   }
 
-  await finalizeBroadcastStatus(db, plan.broadcastId);
+  await finalizeBroadcastStatus(plan.broadcastId);
 }
 
-/**
- * Flip a broadcast out of `sending` once no recipient is left pending.
- *
- * Derived from the recipient rows rather than from a counter local to
- * one delivery pass: a resume (issue #472) delivers only the leftovers,
- * so "nothing sent *this* pass" must not mark a campaign failed when
- * 800 of its 1 000 recipients went out earlier. `failed` means every
- * single recipient failed; anything else that reached Meta is `sent`,
- * with the per-recipient failures visible in `failed_count`.
- *
- * Per-status counts stay trigger-owned (migrations 003/005) — only the
- * terminal `status` is written here.
- */
 export async function finalizeBroadcastStatus(
-  db: SupabaseClient,
   broadcastId: string
 ): Promise<void> {
-  const countWhere = async (status: string): Promise<number> => {
-    const { count } = await db
-      .from('broadcast_recipients')
-      .select('id', { count: 'exact', head: true })
-      .eq('broadcast_id', broadcastId)
-      .eq('status', status);
-    return count ?? 0;
-  };
+  const { rows } = await query<{
+    pending: string;
+    sent: string;
+    delivered: string;
+    read: string;
+    replied: string;
+    failed: string;
+    total: string;
+  }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE status = 'pending')::text AS pending,
+       COUNT(*) FILTER (WHERE status IN ('sent', 'delivered', 'read', 'replied'))::text AS sent,
+       COUNT(*) FILTER (WHERE status IN ('delivered', 'read', 'replied'))::text AS delivered,
+       COUNT(*) FILTER (WHERE status IN ('read', 'replied'))::text AS read,
+       COUNT(*) FILTER (WHERE status = 'replied')::text AS replied,
+       COUNT(*) FILTER (WHERE status = 'failed')::text AS failed,
+       COUNT(*)::text AS total
+     FROM public.broadcast_recipients
+     WHERE broadcast_id = $1`,
+    [broadcastId]
+  );
 
-  // Still work outstanding (a capped resume pass) — leave it 'sending'
-  // so the UI keeps offering Resume.
-  if ((await countWhere('pending')) > 0) return;
+  const counts = rows[0];
+  if (!counts) return;
+  const pending = Number(counts.pending);
+  const failed = Number(counts.failed);
+  const total = Number(counts.total);
 
-  const failed = await countWhere('failed');
-  const { count: total } = await db
-    .from('broadcast_recipients')
-    .select('id', { count: 'exact', head: true })
-    .eq('broadcast_id', broadcastId);
+  if (pending > 0) {
+    await query(
+      `UPDATE public.broadcasts
+       SET sent_count = $2,
+           delivered_count = $3,
+           read_count = $4,
+           replied_count = $5,
+           failed_count = $6,
+           updated_at = now()
+       WHERE id = $1`,
+      [
+        broadcastId,
+        Number(counts.sent),
+        Number(counts.delivered),
+        Number(counts.read),
+        Number(counts.replied),
+        failed,
+      ]
+    );
+    return;
+  }
 
-  await db
-    .from('broadcasts')
-    .update({
-      status: failed > 0 && failed === (total ?? 0) ? 'failed' : 'sent',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', broadcastId);
+  await query(
+    `UPDATE public.broadcasts
+     SET status = $2,
+         sent_count = $3,
+         delivered_count = $4,
+         read_count = $5,
+         replied_count = $6,
+         failed_count = $7,
+         updated_at = now()
+     WHERE id = $1`,
+    [
+      broadcastId,
+      failed > 0 && failed === total ? 'failed' : 'sent',
+      Number(counts.sent),
+      Number(counts.delivered),
+      Number(counts.read),
+      Number(counts.replied),
+      failed,
+    ]
+  );
 }

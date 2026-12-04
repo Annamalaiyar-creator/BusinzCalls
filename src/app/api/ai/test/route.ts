@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -25,7 +26,7 @@ const t = getT('Api');
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(`ai-test:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
@@ -68,16 +69,18 @@ export async function POST(request: Request) {
     const rawKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
     let apiKeyPlain = rawKey;
     if (!apiKeyPlain || provider === 'openai_compatible') {
-      const { data } = await supabase
-        .from('ai_configs')
-        .select('api_key, provider, base_url')
-        .eq('account_id', accountId)
-        .maybeSingle();
-      existing = data as unknown as {
+      const { rows } = await query<{
         api_key: string;
         provider: AiProvider;
         base_url: string | null;
-      } | null;
+      }>(
+        `SELECT api_key, provider, base_url
+         FROM public.ai_configs
+         WHERE account_id = $1
+         LIMIT 1`,
+        [accountId]
+      );
+      existing = rows[0] ?? null;
     }
     let baseUrl: string | null = null;
     if (provider === 'openai_compatible') {

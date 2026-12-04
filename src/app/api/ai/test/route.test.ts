@@ -11,6 +11,11 @@ const h = vi.hoisted(() => ({
     apiKey: string;
     baseUrl: string | null;
   }[],
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
 }));
 
 vi.mock('next/server', () => ({
@@ -27,15 +32,6 @@ vi.mock('@/lib/auth/account', () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-    supabase: {
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            maybeSingle: async () => ({ data: h.stored, error: null }),
-          }),
-        }),
-      }),
-    },
   }),
   toErrorResponse: (err: unknown) => ({
     body: { error: err instanceof Error ? err.message : 'error' },
@@ -76,6 +72,10 @@ function post(body: Record<string, unknown>) {
 beforeEach(() => {
   __resetRateLimitForTests();
   h.validateCalls = [];
+  h.query.mockReset();
+  h.query.mockImplementation(async () => ({
+    rows: h.stored ? [h.stored] : [],
+  }));
   h.stored = {
     api_key: 'enc-key',
     provider: 'openai_compatible',

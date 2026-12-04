@@ -24,7 +24,6 @@ import {
   type MediaHeaderKind,
 } from '@/lib/whatsapp/media-header-types';
 import { useAuth } from '@/hooks/use-auth';
-import { fetchAccountTemplates } from '@/lib/settings/account-catalog';
 import { canEditTemplateCategory } from '@/lib/whatsapp/template-category-edit';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -214,10 +213,13 @@ export function TemplateManager() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user?.id, accountId]);
 
-  async function fetchTemplates(acctId: string) {
+  async function fetchTemplates(_acctId: string) {
     try {
       setLoading(true);
-      setTemplates(await fetchAccountTemplates(supabase, acctId));
+      const res = await fetch('/api/whatsapp/templates');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { templates?: MessageTemplate[] };
+      setTemplates(data.templates ?? []);
     } catch (err) {
       console.error('Failed to fetch templates:', err);
       toast.error(t('toastLoadFailed'));

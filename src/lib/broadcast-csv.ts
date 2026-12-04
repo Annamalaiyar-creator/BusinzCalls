@@ -19,7 +19,7 @@
  * logic has to live outside the component to be testable.
  */
 
-import { dedupeByPhone } from '@/lib/contacts/dedupe';
+import { dedupeByPhone } from '@/lib/contacts/dedupe-utils';
 import { parseContactCsv } from '@/lib/contacts/parse-contact-csv';
 
 /** The shape the wizard hands to `createAndSendBroadcast`. */

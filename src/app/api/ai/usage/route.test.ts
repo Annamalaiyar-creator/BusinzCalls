@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   since: null as string | null,
-  ranges: [] as [number, number][],
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
 }));
 
 vi.mock('next/server', () => ({
@@ -20,25 +24,6 @@ vi.mock('@/lib/auth/account', () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-    supabase: {
-      from: () => {
-        const chain = {
-          select: () => chain,
-          eq: () => chain,
-          gte: (_col: string, value: string) => {
-            h.since = value;
-            return chain;
-          },
-          order: () => chain,
-          range: async (from: number, to: number) => {
-            h.ranges.push([from, to]);
-            const end = Math.min(to + 1, from + 1000);
-            return { data: h.rows.slice(from, end), error: null };
-          },
-        };
-        return chain;
-      },
-    },
   }),
   toErrorResponse: () => ({ body: { error: 'error' }, status: 500 }),
 }));
@@ -78,7 +63,11 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-05-18T12:00:00Z'));
   h.rows = [];
   h.since = null;
-  h.ranges = [];
+  h.query.mockReset();
+  h.query.mockImplementation(async (_sql: string, params: unknown[]) => {
+    h.since = (params[1] as string) ?? null;
+    return { rows: h.rows.slice(0, 10_001) };
+  });
 });
 
 afterEach(() => {
@@ -110,12 +99,11 @@ describe('GET /api/ai/usage', () => {
     expect(res.body.time_zone).toBe('UTC');
   });
 
-  it('pages past the 1000-row response cap', async () => {
+  it('loads more than 1000 rows without PostgREST paging', async () => {
     h.rows = Array.from({ length: 2500 }, () => row('2026-05-18T10:00:00Z', 1));
     const res = await get('days=1');
     expect(res.body.totals.calls).toBe(2500);
     expect(res.body.truncated).toBe(false);
-    expect(h.ranges.length).toBeGreaterThan(2);
   });
 
   it('flags truncation once the row cap is exceeded', async () => {

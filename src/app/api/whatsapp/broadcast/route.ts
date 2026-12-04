@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder';
@@ -75,7 +76,7 @@ export async function POST(request: Request) {
     // to arbitrary phone numbers from the account's WhatsApp number.
     // Nothing about that is recoverable after the fact, so the check has
     // to happen here.
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
 
     // Per-user broadcast budget. Note: this limits how often a user
     // can *start* a campaign, not how many messages go out inside
@@ -122,13 +123,20 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('account_id', accountId)
-      .single();
+    const { rows: configs } = await query<{
+      phone_number_id: string;
+      access_token: string;
+    }>(
+      `SELECT phone_number_id, access_token
+       FROM public.whatsapp_config
+       WHERE account_id = $1
+       ORDER BY is_default DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const config = configs[0];
 
-    if (configError || !config) {
+    if (!config) {
       return NextResponse.json(
         {
           error: t('common.whatsappNotConfiguredSetup'),
@@ -141,11 +149,10 @@ export async function POST(request: Request) {
 
     // Load the template row once so sendTemplateMessage can build
     // header + button components on each iteration. Loading inside
-    // the loop would N+1 against Supabase for every recipient.
+    // the loop would N+1 against PostgreSQL for every recipient.
     // Guard against a malformed local row crashing every send in
     // the loop with the same opaque TypeError — fail loudly once.
     const resolvedTemplate = await resolveTemplateRow(
-      supabase,
       accountId,
       template_name,
       template_language

@@ -59,10 +59,9 @@ export async function POST(request: Request) {
       typeof body.template_name === 'string' ? body.template_name : '';
     const recipients = Array.isArray(body.recipients) ? body.recipients : [];
 
-    const auditUserId = await resolveAuditUserId(ctx.supabase, ctx.accountId);
+    const auditUserId = await resolveAuditUserId(ctx.accountId);
 
     const plan = await createBroadcast(
-      ctx.supabase,
       ctx.accountId,
       auditUserId,
       {
@@ -82,7 +81,7 @@ export async function POST(request: Request) {
     // Fan out after the response is sent. Uses the same service-role
     // client — no request-scoped auth needed for the Meta calls or
     // the account-scoped row updates.
-    after(() => deliverBroadcast(ctx.supabase, plan));
+    after(() => deliverBroadcast(plan));
 
     return ok(
       {

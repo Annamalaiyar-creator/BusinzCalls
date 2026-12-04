@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   row: null as Record<string, unknown> | null,
   updates: [] as Record<string, unknown>[],
+  query: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/account', () => ({
@@ -12,32 +13,8 @@ vi.mock('@/lib/auth/account', () => ({
   ),
 }));
 
-vi.mock('@/lib/automations/admin-client', () => ({
-  supabaseAdmin: () => ({
-    from: () => {
-      let op = 'select';
-      const builder: Record<string, unknown> = {
-        select: () => builder,
-        eq: () => builder,
-        update: (patch: Record<string, unknown>) => {
-          op = 'update';
-          h.updates.push(patch);
-          return builder;
-        },
-        delete: () => {
-          op = 'delete';
-          return builder;
-        },
-        maybeSingle: () => Promise.resolve({ data: h.row, error: null }),
-        then: (resolve: (v: { data: unknown; error: null }) => void) =>
-          resolve({
-            data: op === 'delete' ? (h.row ? [{ id: 'q' }] : []) : null,
-            error: null,
-          }),
-      };
-      return builder;
-    },
-  }),
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
 }));
 
 import { DELETE, PATCH } from './route';
@@ -56,6 +33,27 @@ function patch(body: unknown) {
 beforeEach(() => {
   h.row = { kind: 'text', content_text: 'Hi', interactive_payload: null };
   h.updates = [];
+  h.query.mockReset();
+  h.query.mockImplementation(async (sql: string, qParams: unknown[] = []) => {
+    if (sql.includes('FROM public.quick_replies')) {
+      return { rows: h.row ? [h.row] : [] };
+    }
+    if (sql.includes('UPDATE public.quick_replies')) {
+      const setPart = sql.split('SET ')[1]?.split(' WHERE ')[0] ?? '';
+      const obj: Record<string, unknown> = {};
+      for (const expr of setPart.split(',').map((s) => s.trim())) {
+        const [col, valExpr] = expr.split('=').map((s) => s.trim());
+        const m = valExpr?.match(/^\$(\d+)/);
+        if (m) obj[col] = qParams[Number(m[1]) - 1];
+      }
+      h.updates.push(obj);
+      return { rows: h.row ? [{ ...h.row, ...obj }] : [] };
+    }
+    if (sql.includes('DELETE FROM public.quick_replies')) {
+      return { rows: h.row ? [{ id: 'q' }] : [] };
+    }
+    return { rows: [] };
+  });
 });
 
 describe('/api/quick-replies/[id]', () => {

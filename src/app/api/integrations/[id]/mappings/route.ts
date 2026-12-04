@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 
 const TRANSFORMS = [
   'none',
@@ -14,18 +14,12 @@ const TRANSFORMS = [
   'json',
 ];
 
-async function loadIntegration(
-  supabase: SupabaseClient,
-  accountId: string,
-  id: string
-) {
-  const { data } = await supabase
-    .from('integrations')
-    .select('id')
-    .eq('id', id)
-    .eq('account_id', accountId)
-    .maybeSingle();
-  return data;
+async function loadIntegration(accountId: string, id: string) {
+  const { rows } = await query<{ id: string }>(
+    `SELECT id FROM public.integrations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    [id, accountId]
+  );
+  return rows[0] ?? null;
 }
 
 export async function GET(
@@ -33,19 +27,19 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { supabase, accountId } = await requireRole('agent');
+    const { accountId } = await requireRole('agent');
     const { id } = await params;
-    const integration = await loadIntegration(supabase, accountId, id);
+    const integration = await loadIntegration(accountId, id);
     if (!integration)
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
-    const { data, error } = await supabase
-      .from('integration_field_mappings')
-      .select('*')
-      .eq('integration_id', id)
-      .order('created_at', { ascending: true });
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ mappings: data ?? [] });
+
+    const { rows } = await query(
+      `SELECT * FROM public.integration_field_mappings
+       WHERE integration_id = $1 AND account_id = $2
+       ORDER BY created_at ASC`,
+      [id, accountId]
+    );
+    return NextResponse.json({ mappings: rows });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -56,9 +50,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { supabase, accountId } = await requireRole('admin');
+    const { accountId } = await requireRole('admin');
     const { id } = await params;
-    const integration = await loadIntegration(supabase, accountId, id);
+    const integration = await loadIntegration(accountId, id);
     if (!integration)
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
@@ -74,7 +68,14 @@ export async function PUT(
         { status: 400 }
       );
 
-    const rows = [];
+    const rows: Array<{
+      internal_field: string;
+      external_field: string;
+      transform: string;
+      default_value: unknown;
+      required: boolean;
+    }> = [];
+
     for (const m of mappings) {
       const internalField = String(m?.internal_field ?? '').trim();
       const externalField = String(m?.external_field ?? '').trim();
@@ -87,21 +88,39 @@ export async function PUT(
         internal_field: internalField,
         external_field: externalField,
         transform: TRANSFORMS.includes(String(m.transform))
-          ? m.transform
+          ? String(m.transform)
           : 'none',
         default_value: m.default_value ?? null,
         required: !!m.required,
       });
     }
 
-    // One transaction: a failed insert must not lose the existing mappings.
-    const { error } = await supabase.rpc('replace_integration_mappings', {
-      p_integration_id: id,
-      p_mappings: rows,
+    await withTenantTransaction({ accountId }, async (client) => {
+      await client.query(
+        `DELETE FROM public.integration_field_mappings
+         WHERE integration_id = $1 AND account_id = $2`,
+        [id, accountId]
+      );
+      for (const r of rows) {
+        await client.query(
+          `INSERT INTO public.integration_field_mappings (
+             integration_id, account_id, internal_field, external_field,
+             transform, default_value, required
+           ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+          [
+            id,
+            accountId,
+            r.internal_field,
+            r.external_field,
+            r.transform,
+            r.default_value !== null ? JSON.stringify(r.default_value) : null,
+            r.required,
+          ]
+        );
+      }
     });
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ success: true });
+
+    return NextResponse.json({ mappings: rows });
   } catch (err) {
     return toErrorResponse(err);
   }

@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
 import {
   ForbiddenError,
   UnauthorizedError,
+  getCurrentAccount,
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   getSubscribedApps,
   listWabaPhoneNumbers,
@@ -38,44 +38,7 @@ import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-/**
- * Resolve the caller's account_id from their profile. Inlined here
- * (rather than going through `@/lib/auth/account.getCurrentAccount`)
- * because the GET handler wants to return shaped 200s for every
- * non-auth failure mode, not throw — keeping the helper minimal lets
- * the existing response branches stay as-is.
- *
- * Returns null if the user has no profile or no account; callers
- * should treat that the same as "not connected".
- */
-async function resolveAccountId(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  userId: string
-): Promise<string | null> {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (error || !data?.account_id) return null;
-  return data.account_id as string;
-}
-
-// Lazy-initialised service-role client. We need it to detect a
-// phone_number_id already claimed by a *different* user — under RLS,
-// the user's own session can't see other users' rows, so the conflict
-// would be invisible without the service role.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let _adminClient: any = null;
-function supabaseAdmin() {
-  if (!_adminClient) {
-    _adminClient = createAdminClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-  }
-  return _adminClient;
-}
+// Native PostgreSQL account resolution handled via getCurrentAccount() / requireRole().
 
 /**
  * Shape every failed Meta call into `{ error, meta }` — the actionable
@@ -121,22 +84,17 @@ function metaFailure(
  */
 export async function GET() {
   try {
-    const supabase = await createClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: t('common.unauthorized') },
-        { status: 401 }
-      );
-    }
-
-    const accountId = await resolveAccountId(supabase, user.id);
-    if (!accountId) {
+    let accountId: string;
+    try {
+      const ctx = await getCurrentAccount();
+      accountId = ctx.accountId;
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        return NextResponse.json(
+          { error: t('common.unauthorized') },
+          { status: 401 }
+        );
+      }
       return NextResponse.json(
         {
           connected: false,
@@ -147,15 +105,49 @@ export async function GET() {
       );
     }
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select(
-        'phone_number_id, waba_id, access_token, verify_token, status, registered_at, subscribed_apps_at, last_registration_error, mirror_inbound_media, messaging_automation_enabled, voice_calling_enabled, dry_run_mode'
-      )
-      .eq('account_id', accountId)
-      .maybeSingle();
-
-    if (configError) {
+    let config: {
+      phone_number_id: string;
+      waba_id: string | null;
+      access_token: string;
+      verify_token: string | null;
+      status: string;
+      registered_at: string | null;
+      subscribed_apps_at: string | null;
+      last_registration_error: string | null;
+      mirror_inbound_media: boolean;
+      messaging_automation_enabled: boolean;
+      voice_calling_enabled: boolean;
+      dry_run_mode: boolean;
+    } | undefined;
+    try {
+      const res = await query<{
+        phone_number_id: string;
+        waba_id: string | null;
+        access_token: string;
+        verify_token: string | null;
+        status: string;
+        registered_at: string | null;
+        subscribed_apps_at: string | null;
+        last_registration_error: string | null;
+        mirror_inbound_media: boolean;
+        messaging_automation_enabled: boolean;
+        voice_calling_enabled: boolean;
+        dry_run_mode: boolean;
+      }>(
+        `SELECT phone_number_id, waba_id, access_token, verify_token, status,
+                registered_at::text AS registered_at,
+                subscribed_apps_at::text AS subscribed_apps_at,
+                last_registration_error,
+                mirror_inbound_media, messaging_automation_enabled,
+                voice_calling_enabled, dry_run_mode
+         FROM public.whatsapp_config
+         WHERE account_id = $1
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [accountId]
+      );
+      config = res.rows[0];
+    } catch (configError) {
       console.error('Error fetching whatsapp_config:', configError);
       return NextResponse.json(
         {
@@ -210,14 +202,13 @@ export async function GET() {
     // the table doesn't exist yet in mocked tests or pre-migration DBs).
     let hasWebhookDelivery = false;
     try {
-      const { data: latestLog } = await supabase
-        .from('whatsapp_webhook_logs')
-        .select('id')
-        .eq('account_id', accountId)
-        .eq('is_test', false)
-        .limit(1)
-        .maybeSingle();
-      hasWebhookDelivery = Boolean(latestLog);
+      const { rows } = await query<{ id: string }>(
+        `SELECT id FROM public.whatsapp_webhook_logs
+         WHERE account_id = $1 AND is_test = false
+         LIMIT 1`,
+        [accountId]
+      );
+      hasWebhookDelivery = rows.length > 0;
     } catch {
       hasWebhookDelivery = false;
     }
@@ -386,7 +377,7 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
@@ -452,14 +443,16 @@ export async function POST(request: Request) {
     // inbound message. See issue #136. Post-multi-user we key on
     // account_id (not user_id) since teammates inside the same account
     // all share one config; the conflict is between accounts.
-    const { data: claimed, error: claimedError } = await supabaseAdmin()
-      .from('whatsapp_config')
-      .select('account_id')
-      .eq('phone_number_id', phone_number_id)
-      .neq('account_id', accountId)
-      .maybeSingle();
-
-    if (claimedError) {
+    let claimed: { account_id: string } | undefined;
+    try {
+      const res = await query<{ account_id: string }>(
+        `SELECT account_id FROM public.whatsapp_config
+         WHERE phone_number_id = $1 AND account_id <> $2
+         LIMIT 1`,
+        [phone_number_id, accountId]
+      );
+      claimed = res.rows[0];
+    } catch (claimedError) {
       console.error('Error checking phone_number_id ownership:', claimedError);
       return NextResponse.json(
         { error: t('whatsappConfig.validateFailed') },
@@ -469,21 +462,26 @@ export async function POST(request: Request) {
 
     if (claimed) {
       return NextResponse.json(
-        {
-          error: t('whatsappConfig.numberLinkedElsewhere'),
-        },
+        { error: t('whatsappConfig.numberLinkedElsewhere') },
         { status: 409 }
       );
     }
 
-    // Look up any pre-existing row for this account BEFORE verifying with
-    // Meta so an update that omits access_token or verify_token preserves
-    // the stored encrypted secrets rather than failing or wiping them.
-    const { data: existing } = await supabase
-      .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, access_token, verify_token')
-      .eq('account_id', accountId)
-      .maybeSingle();
+    const { rows: existingRows } = await query<{
+      id: string;
+      registered_at: string | null;
+      phone_number_id: string;
+      access_token: string;
+      verify_token: string | null;
+    }>(
+      `SELECT id, registered_at::text AS registered_at, phone_number_id, access_token, verify_token
+       FROM public.whatsapp_config
+       WHERE account_id = $1
+       ORDER BY is_default DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const existing = existingRows[0];
 
     const incomingAccessToken =
       typeof access_token === 'string' ? access_token.trim() : '';
@@ -688,12 +686,29 @@ export async function POST(request: Request) {
     };
 
     if (existing) {
-      const { error: updateError } = await supabase
-        .from('whatsapp_config')
-        .update(baseRow)
-        .eq('account_id', accountId);
-
-      if (updateError) {
+      try {
+        await query(
+          `UPDATE public.whatsapp_config
+           SET phone_number_id = $1, waba_id = $2, access_token = $3, verify_token = $4,
+               status = $5, connected_at = $6, registered_at = $7,
+               subscribed_apps_at = $8, last_registration_error = $9, updated_at = $10
+           WHERE id = $11 AND account_id = $12`,
+          [
+            baseRow.phone_number_id,
+            baseRow.waba_id,
+            baseRow.access_token,
+            baseRow.verify_token,
+            baseRow.status,
+            baseRow.connected_at,
+            baseRow.registered_at,
+            baseRow.subscribed_apps_at,
+            baseRow.last_registration_error,
+            baseRow.updated_at,
+            existing.id,
+            accountId,
+          ]
+        );
+      } catch (updateError) {
         console.error('Error updating whatsapp_config:', updateError);
         return NextResponse.json(
           { error: t('whatsappConfig.updateFailed') },
@@ -701,19 +716,29 @@ export async function POST(request: Request) {
         );
       }
     } else {
-      // Insert with both columns: `account_id` is the tenancy key
-      // (NOT NULL post-017, UNIQUE so duplicates trip the constraint
-      // up-front), `user_id` is the audit column identifying which
-      // member of the account saved the config.
-      const { error: insertError } = await supabase
-        .from('whatsapp_config')
-        .insert({
-          account_id: accountId,
-          user_id: userId,
-          ...baseRow,
-        });
-
-      if (insertError) {
+      try {
+        await query(
+          `INSERT INTO public.whatsapp_config (
+             account_id, user_id, phone_number_id, waba_id, access_token, verify_token,
+             status, connected_at, registered_at, subscribed_apps_at,
+             last_registration_error, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [
+            accountId,
+            userId,
+            baseRow.phone_number_id,
+            baseRow.waba_id,
+            baseRow.access_token,
+            baseRow.verify_token,
+            baseRow.status,
+            baseRow.connected_at,
+            baseRow.registered_at,
+            baseRow.subscribed_apps_at,
+            baseRow.last_registration_error,
+            baseRow.updated_at,
+          ]
+        );
+      } catch (insertError) {
         console.error('Error inserting whatsapp_config:', insertError);
         return NextResponse.json(
           { error: t('whatsappConfig.saveFailed') },
@@ -769,14 +794,13 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { supabase, accountId } = await requireRole('admin');
+    const { accountId } = await requireRole('admin');
 
-    const { error: deleteError } = await supabase
-      .from('whatsapp_config')
-      .delete()
-      .eq('account_id', accountId);
-
-    if (deleteError) {
+    try {
+      await query(`DELETE FROM public.whatsapp_config WHERE account_id = $1`, [
+        accountId,
+      ]);
+    } catch (deleteError) {
       console.error('Error deleting whatsapp_config:', deleteError);
       return NextResponse.json(
         { error: t('whatsappConfig.deleteFailed') },
@@ -806,7 +830,7 @@ export async function DELETE() {
  */
 export async function PATCH(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
@@ -840,12 +864,23 @@ export async function PATCH(request: Request) {
 
     patch.updated_at = new Date().toISOString();
 
-    const { error } = await supabase
-      .from('whatsapp_config')
-      .update(patch)
-      .eq('account_id', accountId);
+    const setClauses = ['updated_at = now()'];
+    const values: unknown[] = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === 'updated_at') continue;
+      values.push(v);
+      setClauses.push(`${k} = $${values.length}`);
+    }
+    values.push(accountId);
 
-    if (error) {
+    try {
+      await query(
+        `UPDATE public.whatsapp_config
+         SET ${setClauses.join(', ')}
+         WHERE account_id = $${values.length}`,
+        values
+      );
+    } catch (error) {
       console.error('Error patching whatsapp_config:', error);
       return NextResponse.json(
         { error: t('whatsappConfig.updateFailed') },

@@ -32,7 +32,7 @@
  *     INSERT raises 23505 and the runner catches & exits.
  */
 
-import { supabaseAdmin } from './admin-client';
+import { query } from '@/lib/db/pool';
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
@@ -225,73 +225,59 @@ export function evaluateConditionPredicate(args: {
 // readable. Errors surface as thrown — the entry point catches.
 // ============================================================
 
-type AdminClient = ReturnType<typeof supabaseAdmin>;
+type AdminClient = null;
 
 async function loadActiveRunForContact(
-  db: AdminClient,
+  _db: AdminClient,
   accountId: string,
   contactId: string
 ): Promise<FlowRunRow | null> {
-  // The partial unique index `idx_one_active_run_per_contact` was
-  // rebuilt in migration 017 over `(account_id, contact_id)` — so
-  // "two active runs for one contact in one account" is impossible
-  // by design. But a future migration glitch or manual SQL could
-  // create one, and .maybeSingle() throws on >1 row — which would
-  // kill dispatch for that contact's webhook entirely. .limit(1) is
-  // forgiving: pick the newest, let the cron sweep clean up the
-  // stale one.
-  const { data, error } = await db
-    .from('flow_runs')
-    .select('*')
-    .eq('account_id', accountId)
-    .eq('contact_id', contactId)
-    .eq('status', 'active')
-    .order('started_at', { ascending: false })
-    .limit(1);
-  if (error) {
-    console.error('[flows] loadActiveRunForContact error:', error.message);
+  try {
+    const { rows } = await query<FlowRunRow>(
+      `SELECT * FROM public.flow_runs
+       WHERE account_id = $1 AND contact_id = $2 AND status = 'active'
+       ORDER BY started_at DESC
+       LIMIT 1`,
+      [accountId, contactId]
+    );
+    return rows[0] ?? null;
+  } catch (error) {
+    console.error(
+      '[flows] loadActiveRunForContact error:',
+      error instanceof Error ? error.message : error
+    );
     return null;
   }
-  const rows = (data as FlowRunRow[] | null) ?? [];
-  return rows[0] ?? null;
 }
 
 async function loadFlow(
-  db: AdminClient,
+  _db: AdminClient,
   flowId: string
 ): Promise<FlowRow | null> {
-  const { data, error } = await db
-    .from('flows')
-    .select('*')
-    .eq('id', flowId)
-    .maybeSingle();
-  if (error) throw new Error(`loadFlow failed: ${error.message}`);
-  return (data as FlowRow | null) ?? null;
+  const { rows } = await query<FlowRow>(
+    `SELECT * FROM public.flows WHERE id = $1 LIMIT 1`,
+    [flowId]
+  );
+  return rows[0] ?? null;
 }
 
-/**
- * Load every node of a flow in one round trip and key them by
- * `node_key`. The advance loop is then in-memory — a 5-node
- * auto-advancing chain costs one SELECT, not five.
- */
 async function loadAllNodes(
-  db: AdminClient,
+  _db: AdminClient,
   flowId: string
 ): Promise<Map<string, FlowNodeRow>> {
-  const { data, error } = await db
-    .from('flow_nodes')
-    .select('*')
-    .eq('flow_id', flowId);
-  if (error) throw new Error(`loadAllNodes failed: ${error.message}`);
+  const { rows } = await query<FlowNodeRow>(
+    `SELECT * FROM public.flow_nodes WHERE flow_id = $1`,
+    [flowId]
+  );
   const map = new Map<string, FlowNodeRow>();
-  for (const row of (data ?? []) as FlowNodeRow[]) {
+  for (const row of rows) {
     map.set(row.node_key, row);
   }
   return map;
 }
 
 async function logEvent(
-  db: AdminClient,
+  _db: AdminClient,
   flowRunId: string,
   event_type:
     | 'started'
@@ -306,15 +292,17 @@ async function logEvent(
   node_key: string | null,
   payload: Record<string, unknown> = {}
 ): Promise<void> {
-  const { error } = await db.from('flow_run_events').insert({
-    flow_run_id: flowRunId,
-    event_type,
-    node_key,
-    payload,
-  });
-  if (error) {
-    // Logging failure is non-fatal — surface but don't throw.
-    console.error('[flows] logEvent error:', error.message);
+  try {
+    await query(
+      `INSERT INTO public.flow_run_events (flow_run_id, event_type, node_key, payload)
+       VALUES ($1, $2, $3, $4::jsonb)`,
+      [flowRunId, event_type, node_key, JSON.stringify(payload)]
+    );
+  } catch (error) {
+    console.error(
+      '[flows] logEvent error:',
+      error instanceof Error ? error.message : error
+    );
   }
 }
 
@@ -329,59 +317,44 @@ async function logEvent(
  * event_type) plus the small set of runs per contact).
  */
 async function isDuplicateInbound(
-  db: AdminClient,
+  _db: AdminClient,
   accountId: string,
   contactId: string,
   metaMessageId: string
 ): Promise<boolean> {
-  // Fetch ALL run ids for this contact in this account (active +
-  // historical). Bounded by how many flows the customer has been
-  // through — small.
-  const { data: runs } = await db
-    .from('flow_runs')
-    .select('id')
-    .eq('account_id', accountId)
-    .eq('contact_id', contactId);
-  if (!runs?.length) return false;
-  const runIds = runs.map((r) => (r as { id: string }).id);
-
-  const { count } = await db
-    .from('flow_run_events')
-    .select('id', { count: 'exact', head: true })
-    .in('flow_run_id', runIds)
-    .eq('event_type', 'reply_received')
-    .filter('payload->>meta_message_id', 'eq', metaMessageId);
-  return (count ?? 0) > 0;
+  const { rows } = await query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt
+     FROM public.flow_run_events e
+     INNER JOIN public.flow_runs r ON r.id = e.flow_run_id
+     WHERE r.account_id = $1
+       AND r.contact_id = $2
+       AND e.event_type = 'reply_received'
+       AND e.payload->>'meta_message_id' = $3`,
+    [accountId, contactId, metaMessageId]
+  );
+  return Number(rows[0]?.cnt ?? 0) > 0;
 }
 
 async function findEntryFlow(
-  db: AdminClient,
+  _db: AdminClient,
   accountId: string,
   message: ParsedInbound,
   isFirstInbound: boolean
 ): Promise<FlowRow | null> {
-  // A tap used to be rejected outright here, on the reasoning that
-  // interactive replies are responses to existing prompts. That holds
-  // only while a prompt is outstanding — and this function runs solely
-  // when the contact has NO active run, so there is nothing the tap
-  // could be answering. What it actually blocked was issue #490: an
-  // *automation* sends the buttons, the customer taps one, and the flow
-  // whose keyword matches that button never starts. Retyping the label
-  // by hand worked, which is the tell — same words, different envelope.
   const candidates = entryTriggerTexts(message);
 
-  // Pull all active flows for this account. Active set is bounded
-  // (the builder discourages double-trigger overlap; partial index
-  // makes the lookup index-supported).
-  const { data: flows, error } = await db
-    .from('flows')
-    .select('*')
-    .eq('account_id', accountId)
-    .eq('status', 'active')
-    .order('created_at', { ascending: true });
-  if (error || !flows) return null;
-
-  const typed = flows as FlowRow[];
+  let typed: FlowRow[];
+  try {
+    const res = await query<FlowRow>(
+      `SELECT * FROM public.flows
+       WHERE account_id = $1 AND status = 'active'
+       ORDER BY created_at ASC`,
+      [accountId]
+    );
+    typed = res.rows;
+  } catch {
+    return null;
+  }
   for (const flow of typed) {
     if (flow.trigger_type === 'keyword') {
       const cfg = flow.trigger_config as KeywordTriggerConfig;
@@ -443,17 +416,14 @@ async function sendButtonsAndSuspend(
   });
   // Look up our internal message id so we can stash it on the run.
   // Cheap — indexed on `messages.message_id`.
-  const { data: msg } = await db
-    .from('messages')
-    .select('id')
-    .eq('message_id', whatsapp_message_id)
-    .maybeSingle();
-  await db
-    .from('flow_runs')
-    .update({
-      last_prompt_message_id: (msg as { id: string } | null)?.id ?? null,
-    })
-    .eq('id', run.id);
+  const { rows: msgRows } = await query<{ id: string }>(
+    `SELECT id FROM public.messages WHERE message_id = $1 LIMIT 1`,
+    [whatsapp_message_id]
+  );
+  await query(
+    `UPDATE public.flow_runs SET last_prompt_message_id = $1 WHERE id = $2`,
+    [msgRows[0]?.id ?? null, run.id]
+  );
   return { outcome: 'advanced', node_key: node.node_key };
 }
 
@@ -463,8 +433,6 @@ async function sendListAndSuspend(
   node: FlowNodeRow
 ): Promise<{ outcome: 'advanced'; node_key: string }> {
   const cfg = node.config as unknown as SendListNodeConfig;
-  // See sendButtonsAndSuspend — interpolate every visible string,
-  // never the row `reply_id`.
   const { whatsapp_message_id } = await engineSendInteractiveList({
     accountId: run.account_id,
     userId: run.user_id,
@@ -487,17 +455,14 @@ async function sendListAndSuspend(
     node_type: 'send_list',
     whatsapp_message_id,
   });
-  const { data: msg } = await db
-    .from('messages')
-    .select('id')
-    .eq('message_id', whatsapp_message_id)
-    .maybeSingle();
-  await db
-    .from('flow_runs')
-    .update({
-      last_prompt_message_id: (msg as { id: string } | null)?.id ?? null,
-    })
-    .eq('id', run.id);
+  const { rows: msgRows } = await query<{ id: string }>(
+    `SELECT id FROM public.messages WHERE message_id = $1 LIMIT 1`,
+    [whatsapp_message_id]
+  );
+  await query(
+    `UPDATE public.flow_runs SET last_prompt_message_id = $1 WHERE id = $2`,
+    [msgRows[0]?.id ?? null, run.id]
+  );
   return { outcome: 'advanced', node_key: node.node_key };
 }
 
@@ -507,16 +472,22 @@ async function executeHandoff(
   node: FlowNodeRow
 ): Promise<void> {
   const cfg = node.config as { assign_to?: string; note?: string };
-  const convUpdate: Record<string, unknown> = {
-    status: 'pending',
-    updated_at: new Date().toISOString(),
-  };
-  if (cfg.assign_to) convUpdate.assigned_agent_id = cfg.assign_to;
   if (run.conversation_id) {
-    await db
-      .from('conversations')
-      .update(convUpdate)
-      .eq('id', run.conversation_id);
+    if (cfg.assign_to) {
+      await query(
+        `UPDATE public.conversations
+         SET status = 'pending', assigned_agent_id = $2, updated_at = now()
+         WHERE id = $1`,
+        [run.conversation_id, cfg.assign_to]
+      );
+    } else {
+      await query(
+        `UPDATE public.conversations
+         SET status = 'pending', updated_at = now()
+         WHERE id = $1`,
+        [run.conversation_id]
+      );
+    }
   }
   await logEvent(db, run.id, 'handoff', node.node_key, {
     note: cfg.note ?? null,
@@ -525,20 +496,8 @@ async function executeHandoff(
   await endRun(db, run.id, 'handed_off', 'handoff_node');
 }
 
-/**
- * Resolve a condition node's subject value from DB / run state, then
- * call the pure `evaluateConditionPredicate`. Splits out so the
- * predicate itself stays unit-testable without a Supabase mock.
- *
- * Subject sources:
- *   - `var` → `flow_runs.vars[subject_key]` (captured by collect_input
- *     or http_fetch in v2).
- *   - `tag` → present iff `contact_tags(contact_id, tag_id)` exists.
- *     `subject_key` IS the tag UUID; the SELECT returns 1 row or 0.
- *   - `contact_field` → one of name/email/phone/company on `contacts`.
- */
 async function evaluateConditionNode(
-  db: AdminClient,
+  _db: AdminClient,
   run: FlowRunRow,
   cfg: ConditionNodeConfig
 ): Promise<boolean> {
@@ -548,28 +507,22 @@ async function evaluateConditionNode(
     subjectValue =
       typeof v === 'string' ? v : v === undefined ? undefined : String(v);
   } else if (cfg.subject === 'tag') {
-    const { count } = await db
-      .from('contact_tags')
-      .select('contact_id', { count: 'exact', head: true })
-      .eq('contact_id', run.contact_id!)
-      .eq('tag_id', cfg.subject_key);
-    // For tags, "present" really is the only meaningful test — the
-    // `present`/`absent` operators are the natural fit. equals/contains
-    // against a tag UUID would still work mechanically (compare its
-    // existence to the value).
-    subjectValue = (count ?? 0) > 0 ? cfg.subject_key : undefined;
+    const { rows } = await query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
+      [run.contact_id!, cfg.subject_key]
+    );
+    subjectValue = Number(rows[0]?.cnt ?? 0) > 0 ? cfg.subject_key : undefined;
   } else {
     const ALLOWED = ['name', 'email', 'phone', 'company'] as const;
     type AllowedField = (typeof ALLOWED)[number];
     if (!ALLOWED.includes(cfg.subject_key as AllowedField)) {
       throw new Error(`unsupported contact_field: ${cfg.subject_key}`);
     }
-    const { data } = await db
-      .from('contacts')
-      .select(cfg.subject_key)
-      .eq('id', run.contact_id!)
-      .maybeSingle();
-    const raw = (data as Record<string, unknown> | null)?.[cfg.subject_key];
+    const { rows } = await query<Record<string, unknown>>(
+      `SELECT ${cfg.subject_key} FROM public.contacts WHERE id = $1 LIMIT 1`,
+      [run.contact_id!]
+    );
+    const raw = rows[0]?.[cfg.subject_key];
     subjectValue = typeof raw === 'string' && raw.length > 0 ? raw : undefined;
   }
   return evaluateConditionPredicate({
@@ -614,20 +567,17 @@ function interpolateOptionalVars(
 }
 
 async function endRun(
-  db: AdminClient,
+  _db: AdminClient,
   runId: string,
   status: 'completed' | 'handed_off' | 'cancelled' | 'failed',
   reason: string
 ): Promise<void> {
-  await db
-    .from('flow_runs')
-    .update({
-      status,
-      ended_at: new Date().toISOString(),
-      end_reason: reason,
-    })
-    .eq('id', runId)
-    .eq('status', 'active');
+  await query(
+    `UPDATE public.flow_runs
+     SET status = $2, ended_at = now(), end_reason = $3
+     WHERE id = $1 AND status = 'active'`,
+    [runId, status, reason]
+  );
 }
 
 // ============================================================
@@ -740,17 +690,14 @@ async function advanceFromNodeKey(
           node_type: 'collect_input',
           whatsapp_message_id,
         });
-        const { data: msg } = await db
-          .from('messages')
-          .select('id')
-          .eq('message_id', whatsapp_message_id)
-          .maybeSingle();
-        await db
-          .from('flow_runs')
-          .update({
-            last_prompt_message_id: (msg as { id: string } | null)?.id ?? null,
-          })
-          .eq('id', run.id);
+        const { rows: msgRows } = await query<{ id: string }>(
+          `SELECT id FROM public.messages WHERE message_id = $1 LIMIT 1`,
+          [whatsapp_message_id]
+        );
+        await query(
+          `UPDATE public.flow_runs SET last_prompt_message_id = $1 WHERE id = $2`,
+          [msgRows[0]?.id ?? null, run.id]
+        );
       } catch (err) {
         await logEvent(db, run.id, 'error', node.node_key, {
           reason: 'collect_input_prompt_failed',
@@ -797,7 +744,6 @@ async function advanceFromNodeKey(
       try {
         if (cfg.mode === 'add') {
           await addContactTagAndDispatch({
-            db,
             accountId: run.account_id,
             contactId: run.contact_id!,
             tagId: cfg.tag_id,
@@ -807,7 +753,7 @@ async function advanceFromNodeKey(
             },
           });
         } else {
-          await removeContactTag(db, {
+          await removeContactTag({
             accountId: run.account_id,
             contactId: run.contact_id!,
             tagId: cfg.tag_id,
@@ -911,36 +857,40 @@ async function advanceFromNodeKey(
  * zero rows; we treat that as a no-op and let the other run continue.
  */
 async function advanceCurrentNodeKey(
-  db: AdminClient,
+  _db: AdminClient,
   runId: string,
   expectedOldKey: string | null,
   newKey: string
 ): Promise<boolean> {
-  // PostgREST: when expectedOldKey is null we can't `.eq` (would match
-  // any row); use `.is('current_node_key', null)` instead.
-  let q = db
-    .from('flow_runs')
-    .update({
-      current_node_key: newKey,
-      last_advanced_at: new Date().toISOString(),
-    })
-    .eq('id', runId)
-    .eq('status', 'active');
-  if (expectedOldKey === null) {
-    q = q.is('current_node_key', null);
-  } else {
-    q = q.eq('current_node_key', expectedOldKey);
-  }
-  const { data, error } = await q.select('id');
-  if (error) {
-    console.error('[flows] advanceCurrentNodeKey error:', error.message);
+  try {
+    const res =
+      expectedOldKey === null
+        ? await query<{ id: string }>(
+            `UPDATE public.flow_runs
+             SET current_node_key = $2, last_advanced_at = now()
+             WHERE id = $1 AND status = 'active' AND current_node_key IS NULL
+             RETURNING id`,
+            [runId, newKey]
+          )
+        : await query<{ id: string }>(
+            `UPDATE public.flow_runs
+             SET current_node_key = $2, last_advanced_at = now()
+             WHERE id = $1 AND status = 'active' AND current_node_key = $3
+             RETURNING id`,
+            [runId, newKey, expectedOldKey]
+          );
+    return res.rows.length > 0;
+  } catch (error) {
+    console.error(
+      '[flows] advanceCurrentNodeKey error:',
+      error instanceof Error ? error.message : error
+    );
     return false;
   }
-  return Array.isArray(data) && data.length > 0;
 }
 
 async function claimReplyTransition(
-  db: AdminClient,
+  _db: AdminClient,
   run: FlowRunRow,
   nextNodeKey: string,
   extra: Record<string, unknown> = {}
@@ -948,29 +898,43 @@ async function claimReplyTransition(
   const fromKey = run.current_node_key;
   if (fromKey === null) return false;
   const nextSeq = (run.transition_seq ?? 0) + 1;
-  const { data, error } = await db
-    .from('flow_runs')
-    .update({
-      ...extra,
-      current_node_key: nextNodeKey,
-      transition_seq: nextSeq,
-      reprompt_count: 0,
-      last_advanced_at: new Date().toISOString(),
-    })
-    .eq('id', run.id)
-    .eq('status', 'active')
-    .eq('current_node_key', fromKey)
-    .eq('transition_seq', run.transition_seq ?? 0)
-    .select('id');
-  if (error) {
-    console.error('[flows] claimReplyTransition error:', error.message);
+  const setClauses = [
+    'current_node_key = $1',
+    'transition_seq = $2',
+    'reprompt_count = 0',
+    'last_advanced_at = now()',
+  ];
+  const values: unknown[] = [nextNodeKey, nextSeq];
+  if ('vars' in extra) {
+    values.push(JSON.stringify(extra.vars ?? {}));
+    setClauses.push(`vars = $${values.length}::jsonb`);
+  }
+  values.push(run.id, fromKey, run.transition_seq ?? 0);
+  const idIdx = values.length - 2;
+  const keyIdx = values.length - 1;
+  const seqIdx = values.length;
+
+  try {
+    const res = await query<{ id: string }>(
+      `UPDATE public.flow_runs
+       SET ${setClauses.join(', ')}
+       WHERE id = $${idIdx} AND status = 'active'
+         AND current_node_key = $${keyIdx} AND transition_seq = $${seqIdx}
+       RETURNING id`,
+      values
+    );
+    if (res.rows.length !== 1) return false;
+    run.current_node_key = nextNodeKey;
+    run.transition_seq = nextSeq;
+    run.reprompt_count = 0;
+    return true;
+  } catch (error) {
+    console.error(
+      '[flows] claimReplyTransition error:',
+      error instanceof Error ? error.message : error
+    );
     return false;
   }
-  if (!Array.isArray(data) || data.length !== 1) return false;
-  run.current_node_key = nextNodeKey;
-  run.transition_seq = nextSeq;
-  run.reprompt_count = 0;
-  return true;
 }
 
 async function closeActiveRun(
@@ -980,7 +944,7 @@ async function closeActiveRun(
   now: Date
 ): Promise<void> {
   if (closure.kind === 'timeout') {
-    await markRunTimedOut(db, run.id, closure.check, 'timed_out_on_reply', now);
+    await markRunTimedOut(run.id, closure.check, 'timed_out_on_reply', now);
     return;
   }
   await endRun(
@@ -998,7 +962,7 @@ async function closeActiveRun(
 export async function dispatchInboundToFlows(
   input: DispatchInboundInput & { isFirstInboundMessage: boolean }
 ): Promise<DispatchInboundResult> {
-  const db = supabaseAdmin();
+  const db: AdminClient = null;
   let ownedRunId: string | null = null;
   try {
     const activeRun = await loadActiveRunForContact(
@@ -1217,10 +1181,12 @@ async function handleReplyForActiveRun(
   }
   if (action.type === 'handoff') {
     if (run.conversation_id) {
-      await db
-        .from('conversations')
-        .update({ status: 'pending', updated_at: new Date().toISOString() })
-        .eq('id', run.conversation_id);
+      await query(
+        `UPDATE public.conversations
+         SET status = 'pending', updated_at = now()
+         WHERE id = $1`,
+        [run.conversation_id]
+      );
     }
     await logEvent(db, run.id, 'handoff', run.current_node_key, {
       reason: 'fallback_exhausted',
@@ -1231,29 +1197,45 @@ async function handleReplyForActiveRun(
 }
 
 async function claimFallbackTransition(
-  db: AdminClient,
+  _db: AdminClient,
   run: FlowRunRow,
   update: Record<string, unknown>
 ): Promise<boolean> {
   const fromKey = run.current_node_key;
   if (fromKey === null) return false;
   const nextSeq = (run.transition_seq ?? 0) + 1;
-  const { data, error } = await db
-    .from('flow_runs')
-    .update({ ...update, transition_seq: nextSeq })
-    .eq('id', run.id)
-    .eq('status', 'active')
-    .eq('current_node_key', fromKey)
-    .eq('transition_seq', run.transition_seq ?? 0)
-    .select('id');
-  if (error) {
-    console.error('[flows] claimFallbackTransition error:', error.message);
+  const setClauses = ['transition_seq = $1'];
+  const values: unknown[] = [nextSeq];
+  if ('reprompt_count' in update) {
+    values.push(update.reprompt_count);
+    setClauses.push(`reprompt_count = $${values.length}`);
+  }
+  if ('last_advanced_at' in update) {
+    values.push(update.last_advanced_at);
+    setClauses.push(`last_advanced_at = $${values.length}`);
+  }
+  values.push(run.id, fromKey, run.transition_seq ?? 0);
+
+  try {
+    const res = await query<{ id: string }>(
+      `UPDATE public.flow_runs
+       SET ${setClauses.join(', ')}
+       WHERE id = $${values.length - 2} AND status = 'active'
+         AND current_node_key = $${values.length - 1} AND transition_seq = $${values.length}
+       RETURNING id`,
+      values
+    );
+    if (res.rows.length !== 1) return false;
+    run.transition_seq = nextSeq;
+    run.reprompt_count = update.reprompt_count as number;
+    return true;
+  } catch (error) {
+    console.error(
+      '[flows] claimFallbackTransition error:',
+      error instanceof Error ? error.message : error
+    );
     return false;
   }
-  if (!Array.isArray(data) || data.length !== 1) return false;
-  run.transition_seq = nextSeq;
-  run.reprompt_count = update.reprompt_count as number;
-  return true;
 }
 
 async function lostReplyRace(
@@ -1277,60 +1259,54 @@ async function startNewRun(
   input: DispatchInboundInput,
   nodes: Map<string, FlowNodeRow>
 ): Promise<DispatchInboundResult> {
-  // INSERT — partial unique index `idx_one_active_run_per_contact`
-  // catches concurrent inserts with 23505. We catch and return as
-  // consumed:true (the parallel webhook handles it).
-  const { data: inserted, error: insErr } = await db
-    .from('flow_runs')
-    .insert({
-      flow_id: flow.id,
-      // Tenancy: NOT NULL post-017. The partial unique index
-      // `idx_one_active_run_per_contact` is over (account_id,
-      // contact_id) WHERE status='active', so two accounts sharing
-      // a contact phone number each run their own flows independently.
-      account_id: flow.account_id,
-      // Audit: preserves the flow's author on the run row for log
-      // attribution.
-      user_id: flow.user_id,
-      contact_id: input.contactId,
-      conversation_id: input.conversationId,
-      status: 'active',
-      current_node_key: flow.entry_node_id,
-    })
-    .select('*')
-    .maybeSingle();
-  if (insErr) {
-    // 23505 = unique_violation → another webhook is starting the run.
-    const msg = insErr.message ?? '';
-    if (msg.includes('23505') || msg.includes('duplicate key')) {
+  let run: FlowRunRow;
+  try {
+    const { rows } = await query<FlowRunRow>(
+      `INSERT INTO public.flow_runs (
+         flow_id, account_id, user_id, contact_id, conversation_id,
+         status, current_node_key
+       ) VALUES ($1, $2, $3, $4, $5, 'active', $6)
+       RETURNING *`,
+      [
+        flow.id,
+        flow.account_id,
+        flow.user_id,
+        input.contactId,
+        input.conversationId,
+        flow.entry_node_id,
+      ]
+    );
+    run = rows[0];
+  } catch (insErr) {
+    const code = (insErr as { code?: string })?.code;
+    const msg = insErr instanceof Error ? insErr.message : String(insErr);
+    if (code === '23505' || msg.includes('23505') || msg.includes('duplicate key')) {
       return { consumed: true, outcome: 'duplicate_inbound_ignored' };
     }
-    console.error('[flows] startNewRun insert error:', insErr.message);
+    console.error('[flows] startNewRun insert error:', msg);
     return { consumed: false, outcome: 'no_match' };
   }
-  const run = inserted as FlowRunRow;
+
   await logEvent(db, run.id, 'started', flow.entry_node_id, {
     flow_id: flow.id,
     trigger_type: flow.trigger_type,
     meta_message_id: input.message.meta_message_id,
   });
-  // Bump the flow's execution counter — used by the builder UI to
-  // surface "X runs since activation" on the flow card.
-  //
-  // Atomic RPC (migration 012) rather than read-modify-write: two
-  // concurrent webhooks starting runs for different contacts on the
-  // same flow would otherwise both read N and both write N+1, losing
-  // a count. Mirrors the automations engine's use of
-  // `increment_automation_execution_count` (migration 007).
-  const { error: incErr } = await db.rpc('increment_flow_execution_count', {
-    p_flow_id: flow.id,
-  });
-  if (incErr) {
-    // Non-fatal — the run itself succeeded; only the counter is off.
-    console.error('[flows] execution_count rpc error:', incErr.message);
+
+  try {
+    await query(
+      `UPDATE public.flows
+       SET execution_count = execution_count + 1, last_executed_at = now()
+       WHERE id = $1`,
+      [flow.id]
+    );
+  } catch (incErr) {
+    console.error(
+      '[flows] execution_count error:',
+      incErr instanceof Error ? incErr.message : incErr
+    );
   }
 
-  // Run the advance loop starting from the entry node.
   const outcome = await advanceFromNodeKey(db, run, flow.entry_node_id!, nodes);
   return {
     consumed: true,

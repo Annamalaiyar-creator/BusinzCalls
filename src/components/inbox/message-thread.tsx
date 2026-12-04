@@ -62,7 +62,7 @@ import { buildReplyPreview } from './reply-quote';
 import {
   renderTemplateBody,
   templateHeaderMediaUrl,
-} from '@/lib/whatsapp/template-body';
+} from '@/lib/whatsapp/template-body-utils';
 import {
   matchMessageTemplate,
   templateNamesInMessages,
@@ -72,7 +72,7 @@ import { resolveAssignmentResult } from '@/lib/inbox/assignment';
 import {
   businessReactionOn,
   withBusinessReaction,
-} from '@/lib/inbox/business-reaction';
+} from '@/lib/inbox/business-reaction-utils';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {

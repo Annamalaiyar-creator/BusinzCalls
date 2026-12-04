@@ -70,7 +70,6 @@ describe('POST /api/v1/messages', () => {
     expect(mocks.afterCallbacks).toHaveLength(1);
     await mocks.afterCallbacks[0]();
     expect(mocks.dispatchWebhookEvent).toHaveBeenCalledWith(
-      mocks.supabase,
       'account-1',
       'conversation.created',
       { conversation_id: 'cv1', contact_id: 'c1' }

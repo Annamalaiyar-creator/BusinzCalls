@@ -11,7 +11,6 @@ vi.mock('@/lib/voice/answer-stream', async (orig) => ({
 }));
 vi.mock('@/lib/voice/speech-response', () => ({ speechResponse: m.speech }));
 vi.mock('@/lib/ai/knowledge', () => ({ retrieveKnowledge: m.knowledge }));
-vi.mock('@/lib/supabase/server', () => ({ createClient: async () => 'db' }));
 
 import { LIVE_SESSION_MS, createLiveSession } from '@/lib/voice/live-session';
 import { localTestConfig } from '@/lib/voice/local-model';
@@ -65,7 +64,7 @@ it('answers with the local model only, whatever is asked for', async () => {
 
 it('looks up knowledge for the session account when there is some', async () => {
   await POST(request(open(true)));
-  expect(m.knowledge.mock.calls[0].slice(0, 2)).toEqual(['db', 'acct']);
+  expect(m.knowledge.mock.calls[0][0]).toBe('acct');
   expect(m.answer.mock.calls[0][0].knowledge).toEqual(['k']);
 });
 

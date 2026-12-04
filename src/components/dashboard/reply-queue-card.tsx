@@ -19,7 +19,7 @@ import {
   minutesBetween,
   waitTone,
   type DashboardOverview,
-} from '@/lib/dashboard/overview';
+} from '@/lib/dashboard/overview-utils';
 import { cn } from '@/lib/utils';
 import { EmptyState } from './empty-state';
 import { initialsOf } from './initials';

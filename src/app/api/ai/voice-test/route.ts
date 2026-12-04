@@ -33,7 +33,7 @@ const t = getT('Api');
 export async function POST(request: Request) {
   const started = performance.now();
   try {
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
 
     for (const limit of [
       checkRateLimit(`ai-voice-test:${userId}`, RATE_LIMITS.aiDraft),
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     // Load the local model and its fixed instructions before the first
     // question. Local only: a hosted provider would charge for it.
     if (useLocal && body?.warm === true) {
-      const saved = await loadAiConfig(supabase, accountId, {
+      const saved = await loadAiConfig(accountId, {
         requireActive: false,
       }).catch(() => null);
       const config = localTestConfig(saved);
@@ -73,7 +73,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const loadSaved = loadAiConfig(supabase, accountId, {
+    const loadSaved = loadAiConfig(accountId, {
       requireActive: false,
     }).catch((err) => {
       console.error('[ai/voice-test] loadAiConfig error:', err);
@@ -90,7 +90,6 @@ export async function POST(request: Request) {
       loadSaved,
       useLocal
         ? retrieveKnowledge(
-            supabase,
             accountId,
             { embeddingsApiKey: null },
             question
@@ -110,7 +109,7 @@ export async function POST(request: Request) {
     }
     const knowledge =
       localKnowledge ??
-      (await retrieveKnowledge(supabase, accountId, config, question));
+      (await retrieveKnowledge(accountId, config, question));
     return answerStream({
       config,
       facts: readFacts(body),

@@ -20,6 +20,7 @@
 import { NextResponse } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   clampExpiryDays,
   generateInviteToken,
@@ -143,17 +144,17 @@ export async function GET() {
   try {
     const ctx = await requireRole('admin');
 
-    const { data, error } = await ctx.supabase
-      .from('account_invitations')
-      .select(
-        'id, role, label, created_by_user_id, created_at, expires_at, accepted_at, accepted_by_user_id'
-      )
-      .eq('account_id', ctx.accountId)
-      .is('accepted_at', null)
-      .gt('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false });
-
-    if (error) {
+    let data: unknown[];
+    try {
+      const res = await query(
+        `SELECT id, role, label, created_by_user_id, created_at, expires_at, accepted_at, accepted_by_user_id
+         FROM public.account_invitations
+         WHERE account_id = $1 AND accepted_at IS NULL AND expires_at > now()
+         ORDER BY created_at DESC`,
+        [ctx.accountId]
+      );
+      data = res.rows;
+    } catch (error) {
       console.error('[GET /api/account/invitations] fetch error:', error);
       return NextResponse.json(
         { error: t('account.invitations.loadFailed') },
@@ -161,7 +162,7 @@ export async function GET() {
       );
     }
 
-    return NextResponse.json({ invitations: data ?? [] });
+    return NextResponse.json({ invitations: data });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -225,21 +226,25 @@ export async function POST(request: Request) {
 
     const { token, hash } = generateInviteToken();
 
-    const { data, error } = await ctx.supabase
-      .from('account_invitations')
-      .insert({
-        account_id: ctx.accountId,
-        token_hash: hash,
-        role,
-        created_by_user_id: ctx.userId,
-        label,
-        expires_at: expiresAt.toISOString(),
-      })
-      .select('id, role, label, expires_at, created_at')
-      .single();
-
-    if (error || !data) {
+    let data: unknown;
+    try {
+      const res = await query(
+        `INSERT INTO public.account_invitations (
+           account_id, token_hash, role, created_by_user_id, invited_by, label, expires_at
+         ) VALUES ($1, $2, $3, $4, $4, $5, $6)
+         RETURNING id, role, label, expires_at, created_at`,
+        [ctx.accountId, hash, role, ctx.userId, label, expiresAt.toISOString()]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[POST /api/account/invitations] insert error:', error);
+      return NextResponse.json(
+        { error: t('account.invitations.createFailed') },
+        { status: 500 }
+      );
+    }
+
+    if (!data) {
       return NextResponse.json(
         { error: t('account.invitations.createFailed') },
         { status: 500 }

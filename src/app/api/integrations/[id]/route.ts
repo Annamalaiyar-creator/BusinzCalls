@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -15,19 +15,12 @@ import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-async function loadIntegration(
-  supabase: SupabaseClient,
-  accountId: string,
-  id: string
-) {
-  const { data, error } = await supabase
-    .from('integrations')
-    .select('*')
-    .eq('id', id)
-    .eq('account_id', accountId)
-    .maybeSingle();
-  if (error) throw error;
-  return data;
+async function loadIntegration(accountId: string, id: string) {
+  const { rows } = await query<Record<string, unknown>>(
+    `SELECT * FROM public.integrations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    [id, accountId]
+  );
+  return rows[0] ?? null;
 }
 
 export async function GET(
@@ -35,15 +28,17 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { supabase, accountId } = await requireRole('agent');
+    const { accountId } = await requireRole('agent');
     const { id } = await params;
-    const integration = await loadIntegration(supabase, accountId, id);
+    const integration = await loadIntegration(accountId, id);
     if (!integration)
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
-    // never return credentials
-    const { credentials, ...safe } = integration;
+    const { credentials, encrypted_credentials, ...safe } = integration;
     return NextResponse.json({
-      integration: { ...safe, has_credentials: !!credentials },
+      integration: {
+        ...safe,
+        has_credentials: Boolean(credentials || encrypted_credentials),
+      },
     });
   } catch (err) {
     return toErrorResponse(err);
@@ -55,7 +50,7 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
     const limit = checkRateLimit(
       `integrations:${userId}`,
       RATE_LIMITS.adminAction
@@ -63,7 +58,7 @@ export async function PUT(
     if (!limit.success) return rateLimitResponse(limit);
 
     const { id } = await params;
-    const existing = await loadIntegration(supabase, accountId, id);
+    const existing = await loadIntegration(accountId, id);
     if (!existing)
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
@@ -74,8 +69,18 @@ export async function PUT(
         { status: 400 }
       );
 
-    const updates: Record<string, unknown> = {};
-    if (typeof body.name === 'string') updates.name = body.name.trim();
+    const setClauses: string[] = ['updated_at = now()'];
+    const values: unknown[] = [];
+
+    const addUpdate = (col: string, val: unknown, cast = '') => {
+      values.push(val);
+      setClauses.push(`${col} = $${values.length}${cast}`);
+    };
+
+    let nextBaseUrl = existing.base_url;
+    let nextAuthType = existing.auth_type;
+
+    if (typeof body.name === 'string') addUpdate('name', body.name.trim());
     if (typeof body.base_url === 'string') {
       const raw = body.base_url.trim();
       const normalized = raw ? normalizeIntegrationBaseUrl(raw) : null;
@@ -84,7 +89,8 @@ export async function PUT(
           { error: INVALID_BASE_URL_MESSAGE },
           { status: 400 }
         );
-      updates.base_url = normalized;
+      nextBaseUrl = normalized;
+      addUpdate('base_url', normalized);
     }
     if (
       [
@@ -95,39 +101,44 @@ export async function PUT(
         'oauth2',
         'custom_header',
       ].includes(body.auth_type)
-    )
-      updates.auth_type = body.auth_type;
-    if (body.config && typeof body.config === 'object')
-      updates.config = body.config;
-    if (body.credentials && typeof body.credentials === 'object')
-      updates.credentials = encrypt(JSON.stringify(body.credentials));
-    // Stored credentials belong to the URL and auth type they were entered
-    // for. Never carry them over to a different destination.
-    else if (
-      ('base_url' in updates && updates.base_url !== existing.base_url) ||
-      ('auth_type' in updates && updates.auth_type !== existing.auth_type)
-    )
-      updates.credentials = null;
+    ) {
+      nextAuthType = body.auth_type;
+      addUpdate('auth_type', body.auth_type);
+    }
+    if (body.config && typeof body.config === 'object') {
+      addUpdate('config', JSON.stringify(body.config), '::jsonb');
+    }
+    if (body.credentials && typeof body.credentials === 'object') {
+      const enc = encrypt(JSON.stringify(body.credentials));
+      addUpdate('credentials', enc);
+      addUpdate('encrypted_credentials', enc);
+    } else if (
+      nextBaseUrl !== existing.base_url ||
+      nextAuthType !== existing.auth_type
+    ) {
+      addUpdate('credentials', null);
+      addUpdate('encrypted_credentials', '');
+    }
     if (
       typeof body.status === 'string' &&
-      ['connected', 'disconnected', 'error', 'testing'].includes(body.status)
-    )
-      updates.status = body.status;
-    updates.updated_at = new Date().toISOString();
+      ['connected', 'disconnected', 'error', 'testing', 'active', 'paused'].includes(body.status)
+    ) {
+      addUpdate('status', body.status);
+    }
 
-    const { data, error } = await supabase
-      .from('integrations')
-      .update(updates)
-      .eq('id', id)
-      .eq('account_id', accountId)
-      .select(
-        'id, name, type, provider, status, base_url, auth_type, config, updated_at'
-      )
-      .single();
+    values.push(id, accountId);
+    const idIdx = values.length - 1;
+    const acctIdx = values.length;
 
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ integration: data });
+    const { rows } = await query(
+      `UPDATE public.integrations
+       SET ${setClauses.join(', ')}
+       WHERE id = $${idIdx} AND account_id = $${acctIdx}
+       RETURNING id, name, type, provider, status, base_url, auth_type, config, updated_at`,
+      values
+    );
+
+    return NextResponse.json({ integration: rows[0] });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -138,18 +149,16 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { supabase, accountId } = await requireRole('admin');
+    const { accountId } = await requireRole('admin');
     const { id } = await params;
-    const existing = await loadIntegration(supabase, accountId, id);
+    const existing = await loadIntegration(accountId, id);
     if (!existing)
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
-    const { error } = await supabase
-      .from('integrations')
-      .delete()
-      .eq('id', id)
-      .eq('account_id', accountId);
-    if (error)
-      return NextResponse.json({ error: error.message }, { status: 500 });
+
+    await query(
+      `DELETE FROM public.integrations WHERE id = $1 AND account_id = $2`,
+      [id, accountId]
+    );
     return NextResponse.json({ success: true });
   } catch (err) {
     return toErrorResponse(err);

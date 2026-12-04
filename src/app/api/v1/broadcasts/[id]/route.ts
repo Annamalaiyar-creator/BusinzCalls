@@ -1,14 +1,5 @@
-// ============================================================
-// GET /api/v1/broadcasts/{id} — broadcast status + counts
-// (scope: broadcasts:send).
-//
-// Poll this after POST /api/v1/broadcasts to watch the fan-out
-// progress. `status` moves 'sending' → 'sent'; the delivered/read
-// counts continue to climb as Meta delivery webhooks arrive.
-// Account-scoped: a foreign id → 404.
-// ============================================================
-
 import { requireApiKey } from '@/lib/auth/api-context';
+import { query } from '@/lib/db/pool';
 import { ok, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { isUuid } from '@/lib/api/v1/pagination';
 
@@ -21,16 +12,19 @@ export async function GET(
     const { id } = await params;
     if (!isUuid(id)) return fail('not_found', 'Broadcast not found', 404);
 
-    const { data, error } = await ctx.supabase
-      .from('broadcasts')
-      .select(
-        'id, name, template_name, template_language, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, created_at, updated_at'
-      )
-      .eq('id', id)
-      .eq('account_id', ctx.accountId)
-      .maybeSingle();
-
-    if (error) {
+    let data: Record<string, unknown> | undefined;
+    try {
+      const res = await query<Record<string, unknown>>(
+        `SELECT id, name, template_name, template_language, status,
+                total_recipients, sent_count, delivered_count, read_count,
+                replied_count, failed_count, created_at, updated_at
+         FROM public.broadcasts
+         WHERE id = $1 AND account_id = $2
+         LIMIT 1`,
+        [id, ctx.accountId]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[api/v1/broadcasts] read error:', error);
       return fail('internal', 'Failed to read broadcast', 500);
     }

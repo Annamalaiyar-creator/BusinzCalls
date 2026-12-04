@@ -18,6 +18,7 @@ import {
   getCurrentAccount,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -81,18 +82,25 @@ export async function PATCH(request: Request) {
       );
     }
 
-    // RLS allows this UPDATE because accounts_update requires
-    // `is_account_member(id, 'admin')`, and requireRole already
-    // guaranteed the caller is admin+.
-    const { data, error } = await ctx.supabase
-      .from('accounts')
-      .update({ name })
-      .eq('id', ctx.accountId)
-      .select('id, name')
-      .single();
-
-    if (error) {
+    let data: { id: string; name: string } | undefined;
+    try {
+      const res = await query<{ id: string; name: string }>(
+        `UPDATE public.accounts
+         SET name = $1, updated_at = now()
+         WHERE id = $2
+         RETURNING id, name`,
+        [name, ctx.accountId]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[PATCH /api/account] update error:', error);
+      return NextResponse.json(
+        { error: t('account.updateFailed') },
+        { status: 500 }
+      );
+    }
+
+    if (!data) {
       return NextResponse.json(
         { error: t('account.updateFailed') },
         { status: 500 }

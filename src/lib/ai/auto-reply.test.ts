@@ -10,14 +10,13 @@ const h = vi.hoisted(() => ({
   engineSendText: vi.fn(),
   loadAccountMetaCredentials: vi.fn(),
   sendTypingIndicator: vi.fn(),
+  query: vi.fn(),
   state: {
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
     claim: true as boolean,
-    updatePayload: null as Record<string, unknown> | null,
-    updates: [] as { payload: Record<string, unknown>; isNull: string[] }[],
-    rpcCalls: [] as { name: string; args: unknown }[],
     latestInbound: [] as { message_id: string }[],
+    sqlCalls: [] as { sql: string; params: unknown[] }[],
   },
 }));
 
@@ -27,6 +26,7 @@ vi.mock('./context', () => ({
 }));
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }));
 vi.mock('./generate', () => ({ generateReply: h.generateReply }));
+vi.mock('./usage', () => ({ logAiUsage: vi.fn(async () => undefined) }));
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
   loadAccountMetaCredentials: h.loadAccountMetaCredentials,
@@ -34,58 +34,8 @@ vi.mock('@/lib/flows/meta-send', () => ({
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   sendTypingIndicator: h.sendTypingIndicator,
 }));
-vi.mock('./admin-client', () => ({
-  supabaseAdmin: () => ({
-    from: (table: string) => {
-      if (table === 'automations') {
-        // .select().eq().eq().in().limit() → active auto-responders
-        const chain = {
-          select: () => chain,
-          eq: () => chain,
-          in: () => chain,
-          limit: () =>
-            Promise.resolve({ data: h.state.autoResponders, error: null }),
-        };
-        return chain;
-      }
-      if (table === 'messages') {
-        const chain = {
-          select: () => chain,
-          eq: () => chain,
-          order: () => chain,
-          limit: () =>
-            Promise.resolve({ data: h.state.latestInbound, error: null }),
-        };
-        return chain;
-      }
-      // conversations
-      return {
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () =>
-              Promise.resolve({ data: h.state.conv, error: null }),
-          }),
-        }),
-        update: (payload: Record<string, unknown>) => {
-          h.state.updatePayload = { ...h.state.updatePayload, ...payload };
-          const record = { payload, isNull: [] as string[] };
-          h.state.updates.push(record);
-          const result = Promise.resolve({ error: null });
-          const filter = Object.assign(result, {
-            is: (column: string) => {
-              record.isNull.push(column);
-              return result;
-            },
-          });
-          return { eq: () => filter };
-        },
-      };
-    },
-    rpc: (name: string, args: unknown) => {
-      h.state.rpcCalls.push({ name, args });
-      return Promise.resolve({ data: h.state.claim, error: null });
-    },
-  }),
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
 }));
 
 import { dispatchInboundToAiReply } from './auto-reply';
@@ -122,10 +72,25 @@ beforeEach(() => {
   };
   h.state.autoResponders = [];
   h.state.claim = true;
-  h.state.updatePayload = null;
-  h.state.updates = [];
-  h.state.rpcCalls = [];
   h.state.latestInbound = [{ message_id: 'wamid.inbound-1' }];
+  h.state.sqlCalls = [];
+  h.query.mockReset();
+  h.query.mockImplementation(async (sql: string, params: unknown[]) => {
+    h.state.sqlCalls.push({ sql, params });
+    if (sql.includes('FROM public.automations')) {
+      return { rows: h.state.autoResponders };
+    }
+    if (sql.includes('SELECT assigned_agent_id')) {
+      return { rows: h.state.conv ? [h.state.conv] : [] };
+    }
+    if (sql.includes('FROM public.messages')) {
+      return { rows: h.state.latestInbound };
+    }
+    if (sql.includes('SET ai_reply_count = ai_reply_count + 1')) {
+      return { rows: h.state.claim ? [{ id: 'conv-1' }] : [] };
+    }
+    return { rows: [] };
+  });
   h.loadAiConfig.mockResolvedValue(aiConfig());
   h.buildConversationContext.mockResolvedValue([
     { role: 'user', content: 'hi' },
@@ -143,12 +108,10 @@ beforeEach(() => {
 describe('dispatchInboundToAiReply — eligibility gates', () => {
   it('claims a slot and sends on the happy path', async () => {
     await dispatchInboundToAiReply(ARGS);
-    expect(h.state.rpcCalls).toEqual([
-      {
-        name: 'claim_ai_reply_slot',
-        args: { conversation_id: 'conv-1', max_replies: 3 },
-      },
-    ]);
+    const claim = h.state.sqlCalls.find((c) =>
+      c.sql.includes('SET ai_reply_count = ai_reply_count + 1')
+    );
+    expect(claim?.params).toEqual(['conv-1', 'acct-1', 3]);
     expect(h.engineSendText).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: 'conv-1', text: 'Hello!' })
     );
@@ -174,8 +137,10 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
   it('does not send when the atomic slot claim loses the race', async () => {
     h.state.claim = false;
     await dispatchInboundToAiReply(ARGS);
-    // It still attempts the claim, but the send is skipped.
-    expect(h.state.rpcCalls).toHaveLength(1);
+    const claim = h.state.sqlCalls.filter((c) =>
+      c.sql.includes('SET ai_reply_count = ai_reply_count + 1')
+    );
+    expect(claim).toHaveLength(1);
     expect(h.engineSendText).not.toHaveBeenCalled();
   });
 
@@ -183,14 +148,20 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
     h.state.claim = false;
     await dispatchInboundToAiReply(ARGS);
     expect(h.generateReply).toHaveBeenCalledTimes(1);
-    expect(h.state.rpcCalls).toHaveLength(1);
+    const claim = h.state.sqlCalls.filter((c) =>
+      c.sql.includes('SET ai_reply_count = ai_reply_count + 1')
+    );
+    expect(claim).toHaveLength(1);
     expect(h.engineSendText).not.toHaveBeenCalled();
   });
 
   it('leaves the reply to the newer run when another inbound arrived', async () => {
     h.state.latestInbound = [{ message_id: 'wamid.inbound-2' }];
     await dispatchInboundToAiReply(ARGS);
-    expect(h.state.rpcCalls).toHaveLength(0);
+    const claim = h.state.sqlCalls.filter((c) =>
+      c.sql.includes('SET ai_reply_count = ai_reply_count + 1')
+    );
+    expect(claim).toHaveLength(0);
     expect(h.engineSendText).not.toHaveBeenCalled();
   });
 
@@ -256,10 +227,7 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
 describe('dispatchInboundToAiReply — typing indicator (#527)', () => {
   it('shows "typing…" on the inbound wamid before calling the LLM', async () => {
     await dispatchInboundToAiReply(ARGS);
-    expect(h.loadAccountMetaCredentials).toHaveBeenCalledWith(
-      expect.anything(),
-      'acct-1'
-    );
+    expect(h.loadAccountMetaCredentials).toHaveBeenCalledWith('acct-1');
     expect(h.sendTypingIndicator).toHaveBeenCalledTimes(1);
     expect(h.sendTypingIndicator).toHaveBeenCalledWith({
       phoneNumberId: 'pn-1',
@@ -322,40 +290,28 @@ describe('dispatchInboundToAiReply — handoff', () => {
     h.generateReply.mockResolvedValue({ text: '', handoff: true });
     await dispatchInboundToAiReply(ARGS);
     expect(h.engineSendText).not.toHaveBeenCalled();
-    expect(h.state.rpcCalls).toHaveLength(0);
-    expect(h.state.updatePayload).toMatchObject({
-      ai_autoreply_disabled: true,
-    });
-    expect(h.state.updatePayload?.ai_handoff_summary).toContain(
-      'AI agent handed off'
+    const handoffUpdate = h.state.sqlCalls.find((c) =>
+      c.sql.includes('ai_autoreply_disabled = true')
     );
-    // No handoff target configured → conversation left unassigned.
-    expect(h.state.updatePayload).not.toHaveProperty('assigned_agent_id');
+    expect(handoffUpdate?.params[1]).toContain('AI agent handed off');
+    const assignUpdate = h.state.sqlCalls.find((c) =>
+      c.sql.includes('SET assigned_agent_id')
+    );
+    expect(assignUpdate).toBeUndefined();
   });
 
   it('routes to the configured handoff agent on handoff', async () => {
     h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'agent-7' }));
     h.generateReply.mockResolvedValue({ text: '', handoff: true });
     await dispatchInboundToAiReply(ARGS);
-    expect(h.state.updatePayload).toMatchObject({
-      ai_autoreply_disabled: true,
-      assigned_agent_id: 'agent-7',
-    });
-  });
-
-  it('assigns the handoff agent only while the thread is still unassigned', async () => {
-    h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'agent-7' }));
-    h.generateReply.mockResolvedValue({ text: '', handoff: true });
-    await dispatchInboundToAiReply(ARGS);
-    const pause = h.state.updates.find(
-      (u) => 'ai_autoreply_disabled' in u.payload
+    const handoffUpdate = h.state.sqlCalls.find((c) =>
+      c.sql.includes('ai_autoreply_disabled = true')
     );
-    const assign = h.state.updates.find(
-      (u) => 'assigned_agent_id' in u.payload
+    const assignUpdate = h.state.sqlCalls.find((c) =>
+      c.sql.includes('SET assigned_agent_id')
     );
-    expect(pause?.payload).not.toHaveProperty('assigned_agent_id');
-    expect(pause?.isNull).toEqual([]);
-    expect(assign?.payload).toEqual({ assigned_agent_id: 'agent-7' });
-    expect(assign?.isNull).toEqual(['assigned_agent_id']);
+    expect(handoffUpdate).toBeDefined();
+    expect(assignUpdate?.params).toEqual(['conv-1', 'agent-7', 'acct-1']);
+    expect(assignUpdate?.sql).toContain('assigned_agent_id IS NULL');
   });
 });

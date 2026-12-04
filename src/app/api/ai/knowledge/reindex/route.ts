@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -22,18 +23,21 @@ const t = getT('Api');
  */
 export async function POST() {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
     const limit = checkRateLimit(
       `ai-kb-reindex:${userId}`,
       RATE_LIMITS.adminAction
     );
     if (!limit.success) return rateLimitResponse(limit);
 
-    const { data: docs, error } = await supabase
-      .from('ai_knowledge_documents')
-      .select('id, content')
-      .eq('account_id', accountId);
-    if (error) {
+    let docs: Array<{ id: string; content: string }>;
+    try {
+      const res = await query<{ id: string; content: string }>(
+        `SELECT id, content FROM public.ai_knowledge_documents WHERE account_id = $1`,
+        [accountId]
+      );
+      docs = res.rows;
+    } catch (error) {
       console.error('[ai/knowledge/reindex] fetch error:', error);
       return NextResponse.json(
         { error: t('ai.knowledge.loadDocsFailed') },
@@ -42,7 +46,6 @@ export async function POST() {
     }
 
     const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
       accountId
     );
     // The whole point of Reindex is usually to backfill embeddings — so
@@ -66,7 +69,6 @@ export async function POST() {
     for (const doc of docs ?? []) {
       try {
         const result = await ingestDocument(
-          supabase,
           accountId,
           { embeddingsApiKey },
           doc.id,

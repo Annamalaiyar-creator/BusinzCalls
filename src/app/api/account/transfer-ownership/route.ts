@@ -1,27 +1,7 @@
-// ============================================================
-// POST /api/account/transfer-ownership
-//
-// Owner only. Atomically:
-//   - demotes the current owner to 'admin'
-//   - promotes the target member to 'owner'
-//   - updates accounts.owner_user_id
-//
-// The atomic part lives in the `transfer_account_ownership`
-// SECURITY DEFINER RPC (migration 018). This route just validates
-// shape and forwards.
-//
-// Why a separate endpoint instead of PATCH /members/[userId]?
-//   The semantics differ: transfer demotes the current owner as
-//   a side-effect and changes the owner_user_id pointer on
-//   `accounts`. Making it explicit prevents the "I clicked the
-//   role dropdown by mistake" failure mode where an admin would
-//   silently hand their account away.
-// ============================================================
-
 import { NextResponse } from 'next/server';
-import type { PostgrestError } from '@supabase/supabase-js';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { withTenantTransaction } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -31,23 +11,6 @@ import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
 
-function rpcErrorToResponse(err: PostgrestError): NextResponse {
-  if (err.code === '42501') {
-    return NextResponse.json({ error: err.message }, { status: 403 });
-  }
-  if (err.code === '22023') {
-    return NextResponse.json({ error: err.message }, { status: 400 });
-  }
-  console.error('[transfer-ownership] unexpected RPC error:', err);
-  return NextResponse.json(
-    { error: t('account.transferFailed') },
-    { status: 500 }
-  );
-}
-
-// Crude shape check — full UUID validation happens DB-side when
-// the FK / lookup runs. This guards against obviously-wrong input
-// (numbers, objects) before we round-trip.
 function looksLikeUuid(v: unknown): v is string {
   return (
     typeof v === 'string' &&
@@ -57,15 +20,8 @@ function looksLikeUuid(v: unknown): v is string {
 
 export async function POST(request: Request) {
   try {
-    // `requireRole('owner')` is belt-and-braces — the RPC checks
-    // this too, but failing fast here saves a Supabase round trip
-    // on the obvious "admin trying to transfer" case.
     const ctx = await requireRole('owner');
 
-    // Rate-limit owner-only transfers. Legitimate use is one click
-    // every few months at most; a script run in a loop would
-    // produce a noisy audit trail. 30/min is well above any human
-    // pace and bounds the noise.
     const limit = checkRateLimit(
       `admin:transferOwnership:${ctx.userId}`,
       RATE_LIMITS.adminAction
@@ -84,11 +40,51 @@ export async function POST(request: Request) {
       );
     }
 
-    const { error } = await ctx.supabase.rpc('transfer_account_ownership', {
-      p_new_owner_user_id: newOwnerUserId,
-    });
+    if (newOwnerUserId === ctx.userId) {
+      return NextResponse.json(
+        { error: 'You already own this account' },
+        { status: 400 }
+      );
+    }
 
-    if (error) return rpcErrorToResponse(error);
+    const result = await withTenantTransaction(
+      { accountId: ctx.accountId, userId: ctx.userId },
+      async (client) => {
+        const { rows } = await client.query<{ user_id: string }>(
+          `SELECT user_id FROM public.profiles
+           WHERE user_id = $1 AND account_id = $2
+           LIMIT 1`,
+          [newOwnerUserId, ctx.accountId]
+        );
+        if (rows.length === 0) {
+          return { status: 400, error: 'Target user is not a member of this account' };
+        }
+
+        await client.query(
+          `UPDATE public.profiles
+           SET account_role = 'admin', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [ctx.userId, ctx.accountId]
+        );
+        await client.query(
+          `UPDATE public.profiles
+           SET account_role = 'owner', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [newOwnerUserId, ctx.accountId]
+        );
+        await client.query(
+          `UPDATE public.accounts
+           SET owner_user_id = $1, updated_at = now()
+           WHERE id = $2`,
+          [newOwnerUserId, ctx.accountId]
+        );
+        return { status: 200 as const };
+      }
+    );
+
+    if (result.status !== 200) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {

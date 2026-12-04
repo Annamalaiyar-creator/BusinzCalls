@@ -2,38 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   existingIds: [] as string[],
-  calls: [] as {
-    type: string;
-    payload?: unknown;
-    filters: [string, string, unknown][];
-  }[],
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
 }));
 
-vi.mock('./admin-client', () => {
-  function builder() {
-    const op = {
-      type: 'select',
-      payload: undefined as unknown,
-      filters: [] as [string, string, unknown][],
-    };
-    const b: Record<string, unknown> = {
-      select: () => b,
-      insert: (p: unknown) => ((op.type = 'insert'), (op.payload = p), b),
-      upsert: (p: unknown) => ((op.type = 'upsert'), (op.payload = p), b),
-      delete: () => ((op.type = 'delete'), b),
-      eq: (k: string, v: unknown) => (op.filters.push(['eq', k, v]), b),
-      in: (k: string, v: unknown) => (op.filters.push(['in', k, v]), b),
-      then: (onF: (v: unknown) => unknown) => {
-        h.calls.push(op);
-        const data =
-          op.type === 'select' ? h.existingIds.map((id) => ({ id })) : null;
-        return Promise.resolve({ data, error: null }).then(onF);
-      },
-    };
-    return b;
-  }
-  return { supabaseAdmin: () => ({ from: () => builder() }) };
-});
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
+}));
 
 import { flattenSteps, replaceSteps } from './steps-tree';
 
@@ -42,18 +18,38 @@ const B = '22222222-2222-4222-8222-222222222222';
 const C = '33333333-3333-4333-8333-333333333333';
 const FRESH = '44444444-4444-4444-8444-444444444444';
 
+interface SqlWrite {
+  sql: string;
+  params: unknown[];
+}
+
+const sqlWrites: SqlWrite[] = [];
+
 beforeEach(() => {
   h.existingIds = [];
-  h.calls = [];
+  sqlWrites.length = 0;
+  h.query.mockReset();
+  h.withTenantTransaction.mockReset();
+  h.query.mockImplementation(async (sql: string, params: unknown[]) => {
+    if (sql.includes('FROM public.automation_steps')) {
+      return { rows: h.existingIds.map((id) => ({ id })) };
+    }
+    if (sql.includes('FROM public.automations')) {
+      return { rows: [{ account_id: 'acct-1' }] };
+    }
+    sqlWrites.push({ sql, params });
+    return { rows: [] };
+  });
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (c: { query: typeof h.query }) => Promise<unknown>) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[]) => {
+          sqlWrites.push({ sql, params });
+          return { rows: [] };
+        }),
+      } as unknown as { query: typeof h.query })
+  );
 });
-
-const writes = () => h.calls.filter((c) => c.type !== 'select');
-const rowsOf = (type: string) =>
-  (writes().find((c) => c.type === type)?.payload ?? []) as {
-    id: string;
-    parent_step_id: string | null;
-    position: number;
-  }[];
 
 describe('replaceSteps', () => {
   it('keeps the ids of steps that survive a save', async () => {
@@ -73,13 +69,16 @@ describe('replaceSteps', () => {
     ]);
 
     expect(err).toBeNull();
-    expect(writes().map((c) => c.type)).toEqual(['insert', 'upsert', 'delete']);
-    expect(rowsOf('insert').map((r) => r.id)).toEqual([FRESH]);
-    expect(rowsOf('insert')[0].parent_step_id).toBe(B);
-    expect(rowsOf('upsert').map((r) => r.id)).toEqual([A, B]);
-    const del = writes().find((c) => c.type === 'delete')!;
-    expect(del.filters).toContainEqual(['eq', 'automation_id', 'auto1']);
-    expect(del.filters).toContainEqual(['in', 'id', [C]]);
+    const upserts = sqlWrites.filter((w) =>
+      w.sql.includes('INSERT INTO public.automation_steps')
+    );
+    const deletes = sqlWrites.filter((w) =>
+      w.sql.includes('DELETE FROM public.automation_steps')
+    );
+    expect(upserts.map((u) => u.params[0])).toEqual([A, B, FRESH]);
+    expect(upserts[2].params[2]).toBe(B);
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].params).toEqual(['auto1', [C]]);
   });
 
   it('skips the delete when nothing was removed', async () => {
@@ -89,7 +88,10 @@ describe('replaceSteps', () => {
       { id: A, step_type: 'send_message', step_config: {} },
     ]);
 
-    expect(writes().map((c) => c.type)).toEqual(['upsert']);
+    const deletes = sqlWrites.filter((w) =>
+      w.sql.includes('DELETE FROM public.automation_steps')
+    );
+    expect(deletes).toHaveLength(0);
   });
 
   it('deletes every step when the builder sends none', async () => {
@@ -97,7 +99,15 @@ describe('replaceSteps', () => {
 
     await replaceSteps('auto1', []);
 
-    expect(writes().map((c) => c.type)).toEqual(['delete']);
+    const upserts = sqlWrites.filter((w) =>
+      w.sql.includes('INSERT INTO public.automation_steps')
+    );
+    const deletes = sqlWrites.filter((w) =>
+      w.sql.includes('DELETE FROM public.automation_steps')
+    );
+    expect(upserts).toHaveLength(0);
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].params).toEqual(['auto1', [A, B]]);
   });
 });
 

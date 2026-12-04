@@ -7,7 +7,12 @@ const h = vi.hoisted(() => ({
     apiKey: string;
     baseUrl: string | null;
   }[],
-  updates: [] as Record<string, unknown>[],
+  updates: [] as { sql: string; params: unknown[] }[],
+  query: vi.fn(),
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
 }));
 
 vi.mock('next/server', () => ({
@@ -27,21 +32,6 @@ vi.mock('@/lib/auth/account', () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-    supabase: {
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            maybeSingle: async () => ({ data: h.stored, error: null }),
-          }),
-        }),
-        update: (patch: Record<string, unknown>) => ({
-          eq: async () => {
-            h.updates.push(patch);
-            return { error: null };
-          },
-        }),
-      }),
-    },
   }),
   toErrorResponse: (err: unknown) => ({
     body: { error: err instanceof Error ? err.message : 'error' },
@@ -88,6 +78,17 @@ beforeEach(() => {
   __resetRateLimitForTests();
   h.validateCalls = [];
   h.updates = [];
+  h.query.mockReset();
+  h.query.mockImplementation(async (sql: string, params: unknown[]) => {
+    if (sql.includes('FROM public.ai_configs')) {
+      return { rows: h.stored ? [h.stored] : [] };
+    }
+    if (sql.includes('UPDATE public.ai_configs') || sql.includes('INSERT INTO public.ai_configs')) {
+      h.updates.push({ sql, params });
+      return { rows: [{ id: 'cfg-1' }] };
+    }
+    return { rows: [] };
+  });
   h.stored = {
     id: 'cfg-1',
     provider: 'openai_compatible',
@@ -160,9 +161,7 @@ describe('POST /api/ai/config stored key reuse', () => {
         baseUrl: 'https://1.1.1.1/v1',
       },
     ]);
-    expect(h.updates[0]).toMatchObject({
-      base_url: 'https://1.1.1.1/v1',
-      api_key: 'enc:new-key',
-    });
+    expect(h.updates[0].params).toContain('https://1.1.1.1/v1');
+    expect(h.updates[0].params).toContain('enc:new-key');
   });
 });

@@ -11,8 +11,8 @@ import {
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
-import type { DashboardOverview } from '@/lib/dashboard/overview';
-import { minutesBetween } from '@/lib/dashboard/overview';
+import type { DashboardOverview } from '@/lib/dashboard/overview-utils';
+import { minutesBetween } from '@/lib/dashboard/overview-utils';
 import { cn } from '@/lib/utils';
 import { FailedMessagesDialog } from './failed-messages-dialog';
 import { Skeleton } from './skeleton';

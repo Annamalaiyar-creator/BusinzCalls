@@ -1,4 +1,4 @@
-import { supabaseAdmin } from './admin-client';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 
 // ------------------------------------------------------------
 // Builder payload → flat rows for automation_steps.
@@ -40,42 +40,67 @@ export async function replaceSteps(
   automationId: string,
   input: BuilderStepInput[]
 ): Promise<string | null> {
-  const admin = supabaseAdmin();
-  const { data: existing, error: loadErr } = await admin
-    .from('automation_steps')
-    .select('id')
-    .eq('automation_id', automationId);
-  if (loadErr) return loadErr.message;
-  const existingIds = new Set(
-    ((existing ?? []) as { id: string }[]).map((r) => r.id)
-  );
+  try {
+    const { rows: existing } = await query<{ id: string }>(
+      `SELECT id FROM public.automation_steps WHERE automation_id = $1`,
+      [automationId]
+    );
+    const existingIds = new Set(existing.map((r) => r.id));
 
-  const rows = flattenSteps(automationId, input ?? []);
-  const kept = rows.filter((r) => existingIds.has(r.id));
-  const added = rows.filter((r) => !existingIds.has(r.id));
+    const rows = flattenSteps(automationId, input ?? []);
+    const keptIds = new Set(rows.map((r) => r.id));
+    const removedIds = [...existingIds].filter((id) => !keptIds.has(id));
 
-  if (added.length > 0) {
-    const { error } = await admin.from('automation_steps').insert(added);
-    if (error) return error.message;
-  }
-  if (kept.length > 0) {
-    const { error } = await admin
-      .from('automation_steps')
-      .upsert(kept, { onConflict: 'id' });
-    if (error) return error.message;
-  }
+    const { rows: autoRows } = await query<{ account_id: string }>(
+      `SELECT account_id FROM public.automations WHERE id = $1 LIMIT 1`,
+      [automationId]
+    );
+    const accountId = autoRows[0]?.account_id;
 
-  const keptIds = new Set(rows.map((r) => r.id));
-  const removedIds = [...existingIds].filter((id) => !keptIds.has(id));
-  if (removedIds.length > 0) {
-    const { error } = await admin
-      .from('automation_steps')
-      .delete()
-      .eq('automation_id', automationId)
-      .in('id', removedIds);
-    if (error) return error.message;
+    const apply = async (exec: typeof query) => {
+      for (const row of rows) {
+        await exec(
+          `INSERT INTO public.automation_steps (
+             id, automation_id, parent_step_id, branch, step_type, step_config, position
+           ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+           ON CONFLICT (id) DO UPDATE SET
+             parent_step_id = EXCLUDED.parent_step_id,
+             branch = EXCLUDED.branch,
+             step_type = EXCLUDED.step_type,
+             step_config = EXCLUDED.step_config,
+             position = EXCLUDED.position`,
+          [
+            row.id,
+            row.automation_id,
+            row.parent_step_id,
+            row.branch,
+            row.step_type,
+            JSON.stringify(row.step_config ?? {}),
+            row.position,
+          ]
+        );
+      }
+
+      if (removedIds.length > 0) {
+        await exec(
+          `DELETE FROM public.automation_steps
+           WHERE automation_id = $1 AND id = ANY($2::uuid[])`,
+          [automationId, removedIds]
+        );
+      }
+    };
+
+    if (accountId) {
+      await withTenantTransaction({ accountId }, (client) =>
+        apply((text, params) => client.query(text, params))
+      );
+    } else {
+      await apply(query);
+    }
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
-  return null;
 }
 
 export async function insertSteps(
@@ -85,8 +110,27 @@ export async function insertSteps(
   if (!input || input.length === 0) return null;
   const rows = flattenSteps(automationId, input);
   if (rows.length === 0) return null;
-  const { error } = await supabaseAdmin().from('automation_steps').insert(rows);
-  return error?.message ?? null;
+  try {
+    for (const row of rows) {
+      await query(
+        `INSERT INTO public.automation_steps (
+           id, automation_id, parent_step_id, branch, step_type, step_config, position
+         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+        [
+          row.id,
+          row.automation_id,
+          row.parent_step_id,
+          row.branch,
+          row.step_type,
+          JSON.stringify(row.step_config ?? {}),
+          row.position,
+        ]
+      );
+    }
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
 }
 
 export function flattenSteps(
@@ -169,14 +213,12 @@ interface DbStep {
 export async function loadStepsTree(
   automationId: string
 ): Promise<BuilderStepNode[]> {
-  const { data, error } = await supabaseAdmin()
-    .from('automation_steps')
-    .select('*')
-    .eq('automation_id', automationId)
-    .order('position', { ascending: true });
-
-  if (error) throw new Error(error.message);
-  const rows = (data ?? []) as DbStep[];
+  const { rows } = await query<DbStep>(
+    `SELECT * FROM public.automation_steps
+     WHERE automation_id = $1
+     ORDER BY position ASC`,
+    [automationId]
+  );
 
   const byId = new Map<string, BuilderStepNode>();
   for (const row of rows) {

@@ -6,7 +6,32 @@ const h = vi.hoisted(() => ({
   downloadContentType: 'image/jpeg',
   metaMimeType: 'image/jpeg',
   rateLimitOk: true,
+  query: vi.fn(),
 }));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+}));
+
+vi.mock('@/lib/auth/account', async () => {
+  const actual =
+    await vi.importActual<typeof import('@/lib/auth/account')>(
+      '@/lib/auth/account'
+    );
+  return {
+    ...actual,
+    getCurrentAccount: async () => {
+      if (!h.user) throw new actual.UnauthorizedError();
+      if (!h.accountId) throw new actual.ForbiddenError();
+      return {
+        userId: h.user.id,
+        accountId: h.accountId,
+        role: 'agent',
+        account: { id: h.accountId, name: 'Acme' },
+      };
+    },
+  };
+});
 
 vi.mock('next/server', () => ({
   NextResponse: {
@@ -18,31 +43,6 @@ vi.mock('next/server', () => ({
   },
 }));
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: async () => ({
-    auth: {
-      getUser: async () => ({ data: { user: h.user }, error: null }),
-    },
-    from(table: string) {
-      const chain = {
-        select: () => chain,
-        eq: () => chain,
-        maybeSingle: async () => ({
-          data:
-            table === 'profiles' && h.accountId
-              ? { account_id: h.accountId }
-              : null,
-        }),
-        single: async () => ({
-          data:
-            table === 'whatsapp_config' ? { access_token: 'enc-token' } : null,
-          error: null,
-        }),
-      };
-      return chain;
-    },
-  }),
-}));
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: (value: string) => `plain-${value}`,
@@ -80,6 +80,9 @@ beforeEach(() => {
   h.downloadContentType = 'image/jpeg';
   h.metaMimeType = 'image/jpeg';
   h.rateLimitOk = true;
+  h.query.mockReset().mockResolvedValue({
+    rows: [{ access_token: 'enc-token' }],
+  });
 });
 
 describe('GET /api/whatsapp/media/[mediaId]', () => {

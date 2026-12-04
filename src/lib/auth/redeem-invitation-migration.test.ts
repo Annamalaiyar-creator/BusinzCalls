@@ -17,6 +17,7 @@ const tablesWithoutDomainData = new Set([
   'account_invitations',
   'member_presence',
   'pending_message_statuses',
+  'whatsapp_webhook_logs',
 ]);
 
 function accountScopedTables(): Set<string> {

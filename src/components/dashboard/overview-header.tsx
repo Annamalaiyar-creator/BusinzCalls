@@ -25,7 +25,7 @@ import {
   needsSetup,
   type DashboardOverview,
   type OverviewRange,
-} from '@/lib/dashboard/overview';
+} from '@/lib/dashboard/overview-utils';
 import { Skeleton } from './skeleton';
 import { useFormatDuration } from './use-format-duration';
 import { WhatsAppHealthChip } from './whatsapp-health-chip';

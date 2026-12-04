@@ -23,7 +23,7 @@ let callerRole: string = 'admin';
 let createdConversation: Record<string, unknown> | null = null;
 let conversationCreatedConcurrently: Record<string, unknown> | null = null;
 
-const CONTACT = {
+const CONTACT: Record<string, unknown> = {
   id: 'contact-1',
   account_id: 'acct-1',
   phone: '+15551234567',
@@ -32,140 +32,94 @@ const CONTACT = {
 // Chainable Supabase mock. A fresh builder per `.from()` call tracks whether
 // `.insert()` ran so the terminal resolves to the inserted row for creates
 // and the canned select row otherwise.
-function makeSupabaseMock() {
-  function builder(table: string) {
-    let didInsert = false;
+const h = vi.hoisted(() => ({
+  query: vi.fn(),
+  withTenantTransaction: vi.fn(),
+}));
 
-    const selectResult = () => {
-      switch (table) {
-        case 'profiles':
-          return {
-            data: { account_id: 'acct-1', account_role: callerRole },
-            error: null,
-          };
-        case 'accounts':
-          return { data: { id: 'acct-1', name: 'Acme' }, error: null };
-        case 'contacts':
-          return { data: contactRow, error: null };
-        case 'conversations':
-          // Once created this request, a by-id reload returns it (with
-          // its contact); otherwise fall back to the canned existing row.
-          return {
-            data: createdConversation ?? existingConversation,
-            error: null,
-          };
-        case 'whatsapp_config':
-          return {
-            data: {
-              id: 'cfg-1',
-              account_id: 'acct-1',
-              phone_number_id: 'PNID-1',
-              access_token: 'enc-token',
-            },
-            error: null,
-          };
-        case 'message_templates':
-          return { data: null, error: null };
-        default:
-          return { data: null, error: null };
-      }
-    };
+vi.mock('@/lib/auth/session', () => ({
+  getActiveNativeSession: vi.fn(async () => ({ userId: 'user-1' })),
+}));
 
-    const insertResult = () => {
-      switch (table) {
-        case 'conversations':
-          if (conversationCreatedConcurrently) {
-            return {
-              data: null,
-              error: { code: '23505', message: 'duplicate key value' },
-            };
-          }
-          return {
-            data: {
-              id: 'conv-new',
-              account_id: 'acct-1',
-              contact_id: 'contact-1',
-              contact: CONTACT,
-            },
-            error: null,
-          };
-        case 'messages':
-          return { data: { id: 'msg-1' }, error: null };
-        default:
-          return { data: null, error: null };
-      }
-    };
+vi.mock('@/lib/db/pool', () => ({
+  query: h.query,
+  withTenantTransaction: h.withTenantTransaction,
+}));
 
-    const terminal = () =>
-      Promise.resolve(didInsert ? insertResult() : selectResult());
-
-    const b: Record<string, unknown> = {};
-    const chain = () => b;
-    for (const m of [
-      'select',
-      'eq',
-      'in',
-      'order',
-      'limit',
-      'update',
-      'delete',
-    ]) {
-      b[m] = vi.fn(chain);
+function setupSqlMock() {
+  h.query.mockReset();
+  h.withTenantTransaction.mockReset();
+  const execSql = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.profiles')) {
+      return { rows: [{ account_id: 'acct-1', account_role: callerRole }] };
     }
-    b.insert = vi.fn((payload: Record<string, unknown>) => {
-      didInsert = true;
-      if (table === 'conversations') {
-        conversationInserts.push(payload);
-        if (conversationCreatedConcurrently) {
-          existingConversation = conversationCreatedConcurrently;
-          return b;
-        }
-        createdConversation = {
-          id: 'conv-new',
-          account_id: 'acct-1',
-          contact_id: 'contact-1',
-          contact: CONTACT,
-        };
+    if (sql.includes('FROM public.accounts')) {
+      return { rows: [{ id: 'acct-1', name: 'Acme' }] };
+    }
+    if (sql.includes('FROM public.contacts')) {
+      return { rows: contactRow ? [contactRow] : [] };
+    }
+    if (sql.includes('FROM public.conversations')) {
+      const row = createdConversation ?? existingConversation;
+      if (!row) return { rows: [] };
+      const c = (row.contact as Record<string, unknown> | undefined) ?? CONTACT;
+      return {
+        rows: [
+          {
+            ...row,
+            contact_id: c.id ?? 'contact-1',
+            contact_phone: c.phone ?? CONTACT.phone,
+            contact_wa_user_id: c.wa_user_id ?? null,
+          },
+        ],
+      };
+    }
+    if (sql.includes('INSERT INTO public.conversations')) {
+      conversationInserts.push({ account_id: params[0], contact_id: params[2] });
+      if (conversationCreatedConcurrently) {
+        existingConversation = conversationCreatedConcurrently;
+        throw Object.assign(new Error('duplicate key value'), { code: '23505' });
       }
-      if (table === 'messages') messageInserts.push(payload);
-      return b;
-    });
-    b.single = vi.fn(terminal);
-    b.maybeSingle = vi.fn(terminal);
-    b.then = (resolve: (v: unknown) => unknown) =>
-      resolve(didInsert ? insertResult() : selectResult());
-    return b;
-  }
-
-  return {
-    auth: {
-      getUser: vi.fn(async () => ({
-        data: { user: { id: 'user-1' } },
-        error: null,
-      })),
-    },
-    from: vi.fn((table: string) => builder(table)),
+      createdConversation = {
+        id: 'conv-new',
+        account_id: 'acct-1',
+        contact_id: 'contact-1',
+        contact: CONTACT,
+      };
+      return { rows: [createdConversation] };
+    }
+    if (sql.includes('FROM public.whatsapp_config')) {
+      return {
+        rows: [
+          {
+            id: 'cfg-1',
+            account_id: 'acct-1',
+            phone_number_id: 'PNID-1',
+            access_token: 'enc-token',
+          },
+        ],
+      };
+    }
+    if (sql.includes('FROM public.message_templates')) {
+      return { rows: [] };
+    }
+    if (sql.includes('INSERT INTO public.messages')) {
+      messageInserts.push({
+        conversation_id: params[0],
+        sender_type: 'agent',
+        content_type: params[2],
+        template_name: params[5],
+      });
+      return { rows: [{ id: 'msg-1' }] };
+    }
+    return { rows: [] };
   };
+  h.query.mockImplementation(execSql);
+  h.withTenantTransaction.mockImplementation(
+    async (_ctx: unknown, fn: (c: { query: typeof execSql }) => Promise<unknown>) =>
+      fn({ query: execSql })
+  );
 }
-
-let supabaseMock = makeSupabaseMock();
-
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => supabaseMock),
-}));
-
-vi.mock('@/lib/flows/admin-client', () => ({
-  supabaseAdmin: () => ({
-    from: () => {
-      const b: Record<string, unknown> = {};
-      const chain = () => b;
-      for (const m of ['update', 'eq', 'select']) b[m] = vi.fn(chain);
-      b.then = (resolve: (v: unknown) => unknown) =>
-        resolve({ data: null, error: null });
-      return b;
-    },
-  }),
-}));
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: vi.fn(() => 'plaintext-token'),
@@ -211,7 +165,7 @@ describe('POST /api/whatsapp/send — contact_id template path', () => {
     conversationCreatedConcurrently = null;
     contactRow = CONTACT;
     callerRole = 'admin';
-    supabaseMock = makeSupabaseMock();
+    setupSqlMock();
     sendTemplateMessage.mockClear();
   });
 
@@ -323,7 +277,7 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
     createdConversation = null;
     contactRow = CONTACT;
     callerRole = 'admin';
-    supabaseMock = makeSupabaseMock();
+    setupSqlMock();
     sendTemplateMessage.mockClear();
   });
 

@@ -4,6 +4,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -32,19 +33,21 @@ function bad(message: string) {
  */
 export async function GET() {
   try {
-    const { supabase, accountId } = await getCurrentAccount();
+    const { accountId } = await getCurrentAccount();
 
-    const { data, error } = await supabase
-      .from('ai_configs')
-      // `api_key` is selected only to derive `has_key` — it is stripped
-      // out below and never returned to the client.
-      .select(
-        'provider, model, base_url, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key'
-      )
-      .eq('account_id', accountId)
-      .maybeSingle();
-
-    if (error) {
+    let data: Record<string, unknown> | undefined;
+    try {
+      const res = await query<Record<string, unknown>>(
+        `SELECT provider, model, base_url, system_prompt, is_active,
+                auto_reply_enabled, auto_reply_max_per_conversation,
+                handoff_agent_id, api_key, embeddings_api_key
+         FROM public.ai_configs
+         WHERE account_id = $1
+         LIMIT 1`,
+        [accountId]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[ai/config GET] fetch error:', error);
       return NextResponse.json(
         { error: t('ai.loadConfigFailed') },
@@ -53,8 +56,6 @@ export async function GET() {
     }
 
     if (!data) return NextResponse.json({ configured: false });
-    // The keys are selected only to derive the has_* flags; neither is
-    // returned to the client.
     const { api_key, embeddings_api_key, ...safe } = data;
     return NextResponse.json({
       configured: true,
@@ -78,7 +79,7 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
 
     const limit = checkRateLimit(
       `ai-config:${userId}`,
@@ -127,13 +128,13 @@ export async function POST(request: Request) {
     const handoffProvided = 'handoff_agent_id' in body;
     let handoffAgentId: string | null = null;
     if (rawHandoff) {
-      const { data: member } = await supabase
-        .from('profiles')
-        .select('user_id')
-        .eq('account_id', accountId)
-        .eq('user_id', rawHandoff)
-        .maybeSingle();
-      if (!member) return bad(t('ai.handoffNotMember'));
+      const { rows: members } = await query<{ user_id: string }>(
+        `SELECT user_id FROM public.profiles
+         WHERE account_id = $1 AND user_id = $2
+         LIMIT 1`,
+        [accountId, rawHandoff]
+      );
+      if (members.length === 0) return bad(t('ai.handoffNotMember'));
       handoffAgentId = rawHandoff;
     }
 
@@ -148,12 +149,20 @@ export async function POST(request: Request) {
         : '';
     const clearEmbeddingsKey = body.embeddings_api_key === null;
 
-    // Reuse the stored key when the form didn't send a fresh one.
-    const { data: existing } = await supabase
-      .from('ai_configs')
-      .select('id, provider, model, base_url, api_key')
-      .eq('account_id', accountId)
-      .maybeSingle();
+    const { rows: existingRows } = await query<{
+      id: string;
+      provider: AiProvider;
+      model: string;
+      base_url: string | null;
+      api_key: string;
+    }>(
+      `SELECT id, provider, model, base_url, api_key
+       FROM public.ai_configs
+       WHERE account_id = $1
+       LIMIT 1`,
+      [accountId]
+    );
+    const existing = existingRows[0] ?? null;
 
     let apiKeyPlain: string;
     let baseUrl: string | null = null;
@@ -265,11 +274,24 @@ export async function POST(request: Request) {
     }
 
     if (existing) {
-      const { error: upErr } = await supabase
-        .from('ai_configs')
-        .update(encryptedKey ? { ...shared, api_key: encryptedKey } : shared)
-        .eq('account_id', accountId);
-      if (upErr) {
+      const payload = encryptedKey
+        ? { ...shared, api_key: encryptedKey }
+        : shared;
+      const setClauses = ['updated_at = now()'];
+      const values: unknown[] = [];
+      for (const [k, v] of Object.entries(payload)) {
+        values.push(v);
+        setClauses.push(`${k} = $${values.length}`);
+      }
+      values.push(accountId);
+      try {
+        await query(
+          `UPDATE public.ai_configs
+           SET ${setClauses.join(', ')}
+           WHERE account_id = $${values.length}`,
+          values
+        );
+      } catch (upErr) {
         console.error('[ai/config POST] update error:', upErr);
         return NextResponse.json(
           { error: t('ai.saveConfigFailed') },
@@ -277,13 +299,21 @@ export async function POST(request: Request) {
         );
       }
     } else {
-      const { error: insErr } = await supabase.from('ai_configs').insert({
+      const payload = {
         account_id: accountId,
         created_by: userId,
-        api_key: encryptedKey, // guaranteed non-null: rawKey required when no existing row
+        api_key: encryptedKey,
         ...shared,
-      });
-      if (insErr) {
+      };
+      const cols = Object.keys(payload);
+      const vals = Object.values(payload);
+      const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
+      try {
+        await query(
+          `INSERT INTO public.ai_configs (${cols.join(', ')}) VALUES (${placeholders})`,
+          vals
+        );
+      } catch (insErr) {
         console.error('[ai/config POST] insert error:', insErr);
         return NextResponse.json(
           { error: t('ai.saveConfigFailed') },
@@ -306,12 +336,12 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { supabase, accountId } = await requireRole('admin');
-    const { error } = await supabase
-      .from('ai_configs')
-      .delete()
-      .eq('account_id', accountId);
-    if (error) {
+    const { accountId } = await requireRole('admin');
+    try {
+      await query(`DELETE FROM public.ai_configs WHERE account_id = $1`, [
+        accountId,
+      ]);
+    } catch (error) {
       console.error('[ai/config DELETE] error:', error);
       return NextResponse.json(
         { error: t('ai.deleteConfigFailed') },

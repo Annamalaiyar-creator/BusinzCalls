@@ -4,6 +4,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -18,20 +19,21 @@ const t = getT('Api');
 
 type Params = { params: Promise<{ id: string }> };
 
-/**
- * GET /api/ai/knowledge/[id] — full document (any member).
- */
 export async function GET(_request: Request, { params }: Params) {
   try {
-    const { supabase, accountId } = await getCurrentAccount();
+    const { accountId } = await getCurrentAccount();
     const { id } = await params;
-    const { data, error } = await supabase
-      .from('ai_knowledge_documents')
-      .select('id, title, content, updated_at')
-      .eq('account_id', accountId)
-      .eq('id', id)
-      .maybeSingle();
-    if (error) {
+    let data: Record<string, unknown> | undefined;
+    try {
+      const res = await query<Record<string, unknown>>(
+        `SELECT id, title, content, updated_at
+         FROM public.ai_knowledge_documents
+         WHERE account_id = $1 AND id = $2
+         LIMIT 1`,
+        [accountId, id]
+      );
+      data = res.rows[0];
+    } catch (error) {
       console.error('[ai/knowledge/[id] GET] error:', error);
       return NextResponse.json(
         { error: t('ai.knowledge.loadDocFailed') },
@@ -49,13 +51,9 @@ export async function GET(_request: Request, { params }: Params) {
   }
 }
 
-/**
- * PATCH /api/ai/knowledge/[id]  (admin+) — update title/content and
- * re-index when the content changed.
- */
 export async function PATCH(request: Request, { params }: Params) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin');
+    const { accountId, userId } = await requireRole('admin');
     const limit = checkRateLimit(`ai-kb:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
@@ -84,18 +82,29 @@ export async function PATCH(request: Request, { params }: Params) {
       );
     }
 
-    const update: Record<string, string> = {};
-    if (title !== undefined) update.title = title;
-    if (content !== undefined) update.content = content;
+    const setClauses = ['updated_at = now()'];
+    const values: unknown[] = [];
+    if (title !== undefined) {
+      values.push(title);
+      setClauses.push(`title = $${values.length}`);
+    }
+    if (content !== undefined) {
+      values.push(content);
+      setClauses.push(`content = $${values.length}`);
+    }
+    values.push(accountId, id);
 
-    const { data: updated, error } = await supabase
-      .from('ai_knowledge_documents')
-      .update(update)
-      .eq('account_id', accountId)
-      .eq('id', id)
-      .select('id')
-      .maybeSingle();
-    if (error) {
+    let updated: { id: string } | undefined;
+    try {
+      const res = await query<{ id: string }>(
+        `UPDATE public.ai_knowledge_documents
+         SET ${setClauses.join(', ')}
+         WHERE account_id = $${values.length - 1} AND id = $${values.length}
+         RETURNING id`,
+        values
+      );
+      updated = res.rows[0];
+    } catch (error) {
       console.error('[ai/knowledge/[id] PATCH] error:', error);
       return NextResponse.json(
         { error: t('ai.knowledge.updateDocFailed') },
@@ -110,13 +119,11 @@ export async function PATCH(request: Request, { params }: Params) {
 
     if (content !== undefined) {
       const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-        supabase,
         accountId
       );
       let ingest: IngestResult;
       try {
         ingest = await ingestDocument(
-          supabase,
           accountId,
           { embeddingsApiKey },
           id,
@@ -165,26 +172,23 @@ export async function PATCH(request: Request, { params }: Params) {
   }
 }
 
-/**
- * DELETE /api/ai/knowledge/[id]  (admin+) — chunks cascade.
- */
 export async function DELETE(_request: Request, { params }: Params) {
   try {
-    const { supabase, accountId } = await requireRole('admin');
+    const { accountId } = await requireRole('admin');
     const { id } = await params;
-    const { error } = await supabase
-      .from('ai_knowledge_documents')
-      .delete()
-      .eq('account_id', accountId)
-      .eq('id', id);
-    if (error) {
+    try {
+      await query(
+        `DELETE FROM public.ai_knowledge_documents WHERE account_id = $1 AND id = $2`,
+        [accountId, id]
+      );
+      return NextResponse.json({ success: true });
+    } catch (error) {
       console.error('[ai/knowledge/[id] DELETE] error:', error);
       return NextResponse.json(
         { error: t('ai.knowledge.deleteDocFailed') },
         { status: 500 }
       );
     }
-    return NextResponse.json({ success: true });
   } catch (err) {
     return toErrorResponse(err);
   }

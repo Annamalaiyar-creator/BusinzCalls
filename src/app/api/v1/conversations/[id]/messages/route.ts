@@ -1,18 +1,7 @@
-// ============================================================
-// GET /api/v1/conversations/{id}/messages — list a conversation's
-// messages (scope: messages:read), newest first, keyset-paginated.
-//
-// The conversation is verified to belong to the key's account before
-// any message is returned — a foreign or unknown id → 404.
-// ============================================================
-
 import { requireApiKey } from '@/lib/auth/api-context';
+import { query } from '@/lib/db/pool';
 import { okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
-import {
-  parseListParams,
-  keysetFilter,
-  buildPage,
-} from '@/lib/api/v1/pagination';
+import { parseListParams, buildPage, isUuid } from '@/lib/api/v1/pagination';
 import { serializeMessage } from '@/lib/api/v1/conversations';
 import type { Message } from '@/types';
 
@@ -23,38 +12,48 @@ export async function GET(
   try {
     const ctx = await requireApiKey(request, 'messages:read');
     const { id } = await params;
+    if (!isUuid(id)) return fail('not_found', 'Conversation not found', 404);
     const { limit, cursor } = parseListParams(request);
 
-    // Gate on account ownership of the conversation first.
-    const { data: conv } = await ctx.supabase
-      .from('conversations')
-      .select('id')
-      .eq('id', id)
-      .eq('account_id', ctx.accountId)
-      .maybeSingle();
-    if (!conv) return fail('not_found', 'Conversation not found', 404);
+    const { rows: convRows } = await query<{ id: string }>(
+      `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      [id, ctx.accountId]
+    );
+    if (convRows.length === 0)
+      return fail('not_found', 'Conversation not found', 404);
 
-    let query = ctx.supabase
-      .from('messages')
-      .select('*')
-      .eq('conversation_id', id)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(limit + 1);
+    const conditions = ['conversation_id = $1'];
+    const sqlParams: unknown[] = [id];
 
-    const kf = keysetFilter(cursor);
-    if (kf) query = query.or(kf);
+    if (cursor) {
+      sqlParams.push(cursor.createdAt, cursor.id);
+      const tsIdx = sqlParams.length - 1;
+      const idIdx = sqlParams.length;
+      conditions.push(
+        `(created_at < $${tsIdx}::timestamptz OR (created_at = $${tsIdx}::timestamptz AND id < $${idIdx}::uuid))`
+      );
+    }
 
-    const { data, error } = await query;
-    if (error) {
+    sqlParams.push(limit + 1);
+    const limitIdx = sqlParams.length;
+
+    let rows: Array<{ created_at: string; id: string } & Record<string, unknown>>;
+    try {
+      const res = await query<{ created_at: string; id: string } & Record<string, unknown>>(
+        `SELECT *, created_at::text AS created_at
+         FROM public.messages
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY created_at DESC, id DESC
+         LIMIT $${limitIdx}`,
+        sqlParams
+      );
+      rows = res.rows;
+    } catch (error) {
       console.error('[api/v1/messages] list error:', error);
       return fail('internal', 'Failed to list messages', 500);
     }
 
-    const { items, nextCursor } = buildPage(
-      (data ?? []) as Array<{ created_at: string; id: string }>,
-      limit
-    );
+    const { items, nextCursor } = buildPage(rows, limit);
     return okList(
       items.map((m) => serializeMessage(m as unknown as Message)),
       nextCursor

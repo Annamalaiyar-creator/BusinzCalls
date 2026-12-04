@@ -25,156 +25,250 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('./admin-client', () => {
+vi.mock('@/lib/db/pool', () => {
   const { state } = h;
 
-  type Filter = [string, string, unknown];
-
-  // Applies the recorded filters to an in-memory row, so scoped reads
-  // (branch children, a contact's parked run) behave like the real query.
-  function matches(row: Record<string, unknown>, filters: Filter[]) {
-    return filters.every(([op, k, v]) => {
-      const cell = row[k] ?? null;
-      if (op === 'eq') return cell === v;
-      if (op === 'is') return cell === v;
-      if (op === 'gte')
-        return (cell as number | string) >= (v as number | string);
-      if (op === 'gt')
-        return (cell as number | string) > (v as number | string);
-      if (op === 'lte')
-        return (cell as number | string) <= (v as number | string);
-      if (op === 'lt')
-        return (
-          cell !== null && (cell as number | string) < (v as number | string)
+  const queryFn = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('FROM public.contacts')) {
+      state.fromCalls.push('contacts');
+      return { rows: state.owned ? [state.owned] : [] };
+    }
+    if (sql.includes('UPDATE public.contacts')) {
+      state.fromCalls.push('contacts');
+      state.updateCalls.push({
+        table: 'contacts',
+        filters: [
+          ['eq', 'id', params[1]],
+          ['eq', 'account_id', params[2]],
+        ],
+      });
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.conversations')) {
+      state.fromCalls.push('conversations');
+      return { rows: state.ownedConversation ? [state.ownedConversation] : [] };
+    }
+    if (sql.includes('UPDATE public.conversations')) {
+      state.fromCalls.push('conversations');
+      state.updateCalls.push({ table: 'conversations', filters: [] });
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.custom_fields')) {
+      state.fromCalls.push('custom_fields');
+      return { rows: state.ownedCustomField ? [state.ownedCustomField] : [] };
+    }
+    if (sql.includes('INSERT INTO public.contact_custom_values')) {
+      state.fromCalls.push('contact_custom_values');
+      state.upsertCalls.push({
+        table: 'contact_custom_values',
+        payload: {
+          contact_id: params[0],
+          custom_field_id: params[1],
+          value: params[2],
+        },
+      });
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.automations')) {
+      state.fromCalls.push('automations');
+      if (sql.includes('WHERE id = $1')) {
+        const [id, accountId] = params as [string, string?];
+        const rows = state.automations.filter(
+          (r) => r.id === id && (!accountId || r.account_id === accountId)
         );
-      return true;
-    });
-  }
-
-  function resolve(ops: {
-    table: string;
-    type: string;
-    payload?: unknown;
-    filters: Filter[];
-    single: boolean;
-  }) {
-    const { table, type } = ops;
-    const one = <T>(rows: T[]) => (ops.single ? (rows[0] ?? null) : rows);
-    if (table === 'automation_pending_executions') {
-      if (type === 'insert' && state.pendingInsertError) {
-        return { data: null, error: state.pendingInsertError };
+        return { rows };
       }
-      if (type === 'insert') {
-        const row = {
-          id: `p${state.pending.length + 1}`,
-          created_at: new Date(Date.now() + state.pending.length).toISOString(),
-          ...(ops.payload as Record<string, unknown>),
+      const [accountId, triggerType] = params as [string, string];
+      const rows = state.automations.filter(
+        (r) =>
+          (r.account_id === undefined || r.account_id === accountId) &&
+          (r.trigger_type === undefined || r.trigger_type === triggerType) &&
+          (r.is_active === undefined || r.is_active === true)
+      );
+      return { rows };
+    }
+    if (sql.includes('UPDATE public.automations')) {
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.automation_steps')) {
+      state.fromCalls.push('automation_steps');
+      if (sql.includes('WHERE id = $1 AND automation_id = $2')) {
+        const [id, autoId] = params as [string, string];
+        return {
+          rows: state.steps.filter(
+            (r) => r.id === id && r.automation_id === autoId
+          ),
         };
-        state.pending.push(row);
-        return { data: row, error: null };
       }
-      if (type === 'update' && state.pendingUpdateError) {
-        return { data: null, error: state.pendingUpdateError };
-      }
-      const hit = state.pending.filter((r) => matches(r, ops.filters));
-      if (type === 'update') {
-        hit.forEach((r) =>
-          Object.assign(r, ops.payload as Record<string, unknown>)
-        );
-      }
-      return { data: one(hit), error: null };
-    }
-    if (table === 'contacts') {
-      if (type === 'update') {
-        state.updateCalls.push({ table, filters: ops.filters });
-        return { data: null, error: null };
-      }
-      // ownership guard / condition read
-      return { data: state.owned, error: null };
-    }
-    if (table === 'conversations') {
-      return { data: state.ownedConversation, error: null };
-    }
-    if (table === 'custom_fields') {
-      // account-scoped ownership lookup for a custom field definition
-      return { data: state.ownedCustomField, error: null };
-    }
-    if (table === 'contact_custom_values') {
-      if (type === 'upsert') {
-        state.upsertCalls.push({ table, payload: ops.payload });
-        return { data: null, error: null };
-      }
-      return { data: null, error: null };
-    }
-    if (table === 'automations') {
-      // The dispatch list query (no id filter) keeps returning every row,
-      // as it always has; a by-id lookup (resume) gets the matching row.
-      const byId = ops.filters.some(([, k]) => k === 'id');
-      if (!byId) return { data: state.automations, error: null };
-      return {
-        data: one(state.automations.filter((r) => matches(r, ops.filters))),
-        error: null,
-      };
-    }
-    if (table === 'automation_logs') {
-      if (type === 'insert') {
-        state.logInserts.push(ops.payload as Record<string, unknown>);
-        return { data: { id: 'log1' }, error: null };
-      }
-      if (type === 'update') {
-        state.logUpdates.push(ops.payload as Record<string, unknown>);
-        return { data: null, error: null };
-      }
-      return { data: { steps_executed: [], status: 'success' }, error: null };
-    }
-    if (table === 'automation_steps') {
+      const [autoId, minPos, parentId, branch] = params as [
+        string,
+        number,
+        string?,
+        string?,
+      ];
       const rows = state.steps
-        .filter((r) => matches(r, ops.filters))
-        .sort((a, b) => (a.position as number) - (b.position as number));
-      return { data: one(rows), error: null };
+        .filter((r) => {
+          if (r.automation_id !== autoId) return false;
+          if (Number(r.position) < minPos) return false;
+          if (sql.includes('parent_step_id IS NULL')) {
+            return (r.parent_step_id ?? null) === null;
+          }
+          return r.parent_step_id === parentId && r.branch === branch;
+        })
+        .sort((a, b) => Number(a.position) - Number(b.position));
+      return { rows };
     }
-    return { data: null, error: null };
-  }
-
-  function builder(table: string) {
-    const ops = {
-      table,
-      type: 'select',
-      payload: undefined as unknown,
-      filters: [] as [string, string, unknown][],
-      single: false,
-    };
-    const b: Record<string, unknown> = {
-      select: () => b,
-      insert: (p: unknown) => ((ops.type = 'insert'), (ops.payload = p), b),
-      update: (p: unknown) => ((ops.type = 'update'), (ops.payload = p), b),
-      delete: () => ((ops.type = 'delete'), b),
-      upsert: (p: unknown) => ((ops.type = 'upsert'), (ops.payload = p), b),
-      eq: (k: string, v: unknown) => (ops.filters.push(['eq', k, v]), b),
-      is: (k: string, v: unknown) => (ops.filters.push(['is', k, v]), b),
-      gte: (k: string, v: unknown) => (ops.filters.push(['gte', k, v]), b),
-      gt: (k: string, v: unknown) => (ops.filters.push(['gt', k, v]), b),
-      lte: (k: string, v: unknown) => (ops.filters.push(['lte', k, v]), b),
-      lt: (k: string, v: unknown) => (ops.filters.push(['lt', k, v]), b),
-      order: () => b,
-      limit: () => b,
-      single: () => ((ops.single = true), Promise.resolve(resolve(ops))),
-      maybeSingle: () => ((ops.single = true), Promise.resolve(resolve(ops))),
-      then: (onF: (v: unknown) => unknown, onR?: (e: unknown) => unknown) =>
-        Promise.resolve(resolve(ops)).then(onF, onR),
-    };
-    return b;
-  }
-
-  return {
-    supabaseAdmin: () => ({
-      from: (t: string) => {
-        state.fromCalls.push(t);
-        return builder(t);
-      },
-      rpc: () => Promise.resolve({ error: null }),
-    }),
+    if (sql.includes('INSERT INTO public.automation_logs')) {
+      state.fromCalls.push('automation_logs');
+      state.logInserts.push({
+        automation_id: params[0],
+        account_id: params[1],
+        user_id: params[2],
+        contact_id: params[3],
+        trigger_event: params[4],
+        steps_executed: [],
+        status: 'failed',
+      });
+      return { rows: [{ id: 'log1' }] };
+    }
+    if (sql.includes('FROM public.automation_logs')) {
+      return { rows: [{ steps_executed: [] }] };
+    }
+    if (sql.includes('UPDATE public.automation_logs')) {
+      const patch: Record<string, unknown> = {};
+      const setPart = sql.split('SET ')[1]?.split(' WHERE ')[0] ?? '';
+      const cols = setPart.split(',').map((s) => s.trim());
+      for (const colExpr of cols) {
+        const [col, valExpr] = colExpr.split('=').map((s) => s.trim());
+        const m = valExpr?.match(/^\$(\d+)/);
+        if (m) {
+          const v = params[Number(m[1]) - 1];
+          patch[col] =
+            col === 'steps_executed' && typeof v === 'string'
+              ? JSON.parse(v)
+              : v;
+        }
+      }
+      state.logUpdates.push(patch);
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.automation_pending_executions')) {
+      state.fromCalls.push('automation_pending_executions');
+      const [accountId, contactId] = params as [string, string];
+      const now = Date.now();
+      const rows = state.pending
+        .filter(
+          (r) =>
+            r.account_id === accountId &&
+            r.contact_id === contactId &&
+            r.status === 'awaiting_reply' &&
+            new Date(String(r.run_at)).getTime() > now
+        )
+        .sort((a, b) =>
+          String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))
+        );
+      return { rows };
+    }
+    if (sql.includes('INSERT INTO public.automation_pending_executions')) {
+      state.fromCalls.push('automation_pending_executions');
+      if (state.pendingInsertError) {
+        throw new Error(state.pendingInsertError.message);
+      }
+      const isAwaiting = sql.includes("'awaiting_reply'");
+      const row: Record<string, unknown> = {
+        id: `p${state.pending.length + 1}`,
+        created_at: new Date(Date.now() + state.pending.length).toISOString(),
+        automation_id: params[0],
+        account_id: params[1],
+        user_id: params[2],
+        contact_id: params[3],
+        log_id: params[4],
+        parent_step_id: params[5],
+        branch: params[6],
+        next_step_position: params[7],
+        parked_step_id: params[8],
+        context: JSON.parse(String(params[9])),
+        run_at: params[10],
+        status: isAwaiting ? 'awaiting_reply' : 'pending',
+      };
+      state.pending.push(row);
+      return { rows: [row] };
+    }
+    if (sql.includes('UPDATE public.automation_pending_executions')) {
+      state.fromCalls.push('automation_pending_executions');
+      if (state.pendingUpdateError) {
+        throw new Error(state.pendingUpdateError.message);
+      }
+      if (sql.includes("SET status = 'superseded'")) {
+        const [accountId, contactId] = params as [string, string];
+        for (const r of state.pending) {
+          if (
+            r.account_id === accountId &&
+            r.contact_id === contactId &&
+            r.status === 'awaiting_reply'
+          ) {
+            r.status = 'superseded';
+          }
+        }
+        return { rows: [] };
+      }
+      if (sql.includes("WHERE id = $1 AND status = 'awaiting_reply'")) {
+        const [id] = params as [string];
+        const hit = state.pending.filter(
+          (r) => r.id === id && r.status === 'awaiting_reply'
+        );
+        for (const r of hit) r.status = 'running';
+        return { rows: hit.map((r) => ({ id: r.id })) };
+      }
+      if (sql.includes("SET status = 'expired'")) {
+        const [nowIso] = params as [string];
+        const hit = state.pending.filter(
+          (r) =>
+            r.status === 'awaiting_reply' &&
+            String(r.run_at) <= nowIso
+        );
+        for (const r of hit) r.status = 'expired';
+        return { rows: hit.map((r) => ({ id: r.id, log_id: r.log_id ?? null })) };
+      }
+      if (sql.includes("SET status = 'running', claimed_at = $2")) {
+        const [id, claimedAt] = params as [string, string];
+        const hit = state.pending.filter(
+          (r) => r.id === id && r.status === 'pending'
+        );
+        for (const r of hit) {
+          r.status = 'running';
+          r.claimed_at = claimedAt;
+        }
+        return { rows: hit.map((r) => ({ id: r.id })), rowCount: hit.length };
+      }
+      if (sql.includes("SET status = 'pending', claimed_at = NULL")) {
+        const [cutoffIso] = params as [string];
+        const hit = state.pending.filter(
+          (r) =>
+            r.status === 'running' &&
+            r.claimed_at !== null &&
+            r.claimed_at !== undefined &&
+            String(r.claimed_at) < cutoffIso
+        );
+        for (const r of hit) {
+          r.status = 'pending';
+          r.claimed_at = null;
+        }
+        return { rows: hit.map((r) => ({ id: r.id })) };
+      }
+      if (sql.includes('SET status = $1 WHERE id = $2')) {
+        const [status, id] = params as [string, string];
+        for (const r of state.pending) {
+          if (r.id === id) r.status = status;
+        }
+        return { rows: [] };
+      }
+      return { rows: [] };
+    }
+    return { rows: [] };
   };
+
+  return { query: queryFn };
 });
 
 vi.mock('./meta-send', () => ({

@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   dispatchInboundToAiReply: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
   applyMessageStatus: vi.fn(),
+  query: vi.fn(),
+  writeTenantFile: vi.fn(),
   state: {
     // Result the message upsert's .select() resolves to. A genuine insert
     // returns the row; a replayed delivery conflicts and returns [].
@@ -55,182 +57,155 @@ vi.mock('next/server', () => ({
   },
 }));
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({
-    from(table: string) {
-      switch (table) {
-        case 'whatsapp_config':
-          return {
-            select: (columns: string) => ({
-              eq: (_column: string, value: unknown) => {
-                h.state.whatsappConfigLookups.push({ columns, value });
-                return Promise.resolve({
-                  data: [
-                    {
-                      account_id: 'acc-1',
-                      user_id: 'user-1',
-                      access_token: 'enc',
-                      mirror_inbound_media: h.state.mirrorInboundMedia,
-                    },
-                  ],
-                  error: null,
-                });
-              },
-            }),
-          };
-        case 'conversations':
-          // findOrCreateConversation: select().eq().eq().order().limit()
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: () =>
-                      Promise.resolve({
-                        data: [h.state.conversation],
-                        error: null,
-                      }),
-                  }),
-                }),
-              }),
-            }),
-            update: () => ({
-              eq: () => ({
-                is: () => ({
-                  select: () => {
-                    h.state.firstInboundClaims++;
-                    const won = h.state.firstInboundUnclaimed;
-                    h.state.firstInboundUnclaimed = false;
-                    return Promise.resolve({
-                      data: won ? [{ id: 'conv-1' }] : [],
-                      error: null,
-                    });
-                  },
-                }),
-              }),
-            }),
-          };
-        case 'broadcast_recipients':
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: () => Promise.resolve({ data: [], error: null }),
-                  }),
-                }),
-              }),
-            }),
-            update: (patch: Record<string, unknown>) => ({
-              eq: () => ({
-                in: (_column: string, allowed: string[]) => ({
-                  select: () => {
-                    const row = h.state.broadcastRecipient;
-                    const matches = !!row && allowed.includes(row.status);
-                    if (matches) h.state.recipientUpdates.push(patch);
-                    return Promise.resolve({
-                      data: matches ? [{ id: row!.id }] : [],
-                      error: null,
-                    });
-                  },
-                }),
-              }),
-            }),
-          };
-        case 'contacts':
-          // Three chains land here, all from findOrCreateContact:
-          //   findContactByWaUserId: select('*').eq().eq().maybeSingle()
-          //   identity backfill:     update().eq().select().maybeSingle()
-          //   create:                insert().select().single()
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  maybeSingle: () =>
-                    Promise.resolve({
-                      data: h.state.contactByWaUserId,
-                      error: null,
-                    }),
-                }),
-              }),
-            }),
-            update: (patch: Record<string, unknown>) => {
-              h.state.contactUpdates.push(patch);
-              return {
-                eq: () => ({
-                  select: () => ({
-                    maybeSingle: () =>
-                      Promise.resolve({ data: null, error: null }),
-                  }),
-                }),
-              };
-            },
-            insert: (row: Record<string, unknown>) => {
-              h.state.contactInserts.push(row);
-              return {
-                select: () => ({
-                  single: () =>
-                    Promise.resolve({
-                      data: { id: 'contact-new', ...row },
-                      error: null,
-                    }),
-                }),
-              };
-            },
-          };
-        case 'messages':
-          return {
-            // lookupInternalIdByMetaId: select('id').eq().eq().maybeSingle()
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  maybeSingle: () =>
-                    Promise.resolve({
-                      data: h.state.replyContextParent,
-                      error: null,
-                    }),
-                }),
-              }),
-            }),
-            // Idempotent insert: upsert(...).select('id')
-            upsert: (row: Record<string, unknown>, options: unknown) => {
-              h.state.upsertCalls.push({ row, options });
-              return {
-                select: () =>
-                  Promise.resolve({
-                    data: h.state.messageUpsertResult,
-                    error: null,
-                  }),
-              };
-            },
-          };
-        default:
-          throw new Error(`unexpected table: ${table}`);
-      }
-    },
-    rpc: (name: string, args: Record<string, unknown>) => {
-      h.state.rpcCalls.push({ name, args });
-      return Promise.resolve({ data: null, error: null });
-    },
-    // Service-role Storage, used by the inbound-media mirror (#466).
-    storage: {
-      from(bucket: string) {
-        return {
-          upload: (
-            path: string,
-            _body: unknown,
-            options: { contentType?: string }
-          ) => {
-            h.state.storageUploads.push({ bucket, path, options });
-            return Promise.resolve({ error: h.state.storageUploadError });
+vi.mock('@/lib/storage/native-storage', () => ({
+  writeTenantFile: async (args: {
+    accountId: string;
+    bucket: string;
+    originalName: string;
+    mimeType?: string;
+    bytes: Uint8Array;
+  }) => {
+    if (h.state.storageUploadError) {
+      throw new Error(h.state.storageUploadError.message);
+    }
+    const key = `account-${args.accountId}/inbound/${args.originalName}`;
+    h.state.storageUploads.push({
+      bucket: args.bucket,
+      path: key,
+      options: { contentType: args.mimeType },
+    });
+    return {
+      storageKey: key,
+      sizeBytes: args.bytes.length,
+      sha256: 'stub',
+      absolutePath: `/tmp/${key}`,
+    };
+  },
+}));
+
+vi.mock('@/lib/db/pool', () => ({
+  query: async (sql: string, params: unknown[] = []) => {
+    h.query(sql, params);
+    if (sql.includes('FROM public.whatsapp_config')) {
+      h.state.whatsappConfigLookups.push({
+        columns: sql,
+        value: params[0],
+      });
+      return {
+        rows: [
+          {
+            account_id: 'acc-1',
+            user_id: 'user-1',
+            access_token: 'enc',
+            mirror_inbound_media: h.state.mirrorInboundMedia,
           },
-          getPublicUrl: (path: string) => ({
-            data: { publicUrl: `https://cdn.test/${bucket}/${path}` },
-          }),
-        };
-      },
-    },
-  }),
+        ],
+      };
+    }
+    if (sql.includes('INSERT INTO public.stored_files')) {
+      return { rows: [{ id: 'file-1' }] };
+    }
+    if (sql.includes('FROM public.conversations')) {
+      return { rows: [h.state.conversation] };
+    }
+    if (sql.includes('INSERT INTO public.conversations')) {
+      return { rows: [h.state.conversation] };
+    }
+    if (sql.includes('UPDATE public.conversations')) {
+      if (sql.includes('first_inbound_at IS NULL')) {
+        h.state.firstInboundClaims++;
+        const won = h.state.firstInboundUnclaimed;
+        h.state.firstInboundUnclaimed = false;
+        return { rows: won ? [{ id: 'conv-1' }] : [] };
+      }
+      h.state.rpcCalls.push({
+        name: 'bump_conversation_on_inbound',
+        args: { p_conversation_id: params[0], p_preview: params[1] },
+      });
+      return { rows: [] };
+    }
+    if (sql.includes('UPDATE public.broadcast_recipients')) {
+      const row = h.state.broadcastRecipient;
+      const status = params[0] as string;
+      const allowed = params.find((p) => Array.isArray(p)) as string[] | undefined;
+      if (row && (!allowed || allowed.includes(row.status))) {
+        const patch: Record<string, unknown> = { status };
+        if (sql.includes('error_message')) {
+          const errStr = params.find(
+            (p, idx) => idx > 0 && typeof p === 'string' && p.startsWith('[')
+          );
+          if (errStr) patch.error_message = errStr;
+        }
+        h.state.recipientUpdates.push(patch);
+        return { rows: [{ id: row.id }] };
+      }
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.contacts')) {
+      return { rows: h.state.contactByWaUserId ? [h.state.contactByWaUserId] : [] };
+    }
+    if (sql.includes('UPDATE public.contacts')) {
+      const patch: Record<string, unknown> = {};
+      const setPart = sql.split('SET ')[1]?.split(' WHERE ')[0] ?? '';
+      for (const expr of setPart.split(',').map((s) => s.trim())) {
+        const [col, valExpr] = expr.split('=').map((s) => s.trim());
+        const m = valExpr?.match(/^\$(\d+)/);
+        if (m) patch[col] = params[Number(m[1]) - 1];
+      }
+      h.state.contactUpdates.push(patch);
+      return { rows: [{ id: params[params.length - 1] }] };
+    }
+    if (sql.includes('INSERT INTO public.contacts')) {
+      const row = {
+        id: 'contact-new',
+        account_id: params[0],
+        user_id: params[1],
+        phone: params[2],
+        name: params[3],
+        wa_user_id: params[4],
+        wa_parent_user_id: params[5],
+        wa_username: params[6],
+      };
+      h.state.contactInserts.push(row);
+      return { rows: [row] };
+    }
+    if (sql.includes('FROM public.messages')) {
+      return { rows: h.state.replyContextParent ? [h.state.replyContextParent] : [] };
+    }
+    if (sql.includes('INSERT INTO public.messages')) {
+      const row = {
+        conversation_id: params[0],
+        sender_type: 'customer',
+        status: 'delivered',
+        content_type: params[1],
+        content_text: params[2],
+        media_url: params[3],
+        media_type: params[4],
+        message_id: params[5],
+        created_at: params[6],
+        reply_to_message_id: params[7],
+        interactive_reply_id: params[8],
+        error_code: params[9],
+        error_title: params[10],
+        error_details: params[11],
+      };
+      h.state.upsertCalls.push({
+        row,
+        options: { onConflict: 'conversation_id,message_id', ignoreDuplicates: true },
+      });
+      return { rows: h.state.messageUpsertResult };
+    }
+    if (sql.includes('DELETE FROM public.message_reactions')) {
+      return { rows: [] };
+    }
+    if (sql.includes('INSERT INTO public.message_reactions')) {
+      return { rows: [] };
+    }
+    if (sql.includes('INSERT INTO public.whatsapp_webhook_logs')) {
+      return { rows: [] };
+    }
+    return { rows: [] };
+  },
 }));
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -591,8 +566,7 @@ describe('inbound webhook: inbound media is mirrored (#466)', () => {
       'account-acc-1/inbound/1234567890123456-image-1700000000.jpg'
     );
     expect(h.state.upsertCalls[0].row).toMatchObject({
-      media_url:
-        'https://cdn.test/chat-media/account-acc-1/inbound/1234567890123456-image-1700000000.jpg',
+      media_url: '/api/native-storage/file-1',
       // Meta's MIME type used to be discarded outright (`void mediaType`).
       media_type: 'image/jpeg',
     });
@@ -895,7 +869,6 @@ describe('inbound webhook: business-scoped user IDs (#519)', () => {
     await runWebhook();
 
     expect(mockFindExistingContact).toHaveBeenCalledWith(
-      expect.anything(),
       'acc-1',
       '15551230000'
     );
@@ -1000,7 +973,7 @@ describe("status webhook: failed statuses keep Meta's reason (#535)", () => {
     }
 
     expect(h.applyMessageStatus).toHaveBeenCalledTimes(1);
-    expect(h.applyMessageStatus.mock.calls[0][2]).toEqual({
+    expect(h.applyMessageStatus.mock.calls[0][1]).toEqual({
       wamid: 'wamid.OUT1',
       status: 'failed',
       failure: {
@@ -1052,7 +1025,7 @@ describe("status webhook: failed statuses keep Meta's reason (#535)", () => {
       warn.mockRestore();
     }
     expect(warn).not.toHaveBeenCalled();
-    expect(h.applyMessageStatus.mock.calls[0][2]).toMatchObject({
+    expect(h.applyMessageStatus.mock.calls[0][1]).toMatchObject({
       status: 'failed',
       failure: null,
     });
@@ -1073,7 +1046,7 @@ describe("status webhook: failed statuses keep Meta's reason (#535)", () => {
     }
 
     expect(warn).not.toHaveBeenCalled();
-    expect(h.applyMessageStatus.mock.calls[0][2]).toMatchObject({
+    expect(h.applyMessageStatus.mock.calls[0][1]).toMatchObject({
       status: 'delivered',
       failure: null,
     });
@@ -1091,7 +1064,7 @@ describe("status webhook: failed statuses keep Meta's reason (#535)", () => {
       recipient_id: '15551230000',
     });
 
-    expect(h.applyMessageStatus.mock.calls[0][2]).toMatchObject({
+    expect(h.applyMessageStatus.mock.calls[0][1]).toMatchObject({
       status: 'delivered',
     });
     expect(h.state.recipientUpdates).toHaveLength(0);
@@ -1185,11 +1158,8 @@ describe('status webhook: scoped to the receiving number', () => {
   it('resolves the account from metadata.phone_number_id before touching messages', async () => {
     await runStatusWebhook(DELIVERED);
 
-    expect(h.state.whatsappConfigLookups).toEqual([
-      { columns: 'account_id', value: 'pn-1' },
-    ]);
+    expect(h.state.whatsappConfigLookups[0]?.value).toBe('pn-1');
     expect(h.applyMessageStatus).toHaveBeenCalledWith(
-      expect.anything(),
       'acc-1',
       expect.objectContaining({ wamid: 'wamid.OUT1' })
     );
@@ -1203,7 +1173,7 @@ describe('status webhook: scoped to the receiving number', () => {
     await runStatusWebhook(DELIVERED);
 
     expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1);
-    expect(h.dispatchWebhookEvent.mock.calls[0].slice(1)).toEqual([
+    expect(h.dispatchWebhookEvent.mock.calls[0]).toEqual([
       'acc-1',
       'message.status_updated',
       {

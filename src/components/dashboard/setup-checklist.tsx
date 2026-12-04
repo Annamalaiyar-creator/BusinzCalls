@@ -12,7 +12,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import { setupSteps, type OverviewSetup } from '@/lib/dashboard/overview';
+import { setupSteps, type OverviewSetup } from '@/lib/dashboard/overview-utils';
 import { cn } from '@/lib/utils';
 
 export function SetupChecklist({ setup }: { setup: OverviewSetup }) {

@@ -1,27 +1,26 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { query } from '@/lib/db/pool';
 import { loadAiConfig } from '@/lib/ai/config';
 import { localAiAllowed } from '@/lib/ai/providers/openai-compatible';
 import { createLiveSession } from '@/lib/voice/live-session';
 import { localTestConfig } from '@/lib/voice/local-model';
 
-/** POST (agent+): do the sign-in and setup checks once, for a whole call. */
 export async function POST() {
   try {
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requireRole('agent');
     if (!localAiAllowed()) return NextResponse.json({ token: null });
-    const [saved, chunks] = await Promise.all([
-      loadAiConfig(supabase, accountId, { requireActive: false }).catch(
-        () => null
-      ),
-      supabase
-        .from('ai_knowledge_chunks')
-        .select('id', { count: 'exact', head: true })
-        .eq('account_id', accountId),
+    const [saved, chunkCount] = await Promise.all([
+      loadAiConfig(accountId, { requireActive: false }).catch(() => null),
+      query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM public.ai_knowledge_chunks WHERE account_id = $1`,
+        [accountId]
+      )
+        .then((r) => Number(r.rows[0]?.cnt ?? 0))
+        .catch(() => 1),
     ]);
     const config = localTestConfig(saved);
-    // When unsure, look it up for each question.
-    const hasKnowledge = !!chunks.error || (chunks.count ?? 0) > 0;
+    const hasKnowledge = chunkCount > 0;
     const token = createLiveSession({
       userId,
       accountId,

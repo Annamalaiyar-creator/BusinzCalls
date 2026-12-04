@@ -32,45 +32,24 @@ const h = vi.hoisted(() => ({
   >(async () => ({ whatsapp_message_id: 'wamid.4' })),
 }));
 
-vi.mock('./admin-client', () => {
-  function rows(table: string): unknown[] {
-    if (table === 'flow_runs') return h.state.activeRuns;
-    if (table === 'flows') return h.state.flows;
-    if (table === 'flow_nodes') return h.state.nodes;
-    return [];
-  }
-
-  function builder(table: string) {
-    const b: Record<string, unknown> = {
-      select: () => b,
-      eq: () => b,
-      is: () => b,
-      in: () => b,
-      filter: () => b,
-      order: () => b,
-      limit: () => b,
-      update: (row: Record<string, unknown>) => {
-        h.state.updates.push({ table, row });
-        return b;
-      },
-      insert: (row: Record<string, unknown>) => {
-        if (table === 'flow_run_events') h.state.events.push(row);
-        return b;
-      },
-      maybeSingle: async () => ({ data: rows(table)[0] ?? null, error: null }),
-      single: async () => ({ data: rows(table)[0] ?? null, error: null }),
-      then: (
-        resolve: (r: { data: unknown[]; error: null; count: number }) => unknown
-      ) => resolve({ data: rows(table), error: null, count: 0 }),
-    };
-    return b;
-  }
-
+vi.mock('@/lib/db/pool', async () => {
+  const { createFakeSqlQuery } = await import('./fake-db.test-helper');
   return {
-    supabaseAdmin: () => ({
-      from: (t: string) => builder(t),
-      rpc: () => Promise.resolve({ error: null }),
-    }),
+    query: (sql: string, params: unknown[]) => {
+      const fn = createFakeSqlQuery(
+        {
+          flow_runs: h.state.activeRuns as Record<string, unknown>[],
+          flows: h.state.flows as Record<string, unknown>[],
+          flow_nodes: h.state.nodes as Record<string, unknown>[],
+          flow_run_events: h.state.events,
+        },
+        new Set(),
+        {
+          onUpdate: (table, row) => h.state.updates.push({ table, row }),
+        }
+      );
+      return fn(sql, params);
+    },
   };
 });
 
