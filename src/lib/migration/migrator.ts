@@ -436,6 +436,11 @@ export async function migrateDatabaseAndAuth(params: {
           ? DERIVED_ACCOUNT_ID_PARENT[spec.targetTable]
           : null;
 
+      const isLegacySyncQueue =
+        spec.targetTable === 'integration_sync_queue' &&
+        !sourceColSet.has('entity_type') &&
+        sourceColSet.has('event_type');
+
       const missingRequiredCols = targetColsRes.rows
         .filter(
           (c) =>
@@ -443,7 +448,8 @@ export async function migrateDatabaseAndAuth(params: {
             c.is_nullable === 'NO' &&
             c.column_default === null &&
             !sourceColSet.has(c.column_name) &&
-            !(c.column_name === 'account_id' && derivedAccountSpec !== null)
+            !(c.column_name === 'account_id' && derivedAccountSpec !== null) &&
+            !(isLegacySyncQueue && (c.column_name === 'entity_type' || c.column_name === 'entity_id'))
         )
         .map((c) => c.column_name);
       if (missingRequiredCols.length > 0) {
@@ -456,12 +462,17 @@ export async function migrateDatabaseAndAuth(params: {
         .map((r) => r.column_name)
         .filter((c) => !targetColSet.has(c));
 
-      const selectCols = targetColsRes.rows
+      const baseSelectCols = targetColsRes.rows
         .filter((c) => c.is_generated === 'NEVER' && sourceColSet.has(c.column_name))
         .map((c) => c.column_name);
-      const copyCols = derivedAccountSpec
-        ? [...selectCols, 'account_id']
-        : selectCols;
+      const selectCols = isLegacySyncQueue
+        ? [...new Set([...baseSelectCols, 'event_type'])]
+        : baseSelectCols;
+      const copyCols = [
+        ...baseSelectCols,
+        ...(derivedAccountSpec ? ['account_id'] : []),
+        ...(isLegacySyncQueue ? ['entity_type', 'entity_id'] : []),
+      ];
       const jsonCols = new Set(
         targetColsRes.rows
           .filter((c) => c.data_type === 'jsonb' || c.data_type === 'json')
@@ -505,6 +516,17 @@ export async function migrateDatabaseAndAuth(params: {
               );
             }
             return derived;
+          }
+          if (isLegacySyncQueue && col === 'entity_type') {
+            return String(row.event_type ?? 'sync');
+          }
+          if (isLegacySyncQueue && col === 'entity_id') {
+            const p = row.payload as Record<string, unknown> | null | undefined;
+            const pid = p && typeof p === 'object' ? p.entity_id : null;
+            return typeof pid === 'string' && /^[0-9a-f-]{36}$/i.test(pid) ? pid : row.id;
+          }
+          if (isLegacySyncQueue && col === 'status' && row[col] === 'failed') {
+            return 'dead';
           }
           let val = row[col];
           if (
