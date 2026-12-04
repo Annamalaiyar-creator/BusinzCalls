@@ -1,5 +1,6 @@
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { verifyPhoneNumber } from '@/lib/whatsapp/meta-api';
 import type { AccountRole } from '@/lib/auth/roles';
 
 export interface SafeWhatsAppConnection {
@@ -115,6 +116,52 @@ export async function listAuthorizedConnections(params: {
     sql,
     admin ? [accountId] : [accountId, userId]
   );
+
+  // Lazily sync verified display_phone_number from Meta when missing.
+  if (!process.env.VITEST) {
+    const missing = rows.filter(
+      (r) => !r.display_phone_number && r.status === 'connected'
+    );
+    if (missing.length > 0) {
+      await Promise.all(
+        missing.map(async (conn) => {
+          try {
+            const tokRes = await query<{ access_token: string }>(
+              `SELECT access_token FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
+              [conn.id, accountId]
+            );
+            const enc = tokRes.rows[0]?.access_token;
+            if (!enc) return;
+            const accessToken = decrypt(enc);
+            const meta = await verifyPhoneNumber({
+              phoneNumberId: conn.phone_number_id,
+              accessToken,
+            });
+            const verifiedPhone = meta.display_phone_number?.trim() || null;
+            const verifiedName =
+              !conn.display_name && meta.verified_name?.trim()
+                ? meta.verified_name.trim()
+                : null;
+            if (verifiedPhone || verifiedName) {
+              await query(
+                `UPDATE public.whatsapp_config
+                 SET display_phone_number = COALESCE(display_phone_number, $2),
+                     display_name = COALESCE(display_name, $3),
+                     updated_at = now()
+                 WHERE id = $1 AND account_id = $4`,
+                [conn.id, verifiedPhone, verifiedName, accountId]
+              );
+              if (verifiedPhone) conn.display_phone_number = verifiedPhone;
+              if (verifiedName) conn.display_name = verifiedName;
+            }
+          } catch {
+            // Keep existing metadata gracefully if Meta is unreachable
+          }
+        })
+      );
+    }
+  }
+
   return rows;
 }
 

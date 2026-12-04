@@ -13,6 +13,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { usePresence } from '@/hooks/use-presence';
 import { PresenceDot } from '@/components/presence/presence-dot';
 import { presenceLabel } from '@/lib/presence';
+import { formatWhatsAppCompactLabel } from '@/lib/whatsapp/connection-label';
 import { cn } from '@/lib/utils';
 import type {
   Conversation,
@@ -1046,6 +1047,16 @@ export function MessageThread({
             </h2>
             <p className="text-muted-foreground truncate text-xs">
               {contactHandle(contact)}
+              {(conversation.whatsapp_account_name ||
+                conversation.whatsapp_display_phone) && (
+                <span className="text-muted-foreground/80 ml-1.5">
+                  · via{' '}
+                  {formatWhatsAppCompactLabel({
+                    display_name: conversation.whatsapp_account_name,
+                    display_phone_number: conversation.whatsapp_display_phone,
+                  })}
+                </span>
+              )}
             </p>
           </div>
           {/* Session timer badge — hidden on the narrowest phones so

@@ -18,7 +18,7 @@ export async function GET(
       `SELECT c.*,
          CASE WHEN ct.id IS NOT NULL THEN row_to_json(ct.*) ELSE NULL END AS contact,
          CASE WHEN pr.id IS NOT NULL THEN row_to_json(pr.*) ELSE NULL END AS assignee,
-         COALESCE(wc.display_name, wc.display_phone_number, wc.phone_number_id) AS whatsapp_account_name,
+         wc.display_name AS whatsapp_account_name,
          wc.display_phone_number AS whatsapp_display_phone
        FROM public.conversations c
        LEFT JOIN public.contacts ct ON ct.id = c.contact_id

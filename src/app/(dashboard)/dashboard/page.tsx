@@ -23,6 +23,7 @@ import {
   type OverviewRange,
 } from '@/lib/dashboard/overview-utils';
 import { derivePresence } from '@/lib/presence';
+import { formatWhatsAppConnectionLabel } from '@/lib/whatsapp/connection-label';
 
 import { ActivityFeed } from '@/components/dashboard/activity-feed';
 import { AttentionRow } from '@/components/dashboard/attention-row';
@@ -211,9 +212,7 @@ function DashboardPageInner() {
             <option value="all">All WhatsApp Accounts</option>
             {waAccounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.display_name ||
-                  acc.display_phone_number ||
-                  acc.phone_number_id}
+                {formatWhatsAppConnectionLabel(acc)}
               </option>
             ))}
           </select>

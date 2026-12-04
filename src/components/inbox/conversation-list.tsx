@@ -6,6 +6,7 @@ import {
   normalizeConversations,
 } from '@/lib/inbox/conversations';
 import { applyInboxFilter, type InboxFilter } from '@/lib/inbox/inbox-filters';
+import { formatWhatsAppCompactLabel } from '@/lib/whatsapp/connection-label';
 import { cn } from '@/lib/utils';
 import type { Conversation, ConversationStatus, Tag } from '@/types';
 import { Search, ChevronDown, X } from 'lucide-react';
@@ -207,10 +208,10 @@ export function ConversationList({
     );
   }, []);
 
-  const clearContactFilters = useCallback(() => {
+  const clearContactFilters = () => {
     setSelectedTagIds([]);
     setSelectedCompany(null);
-  }, []);
+  };
 
   const hasContactFilters =
     selectedTagIds.length > 0 || selectedCompany !== null;
@@ -288,8 +289,11 @@ export function ConversationList({
                 <span className="truncate">
                   {selectedWaAccountId === 'all'
                     ? 'All Numbers'
-                    : (whatsappAccounts.find((a) => a.id === selectedWaAccountId)
-                        ?.display_name ?? 'Number')}
+                    : formatWhatsAppCompactLabel(
+                        whatsappAccounts.find(
+                          (a) => a.id === selectedWaAccountId
+                        ) ?? {}
+                      )}
                 </span>
                 <ChevronDown className="h-3 w-3 shrink-0" />
               </DropdownMenuTrigger>
@@ -320,9 +324,7 @@ export function ConversationList({
                     )}
                   >
                     <span className="truncate">
-                      {acc.display_name ||
-                        acc.display_phone_number ||
-                        acc.phone_number_id}
+                      {formatWhatsAppCompactLabel(acc)}
                     </span>
                   </DropdownMenuItem>
                 ))}
@@ -578,11 +580,14 @@ function ConversationItem({
           </div>
         </div>
         {(conversation.whatsapp_account_name ||
-          conversation.whatsapp_display_phone) && (
+          conversation.whatsapp_display_phone ||
+          conversation.whatsapp_config_id) && (
           <div className="mt-1 flex items-center gap-1">
             <span className="bg-muted text-muted-foreground inline-flex max-w-full items-center truncate rounded px-1.5 py-0.5 text-[10px] font-medium">
-              {conversation.whatsapp_account_name ||
-                conversation.whatsapp_display_phone}
+              {formatWhatsAppCompactLabel({
+                display_name: conversation.whatsapp_account_name,
+                display_phone_number: conversation.whatsapp_display_phone,
+              })}
             </span>
           </div>
         )}

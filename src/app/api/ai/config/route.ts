@@ -258,6 +258,30 @@ export async function POST(request: Request) {
       } catch {
         return bad(t('ai.storedKeyReenter'));
       }
+    } else if (!existing && targetWhatsappConfigId) {
+      const { rows: fallbackRows } = await query<{
+        provider: AiProvider;
+        model: string;
+        base_url: string | null;
+        api_key: string;
+      }>(
+        `SELECT provider, model, base_url, api_key
+         FROM public.ai_configs
+         WHERE account_id = $1 AND api_key IS NOT NULL
+         ORDER BY (whatsapp_config_id IS NULL) DESC, created_at ASC
+         LIMIT 1`,
+        [accountId]
+      );
+      const fb = fallbackRows[0];
+      if (fb?.api_key && canReuseStoredAiKey(fb, provider, baseUrl)) {
+        try {
+          apiKeyPlain = decrypt(fb.api_key);
+        } catch {
+          return bad(t('ai.apiKeyRequired'));
+        }
+      } else {
+        return bad(t('ai.apiKeyRequired'));
+      }
     } else {
       return bad(t('ai.apiKeyRequired'));
     }

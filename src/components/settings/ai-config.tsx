@@ -33,6 +33,7 @@ import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
 import { invalidateAiAccountStatus } from '@/lib/ai/account-status-cache';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
+import { formatWhatsAppConnectionLabel } from '@/lib/whatsapp/connection-label';
 import {
   DEFAULT_APPROVED_TEST_NUMBERS,
   normalizeToE164,
@@ -342,16 +343,27 @@ export function AiConfig() {
   useEffect(() => {
     if (!accountId || loadedAccountIdRef.current === accountId) return;
     loadedAccountIdRef.current = accountId;
-    void fetchConfig(selectedWaConfigId);
+    const hasExplicitWaParam =
+      typeof window !== 'undefined' &&
+      Boolean(new URLSearchParams(window.location.search).get('whatsapp_config_id'));
+
     void fetchAccountMembers().then(setMembers);
     fetch('/api/whatsapp/accounts', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && Array.isArray(data.accounts)) {
-          setWaAccounts(data.accounts);
+        const list = Array.isArray(data?.accounts) ? data.accounts : [];
+        setWaAccounts(list);
+        if (!hasExplicitWaParam && list.length === 1) {
+          const onlyId = list[0].id as string;
+          setSelectedWaConfigId(onlyId);
+          void fetchConfig(onlyId);
+        } else {
+          void fetchConfig(selectedWaConfigId);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        void fetchConfig(selectedWaConfigId);
+      });
   }, [accountId, fetchConfig, selectedWaConfigId]);
 
   const handlePresetChange = (id: string) => {
@@ -492,7 +504,7 @@ export function AiConfig() {
       toast.error(t('missingBaseUrl'));
       return;
     }
-    if (!configured && !keyEdited) {
+    if (!configured && !keyEdited && selectedWaConfigId === 'default') {
       toast.error(t('missingApiKey'));
       return;
     }
@@ -507,7 +519,7 @@ export function AiConfig() {
       if (res.ok) {
         invalidateAiAccountStatus();
         toast.success(t('saveSuccess'));
-        await fetchConfig();
+        await fetchConfig(selectedWaConfigId);
       } else {
         toast.error(data.error ?? t('saveFailed'));
       }
@@ -582,12 +594,12 @@ export function AiConfig() {
               }}
               className="border-border bg-background text-foreground h-9 rounded-md border px-3 text-sm"
             >
-              <option value="default">Workspace Default AI Config</option>
+              <option value="default">
+                Workspace Default AI Config (Shared Fallback)
+              </option>
               {waAccounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.display_name ||
-                    acc.display_phone_number ||
-                    acc.phone_number_id}
+                  {formatWhatsAppConnectionLabel(acc)}
                 </option>
               ))}
             </select>

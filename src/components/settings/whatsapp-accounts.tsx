@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
+import { formatWhatsAppConnectionLabel } from '@/lib/whatsapp/connection-label';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import type { AccountMember } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -274,7 +275,7 @@ export function WhatsAppAccountsManager() {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-foreground text-sm font-semibold">
-                        {acc.display_name || acc.display_phone_number || acc.phone_number_id}
+                        {formatWhatsAppConnectionLabel(acc)}
                       </span>
                       {acc.is_default && (
                         <span className="bg-primary/10 text-primary rounded px-1.5 py-0.5 text-[11px] font-medium">
@@ -297,7 +298,7 @@ export function WhatsAppAccountsManager() {
                       </span>
                     </div>
                     <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
-                      <span>Number: {acc.display_phone_number || acc.phone_number_id}</span>
+                      <span>Number: {acc.display_phone_number || 'Pending Meta sync'}</span>
                       <span>Quality: {acc.quality_rating}</span>
                       <span>AI Mode: {acc.ai_reply_mode || 'disabled'}</span>
                       <span>Webhook: {acc.webhook_health}</span>

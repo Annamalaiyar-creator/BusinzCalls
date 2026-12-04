@@ -392,26 +392,96 @@ describe.skipIf(!hasLocalPostgres())(
       const { rows: unappLogs } = await adminPool.query<{
         reply_status: string;
         skipped_reason: string;
+        whatsapp_config_id: string | null;
       }>(
-        'SELECT reply_status, skipped_reason FROM public.ai_reply_logs WHERE incoming_message_id = $1',
+        'SELECT reply_status, skipped_reason, whatsapp_config_id FROM public.ai_reply_logs WHERE incoming_message_id = $1',
         [wamidUnapproved]
       );
       expect(unappLogs[0]).toEqual({
         reply_status: 'skipped',
         skipped_reason: 'not_in_test_numbers',
+        whatsapp_config_id: primaryWaId,
       });
 
       const { rows: takeoverLogs } = await adminPool.query<{
         reply_status: string;
         skipped_reason: string;
+        whatsapp_config_id: string | null;
       }>(
-        'SELECT reply_status, skipped_reason FROM public.ai_reply_logs WHERE incoming_message_id = $1',
+        'SELECT reply_status, skipped_reason, whatsapp_config_id FROM public.ai_reply_logs WHERE incoming_message_id = $1',
         [wamidTakeover]
       );
       expect(takeoverLogs[0]).toEqual({
         reply_status: 'skipped',
         skipped_reason: 'mode_disabled',
+        whatsapp_config_id: secondaryWaId,
       });
+    });
+
+    it('backfills historical null whatsapp_config_id via 0007 idempotently and preserves all data during multi-number recovery (G2/G4)', async () => {
+      const histWamid = `wamid.hist.0007.${crypto.randomUUID()}`;
+      await adminPool.query(
+        `INSERT INTO public.ai_reply_logs (account_id, whatsapp_config_id, conversation_id, contact_id, incoming_message_id, reply_status, skipped_reason)
+         VALUES ($1, NULL, $2, $3, $4, 'skipped', 'not_in_test_numbers')`,
+        [accountId, approvedConvId, approvedContactId, histWamid]
+      );
+
+      // Run 0007 twice to verify idempotency and non-destructive backfill
+      for (let i = 0; i < 2; i += 1) {
+        execFileSync(
+          'psql',
+          [
+            `postgresql://postgres@127.0.0.1:${port}/businzcalls`,
+            '-v',
+            'ON_ERROR_STOP=1',
+            '-f',
+            path.join(
+              process.cwd(),
+              'db/migrations/0007_ai_reply_logs_backfill.sql'
+            ),
+          ],
+          { stdio: 'ignore' }
+        );
+      }
+
+      const { rows: backfilled } = await adminPool.query<{
+        whatsapp_config_id: string | null;
+      }>(
+        'SELECT whatsapp_config_id FROM public.ai_reply_logs WHERE incoming_message_id = $1',
+        [histWamid]
+      );
+      expect(backfilled[0].whatsapp_config_id).toBe(primaryWaId);
+
+      // G4 multi-number recovery rehearsal: isolate secondaryWaId without losing any records
+      await adminPool.query(
+        'UPDATE public.whatsapp_config SET is_active = false WHERE id = $1',
+        [secondaryWaId]
+      );
+      const { rows: activeCounts } = await adminPool.query<{
+        active_count: number;
+        total_count: number;
+        conv_count: number;
+        ai_count: number;
+      }>(
+        `SELECT
+           (SELECT count(*)::int FROM public.whatsapp_config WHERE account_id = $1 AND is_active = true) AS active_count,
+           (SELECT count(*)::int FROM public.whatsapp_config WHERE account_id = $1) AS total_count,
+           (SELECT count(*)::int FROM public.conversations WHERE account_id = $1) AS conv_count,
+           (SELECT count(*)::int FROM public.ai_configs WHERE account_id = $1) AS ai_count`,
+        [accountId]
+      );
+      expect(activeCounts[0]).toEqual({
+        active_count: 1,
+        total_count: 2,
+        conv_count: 3,
+        ai_count: 2,
+      });
+
+      // Restore secondaryWaId cleanly
+      await adminPool.query(
+        'UPDATE public.whatsapp_config SET is_active = true WHERE id = $1',
+        [secondaryWaId]
+      );
     });
   }
 );

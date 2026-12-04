@@ -53,19 +53,49 @@ export async function dispatchInboundToAiReply(
   let logModel: string | null = null;
   let claimId: string | null = null;
   let metaSendAttempted = false;
+  let effectiveWhatsappConfigId: string | null = whatsappConfigId ?? null;
 
   try {
-    const config = await loadAiConfig(accountId, { whatsappConfigId });
-    if (!config) return;
+    const config = await loadAiConfig(accountId, {
+      whatsappConfigId: effectiveWhatsappConfigId ?? undefined,
+    });
+    if (!config) {
+      await recordAiReplyLog({
+        accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        replyStatus: 'skipped',
+        skippedReason: 'ai_not_configured',
+      });
+      return;
+    }
 
     logProvider = config.provider;
     logModel = config.model;
+
+    if (config.isActive === false) {
+      await recordAiReplyLog({
+        accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'assistant_disabled',
+      });
+      return;
+    }
 
     const effectiveMode =
       config.replyMode ?? (config.autoReplyEnabled ? 'live' : 'disabled');
     if (effectiveMode === 'disabled' || !config.autoReplyEnabled) {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -80,6 +110,7 @@ export async function dispatchInboundToAiReply(
     if (contentType !== 'text') {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -103,6 +134,7 @@ export async function dispatchInboundToAiReply(
       if (!isApprovedTestNumber(contactPhone, approved)) {
         await recordAiReplyLog({
           accountId,
+          whatsappConfigId: effectiveWhatsappConfigId,
           conversationId,
           contactId,
           incomingMessageId: inboundMessageId,
@@ -126,6 +158,7 @@ export async function dispatchInboundToAiReply(
     if (autoResponders.length > 0) {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -143,8 +176,9 @@ export async function dispatchInboundToAiReply(
       ai_reply_count: number;
       status?: string;
       last_inbound_at?: string | null;
+      whatsapp_config_id?: string | null;
     }>(
-      `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at
+      `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at, whatsapp_config_id
        FROM public.conversations
        WHERE id = $1 AND account_id = $2
        LIMIT 1`,
@@ -152,6 +186,9 @@ export async function dispatchInboundToAiReply(
     );
     const conv = convRows[0];
     if (!conv) return;
+    if (!effectiveWhatsappConfigId && conv.whatsapp_config_id) {
+      effectiveWhatsappConfigId = conv.whatsapp_config_id;
+    }
 
     const humanTakeover = Boolean(
       conv.assigned_agent_id || conv.ai_autoreply_disabled
@@ -159,6 +196,7 @@ export async function dispatchInboundToAiReply(
     if (humanTakeover) {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -174,6 +212,7 @@ export async function dispatchInboundToAiReply(
     if (conv.status === 'closed') {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -190,6 +229,7 @@ export async function dispatchInboundToAiReply(
       if (Number.isFinite(inboundAgeMs) && inboundAgeMs > REPLY_WINDOW_MS) {
         await recordAiReplyLog({
           accountId,
+          whatsappConfigId: effectiveWhatsappConfigId,
           conversationId,
           contactId,
           incomingMessageId: inboundMessageId,
@@ -205,6 +245,7 @@ export async function dispatchInboundToAiReply(
     if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -220,6 +261,7 @@ export async function dispatchInboundToAiReply(
     if (messages.length === 0) {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -235,6 +277,7 @@ export async function dispatchInboundToAiReply(
     if (messages[messages.length - 1]?.role !== 'user') {
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -256,6 +299,7 @@ export async function dispatchInboundToAiReply(
       );
       await recordAiReplyLog({
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -271,7 +315,7 @@ export async function dispatchInboundToAiReply(
     const claim = await claimIncomingAiReplyLog({
       accountId,
       userId: configOwnerUserId,
-      whatsappConfigId: whatsappConfigId ?? null,
+      whatsappConfigId: effectiveWhatsappConfigId,
       conversationId,
       contactId,
       incomingMessageId: inboundMessageId,
@@ -287,7 +331,7 @@ export async function dispatchInboundToAiReply(
       }
       await recordAiReplyLog({
         accountId,
-        whatsappConfigId: whatsappConfigId ?? null,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -301,7 +345,11 @@ export async function dispatchInboundToAiReply(
     claimId = claim.claimId;
 
     if (inboundMessageId) {
-      await showTypingIndicator(accountId, inboundMessageId, whatsappConfigId);
+      await showTypingIndicator(
+        accountId,
+        inboundMessageId,
+        effectiveWhatsappConfigId ?? undefined
+      );
     }
 
     const knowledge = await retrieveKnowledge(
@@ -355,6 +403,7 @@ export async function dispatchInboundToAiReply(
       }
       await finalizeAiReplyLog(claimId, {
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -377,6 +426,7 @@ export async function dispatchInboundToAiReply(
     ) {
       await finalizeAiReplyLog(claimId, {
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -394,13 +444,16 @@ export async function dispatchInboundToAiReply(
 
     // Pre-send recheck: re-verify replyMode, test-number eligibility, human takeover,
     // and reply limits immediately before sending.
-    const latestConfig = await loadAiConfig(accountId, { whatsappConfigId });
+    const latestConfig = await loadAiConfig(accountId, {
+      whatsappConfigId: effectiveWhatsappConfigId ?? undefined,
+    });
     const latestMode = latestConfig
       ? (latestConfig.replyMode ?? (latestConfig.autoReplyEnabled ? 'live' : 'disabled'))
       : 'disabled';
     if (!latestConfig || latestMode === 'disabled' || !latestConfig.autoReplyEnabled) {
       await finalizeAiReplyLog(claimId, {
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -418,6 +471,7 @@ export async function dispatchInboundToAiReply(
       if (!isApprovedTestNumber(contactPhone, latestApproved)) {
         await finalizeAiReplyLog(claimId, {
           accountId,
+          whatsappConfigId: effectiveWhatsappConfigId,
           conversationId,
           contactId,
           incomingMessageId: inboundMessageId,
@@ -446,6 +500,7 @@ export async function dispatchInboundToAiReply(
     if (claimedRows.length === 0) {
       await finalizeAiReplyLog(claimId, {
         accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
         conversationId,
         contactId,
         incomingMessageId: inboundMessageId,
@@ -471,7 +526,7 @@ export async function dispatchInboundToAiReply(
 
     await finalizeAiReplyLog(claimId, {
       accountId,
-      whatsappConfigId: whatsappConfigId ?? null,
+      whatsappConfigId: effectiveWhatsappConfigId,
       conversationId,
       contactId,
       incomingMessageId: inboundMessageId,
@@ -489,7 +544,7 @@ export async function dispatchInboundToAiReply(
     const rawMsg = err instanceof Error ? err.message : String(err);
     await finalizeAiReplyLog(claimId, {
       accountId,
-      whatsappConfigId: whatsappConfigId ?? null,
+      whatsappConfigId: effectiveWhatsappConfigId,
       conversationId,
       contactId,
       incomingMessageId: inboundMessageId,
