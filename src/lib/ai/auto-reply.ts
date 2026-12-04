@@ -52,6 +52,7 @@ export async function dispatchInboundToAiReply(
   let logProvider: string | null = null;
   let logModel: string | null = null;
   let claimId: string | null = null;
+  let metaSendAttempted = false;
 
   try {
     const config = await loadAiConfig(accountId, { whatsappConfigId });
@@ -458,6 +459,7 @@ export async function dispatchInboundToAiReply(
       return;
     }
 
+    metaSendAttempted = true;
     const sendResult = await engineSendText({
       accountId,
       userId: configOwnerUserId,
@@ -484,6 +486,7 @@ export async function dispatchInboundToAiReply(
     });
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
     await finalizeAiReplyLog(claimId, {
       accountId,
       whatsappConfigId: whatsappConfigId ?? null,
@@ -493,8 +496,12 @@ export async function dispatchInboundToAiReply(
       provider: logProvider,
       model: logModel,
       responseTimeMs: Date.now() - startedAt,
-      replyStatus: 'failed',
-      failureReason: err instanceof Error ? err.message : String(err),
+      // If Meta send was already attempted, keep 'processing' so the partial
+      // unique index permanently blocks duplicate automatic retries.
+      replyStatus: metaSendAttempted ? 'processing' : 'failed',
+      failureReason: metaSendAttempted
+        ? `uncertain_meta_delivery: ${rawMsg}`
+        : rawMsg,
     });
   }
 }
