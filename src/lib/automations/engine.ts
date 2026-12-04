@@ -929,11 +929,12 @@ async function runStep(
         agentId = profiles[0]?.user_id;
       }
       if (!agentId) return 'no agent resolved';
+      const targetConvId = await resolveConversationId(args);
       await query(
         `UPDATE public.conversations
          SET assigned_agent_id = $1, updated_at = now()
-         WHERE account_id = $2 AND contact_id = $3`,
-        [agentId, args.automation.account_id, args.contactId]
+         WHERE id = $2 AND account_id = $3`,
+        [agentId, targetConvId, args.automation.account_id]
       );
       return `assigned to ${agentId}`;
     }
@@ -1035,13 +1036,14 @@ async function runStep(
     }
 
     case 'close_conversation': {
-      if (!args.contactId)
+      if (!args.contactId && !args.context.conversation_id)
         throw new Error(tErr('needsContact', { step: 'close_conversation' }));
+      const targetConvId = await resolveConversationId(args);
       await query(
         `UPDATE public.conversations
          SET status = 'closed', closed_at = now(), updated_at = now()
-         WHERE account_id = $1 AND contact_id = $2`,
-        [args.automation.account_id, args.contactId]
+         WHERE id = $1 AND account_id = $2`,
+        [targetConvId, args.automation.account_id]
       );
       return 'conversation closed';
     }
@@ -1063,12 +1065,24 @@ async function runStep(
  * no meaningful target without a conversation.
  */
 async function resolveConversationId(args: ExecuteArgs): Promise<string> {
+  const automationWaId =
+    (args.automation as { whatsapp_config_id?: string | null })
+      .whatsapp_config_id ?? null;
+  const rawCtxWaId = (args.context as { whatsapp_config_id?: unknown })
+    .whatsapp_config_id;
+  const ctxWaId =
+    typeof rawCtxWaId === 'string' && rawCtxWaId ? rawCtxWaId : null;
+  const scopedWaId = automationWaId ?? ctxWaId;
+
   const fromCtx = args.context.conversation_id;
   if (fromCtx) {
-    let rows: Array<{ id: string }>;
+    let rows: Array<{ id: string; whatsapp_config_id?: string | null }>;
     try {
-      const res = await query<{ id: string }>(
-        `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      const res = await query<{
+        id: string;
+        whatsapp_config_id?: string | null;
+      }>(
+        `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
         [fromCtx, args.automation.account_id]
       );
       rows = res.rows;
@@ -1080,18 +1094,33 @@ async function resolveConversationId(args: ExecuteArgs): Promise<string> {
       );
     }
     if (rows.length === 0) throw new Error(tErr('conversationNotInAccount'));
+    if (
+      automationWaId &&
+      rows[0].whatsapp_config_id &&
+      rows[0].whatsapp_config_id !== automationWaId
+    ) {
+      throw new Error(tErr('conversationNotInAccount'));
+    }
     return rows[0].id;
   }
   if (!args.contactId) throw new Error(tErr('noContactForConversation'));
   let rows: Array<{ id: string }>;
   try {
-    const res = await query<{ id: string }>(
-      `SELECT id FROM public.conversations
-       WHERE account_id = $1 AND contact_id = $2
-       ORDER BY created_at ASC
-       LIMIT 1`,
-      [args.automation.account_id, args.contactId]
-    );
+    const res = scopedWaId
+      ? await query<{ id: string }>(
+          `SELECT id FROM public.conversations
+           WHERE account_id = $1 AND contact_id = $2 AND whatsapp_config_id = $3
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [args.automation.account_id, args.contactId, scopedWaId]
+        )
+      : await query<{ id: string }>(
+          `SELECT id FROM public.conversations
+           WHERE account_id = $1 AND contact_id = $2
+           ORDER BY created_at ASC
+           LIMIT 2`,
+          [args.automation.account_id, args.contactId]
+        );
     rows = res.rows;
   } catch (error) {
     throw new Error(
@@ -1107,6 +1136,11 @@ async function resolveConversationId(args: ExecuteArgs): Promise<string> {
           ? 'tagAddedNoConversation'
           : 'noConversation'
       )
+    );
+  }
+  if (!scopedWaId && rows.length > 1) {
+    throw new Error(
+      'Ambiguous conversation target: contact has conversations on multiple WhatsApp numbers and no conversation_id or whatsapp_config_id was specified.'
     );
   }
   return rows[0].id;

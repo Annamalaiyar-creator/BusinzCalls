@@ -510,6 +510,61 @@ CREATE TRIGGER trg_messages_whatsapp_config_consistency
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_message_whatsapp_config_consistency();
 
+CREATE OR REPLACE FUNCTION public.enforce_conversation_update_integrity()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.account_id IS DISTINCT FROM OLD.account_id THEN
+    IF EXISTS (
+      SELECT 1 FROM public.messages m
+      WHERE m.conversation_id = NEW.id AND m.whatsapp_config_id IS NOT NULL
+    ) THEN
+      RAISE EXCEPTION 'Cannot change conversations.account_id when connection-scoped messages exist'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+
+  IF NEW.whatsapp_config_id IS DISTINCT FROM OLD.whatsapp_config_id THEN
+    IF NEW.whatsapp_config_id IS NULL THEN
+      -- Allow ON DELETE SET NULL when the referenced whatsapp_config has been deleted,
+      -- preserving historical conversations and messages; block manual nullification
+      -- while the connection still exists and messages reference it.
+      IF OLD.whatsapp_config_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM public.whatsapp_config wc WHERE wc.id = OLD.whatsapp_config_id)
+         AND EXISTS (
+           SELECT 1 FROM public.messages m
+           WHERE m.conversation_id = NEW.id AND m.whatsapp_config_id IS NOT NULL
+         ) THEN
+        RAISE EXCEPTION 'Cannot clear conversations.whatsapp_config_id while connection % exists and messages reference it',
+          OLD.whatsapp_config_id
+          USING ERRCODE = '23514';
+      END IF;
+    ELSE
+      IF EXISTS (
+        SELECT 1 FROM public.messages m
+        WHERE m.conversation_id = NEW.id
+          AND m.whatsapp_config_id IS NOT NULL
+          AND m.whatsapp_config_id <> NEW.whatsapp_config_id
+      ) THEN
+        RAISE EXCEPTION 'Cannot change conversations.whatsapp_config_id to % because existing messages belong to another connection',
+          NEW.whatsapp_config_id
+          USING ERRCODE = '23514';
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_conversations_update_integrity ON public.conversations;
+CREATE TRIGGER trg_conversations_update_integrity
+  BEFORE UPDATE OF account_id, whatsapp_config_id
+  ON public.conversations
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_conversation_update_integrity();
+
 -- 8. Runtime role grants
 DO $$
 BEGIN

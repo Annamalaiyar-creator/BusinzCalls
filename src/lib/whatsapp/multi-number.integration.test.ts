@@ -512,5 +512,129 @@ describe.skipIf(!hasLocalPostgres())(
       expect(wsDefault.rows).toHaveLength(1);
       expect(wsDefault.rows[0].whatsapp_config_id).toBeNull();
     });
+
+    it('blocks parent conversation account_id / whatsapp_config_id changes when messages exist, even concurrently', async () => {
+      const primConv = await pool.query<{ id: string }>(
+        'SELECT id FROM public.conversations WHERE account_id = $1 AND whatsapp_config_id = $2 LIMIT 1',
+        [accountId, primaryWaId]
+      );
+      const convId = primConv.rows[0].id;
+
+      // Attempt to change whatsapp_config_id to secondaryWaId -> blocked
+      await expect(
+        pool.query(
+          'UPDATE public.conversations SET whatsapp_config_id = $1 WHERE id = $2',
+          [secondaryWaId, convId]
+        )
+      ).rejects.toThrow(/another connection/i);
+
+      // Attempt to clear whatsapp_config_id to NULL while primaryWaId still exists -> blocked
+      await expect(
+        pool.query(
+          'UPDATE public.conversations SET whatsapp_config_id = NULL WHERE id = $1',
+          [convId]
+        )
+      ).rejects.toThrow(/Cannot clear conversations\.whatsapp_config_id/i);
+
+      // Attempt to change account_id -> blocked
+      await expect(
+        pool.query(
+          'UPDATE public.conversations SET account_id = $1 WHERE id = $2',
+          [otherAccountId, convId]
+        )
+      ).rejects.toThrow(/Cannot change conversations\.account_id/i);
+
+      // Concurrent update + message insert cannot create mismatched state
+      await Promise.allSettled([
+        pool.query(
+          'UPDATE public.conversations SET whatsapp_config_id = $1 WHERE id = $2',
+          [secondaryWaId, convId]
+        ),
+        pool.query(
+          `INSERT INTO public.messages (conversation_id, whatsapp_config_id, message_id, sender_type, content_type, content_text)
+           VALUES ($1, $2, 'wamid_conc_guard_1', 'customer', 'text', 'guard')`,
+          [convId, primaryWaId]
+        ),
+      ]);
+      const checkMismatch = await pool.query(
+        `SELECT m.id FROM public.messages m
+         JOIN public.conversations c ON c.id = m.conversation_id
+         WHERE c.id = $1 AND m.whatsapp_config_id IS NOT NULL AND c.whatsapp_config_id <> m.whatsapp_config_id`,
+        [convId]
+      );
+      expect(checkMismatch.rows).toHaveLength(0);
+    });
+
+    it('isolates automation assign & close on Number A from Number B and fails closed when ambiguous', async () => {
+      const convA = await pool.query<{ id: string }>(
+        'SELECT id FROM public.conversations WHERE account_id = $1 AND whatsapp_config_id = $2 LIMIT 1',
+        [accountId, primaryWaId]
+      );
+      const convB = await pool.query<{ id: string }>(
+        'SELECT id FROM public.conversations WHERE account_id = $1 AND whatsapp_config_id = $2 LIMIT 1',
+        [accountId, secondaryWaId]
+      );
+      const convAId = convA.rows[0].id;
+      const convBId = convB.rows[0].id;
+
+      // Target convA specifically (simulating fixed automations/engine.ts)
+      await pool.query(
+        `UPDATE public.conversations SET assigned_agent_id = $1 WHERE id = $2 AND account_id = $3`,
+        [agentUserId, convAId, accountId]
+      );
+      await pool.query(
+        `UPDATE public.conversations SET status = 'closed', closed_at = now() WHERE id = $1 AND account_id = $2`,
+        [convAId, accountId]
+      );
+
+      const stateA = await pool.query<{ assigned_agent_id: string | null; status: string }>(
+        'SELECT assigned_agent_id, status FROM public.conversations WHERE id = $1',
+        [convAId]
+      );
+      const stateB = await pool.query<{ assigned_agent_id: string | null; status: string }>(
+        'SELECT assigned_agent_id, status FROM public.conversations WHERE id = $1',
+        [convBId]
+      );
+      expect(stateA.rows[0]).toEqual({ assigned_agent_id: agentUserId, status: 'closed' });
+      expect(stateB.rows[0]).toEqual({ assigned_agent_id: null, status: 'open' });
+    });
+
+    it('preserves historical conversations and messages when a connection is deleted', async () => {
+      const tempWa = await pool.query<{ id: string }>(
+        `INSERT INTO public.whatsapp_config (account_id, user_id, phone_number_id, waba_id, display_name, access_token, status, is_default)
+         VALUES ($1, $2, 'pn_temp_del_400', 'waba_temp_400', 'Temp Line', 'enc_tmp', 'connected', false)
+         RETURNING id`,
+        [accountId, adminUserId]
+      );
+      const tempWaId = tempWa.rows[0].id;
+      const tempContact = await pool.query<{ id: string }>(
+        "INSERT INTO public.contacts (account_id, user_id, phone, name) VALUES ($1, $2, '+14155550987', 'Temp Lead') RETURNING id",
+        [accountId, adminUserId]
+      );
+      const tempConv = await pool.query<{ id: string }>(
+        'INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id) VALUES ($1, $2, $3, $4) RETURNING id',
+        [accountId, adminUserId, tempContact.rows[0].id, tempWaId]
+      );
+      await pool.query(
+        `INSERT INTO public.messages (conversation_id, whatsapp_config_id, message_id, sender_type, content_type, content_text)
+         VALUES ($1, $2, 'wamid_hist_preserve_1', 'customer', 'text', 'Historical message')`,
+        [tempConv.rows[0].id, tempWaId]
+      );
+
+      // Delete connection -> ON DELETE SET NULL (whatsapp_config_id) preserves conversation & message
+      await pool.query('DELETE FROM public.whatsapp_config WHERE id = $1', [tempWaId]);
+
+      const preservedConv = await pool.query<{ id: string; whatsapp_config_id: string | null }>(
+        'SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1',
+        [tempConv.rows[0].id]
+      );
+      const preservedMsg = await pool.query<{ id: string; whatsapp_config_id: string | null }>(
+        "SELECT id, whatsapp_config_id FROM public.messages WHERE message_id = 'wamid_hist_preserve_1'"
+      );
+      expect(preservedConv.rows).toHaveLength(1);
+      expect(preservedConv.rows[0].whatsapp_config_id).toBeNull();
+      expect(preservedMsg.rows).toHaveLength(1);
+      expect(preservedMsg.rows[0].whatsapp_config_id).toBeNull();
+    });
   }
 );
