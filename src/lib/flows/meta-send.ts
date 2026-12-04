@@ -17,6 +17,7 @@ import {
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope';
 import { checkOutboundAutomationSafety } from '@/lib/ai/reply-eligibility';
+import { isTokenExpired } from '@/lib/whatsapp/embedded-signup';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('LibErrors');
@@ -30,13 +31,14 @@ export async function loadAccountMetaCredentials(
     phone_number_id: string;
     access_token: string;
     is_active?: boolean;
+    token_expires_at?: string | null;
   }>(
     whatsappConfigId
-      ? `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+      ? `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active, token_expires_at::text
          FROM public.whatsapp_config
          WHERE account_id = $1 AND id = $2
          LIMIT 1`
-      : `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+      : `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active, token_expires_at::text
          FROM public.whatsapp_config
          WHERE account_id = $1 AND COALESCE(is_active, true) = true
          ORDER BY is_default DESC, created_at ASC
@@ -49,6 +51,9 @@ export async function loadAccountMetaCredentials(
   }
   if (config.is_active === false) {
     throw new Error('WhatsApp connection is disabled.');
+  }
+  if (isTokenExpired(config.token_expires_at)) {
+    throw new Error('WhatsApp access token has expired. Please reconnect this number.');
   }
   return {
     phoneNumberId: config.phone_number_id,

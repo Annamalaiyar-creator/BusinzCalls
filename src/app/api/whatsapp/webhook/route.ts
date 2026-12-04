@@ -407,7 +407,12 @@ async function processWebhook(
 
       const value = change.value;
 
-      if (change.field && change.field !== 'messages') {
+      if (
+        change.field &&
+        change.field !== 'messages' &&
+        change.field !== 'smb_message_echoes' &&
+        change.field !== 'smb_app_state_sync'
+      ) {
         const pnId = value?.metadata?.phone_number_id;
         const matchedAccountId = await resolveAccountForPhoneNumber(pnId);
         await recordWebhookLog({
@@ -442,6 +447,55 @@ async function processWebhook(
           status: statusAccountId ? 'processed' : 'ignored_unmatched',
           summary: sanitizeWebhookSummary(change.field || 'messages', value),
         });
+      }
+
+      if (change.field === 'smb_message_echoes' || change.field === 'smb_app_state_sync') {
+        const echoPhoneId = value?.metadata?.phone_number_id;
+        if (!echoPhoneId) continue;
+        const { rows: echoCfgRows } = await query<{
+          id: string;
+          account_id: string;
+          user_id: string;
+          is_active?: boolean;
+          waba_id?: string | null;
+          meta_app_id?: string | null;
+          history_sync_consent?: boolean;
+        }>(
+          `SELECT id, account_id, user_id, COALESCE(is_active, true) AS is_active,
+                  waba_id, meta_app_id, COALESCE(history_sync_consent, false) AS history_sync_consent
+           FROM public.whatsapp_config
+           WHERE phone_number_id = $1`,
+          [echoPhoneId]
+        );
+        if (echoCfgRows.length !== 1) continue;
+        const echoCfg = echoCfgRows[0];
+        if (entry.id && echoCfg.waba_id && entry.id !== echoCfg.waba_id) continue;
+        if (
+          echoCfg.meta_app_id &&
+          sigCheck?.appSecretsConfigured[echoCfg.meta_app_id] &&
+          !sigCheck.matchedAppIds.includes(echoCfg.meta_app_id)
+        ) {
+          continue;
+        }
+        if (echoCfg.is_active === false) continue;
+
+        const echoList = (value as { message_echoes?: Array<{ id?: string; to?: string; timestamp?: string; type?: string; text?: { body?: string } }> }).message_echoes;
+        if (change.field === 'smb_message_echoes' && Array.isArray(echoList)) {
+          for (const echo of echoList) {
+            await processBusinessEcho(echo, echoCfg.account_id, echoCfg.user_id, echoCfg.id);
+          }
+        }
+        await recordWebhookLog({
+          accountId: echoCfg.account_id,
+          phoneNumberId: echoPhoneId,
+          field: change.field,
+          eventType: 'message',
+          isTest: false,
+          isDryRun: false,
+          status: 'processed',
+          summary: sanitizeWebhookSummary(change.field, value),
+        });
+        continue;
       }
 
       if (!value.messages || !value.contacts) continue;
@@ -1649,4 +1703,82 @@ async function findOrCreateConversation(
     console.error('Error creating conversation:', createError);
     return null;
   }
+}
+
+/**
+ * Persist an outbound message sent from the customer's mobile WhatsApp Business App
+ * (Coexistence `smb_message_echoes`). Deduplicates by `message_id` and NEVER
+ * triggers inbound AI auto-replies.
+ */
+async function processBusinessEcho(
+  echo: {
+    id?: string;
+    to?: string;
+    timestamp?: string;
+    type?: string;
+    text?: { body?: string };
+  },
+  accountId: string,
+  userId: string,
+  whatsappConfigId: string
+) {
+  const recipientRaw = typeof echo.to === 'string' ? echo.to.trim() : '';
+  const wamid = typeof echo.id === 'string' ? echo.id.trim() : '';
+  if (!recipientRaw || !wamid) return;
+
+  const normalizedPhone = normalizePhone(recipientRaw);
+  const contact = await findExistingContact(accountId, normalizedPhone || recipientRaw);
+  let contactId = contact?.id;
+  if (!contactId) {
+    const ins = await query<{ id: string }>(
+      `INSERT INTO public.contacts (account_id, user_id, name, phone, primary_whatsapp_config_id)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [accountId, userId, normalizedPhone || recipientRaw, normalizedPhone || recipientRaw, whatsappConfigId]
+    );
+    contactId = ins.rows[0].id;
+  }
+
+  let conversationId: string | null = null;
+  const existingConv = await query<{ id: string }>(
+    `SELECT id FROM public.conversations
+     WHERE account_id = $1 AND contact_id = $2 AND whatsapp_config_id = $3
+     LIMIT 1`,
+    [accountId, contactId, whatsappConfigId]
+  );
+  if (existingConv.rows[0]) {
+    conversationId = existingConv.rows[0].id;
+  } else {
+    const createdConv = await query<{ id: string }>(
+      `INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id`,
+      [accountId, userId, contactId, whatsappConfigId]
+    );
+    conversationId = createdConv.rows[0].id;
+  }
+
+  const contentType = echo.type || 'text';
+  const contentText = echo.text?.body ?? `[${contentType}]`;
+  const sentAt = echo.timestamp
+    ? new Date(Number(echo.timestamp) * 1000).toISOString()
+    : new Date().toISOString();
+
+  await query(
+    `INSERT INTO public.messages (
+       conversation_id, whatsapp_config_id, sender_type, content_type,
+       content_text, message_id, status, created_at
+     ) VALUES ($1, $2, 'agent', $3, $4, $5, 'sent', $6)
+     ON CONFLICT (message_id) WHERE message_id IS NOT NULL DO NOTHING`,
+    [conversationId, whatsappConfigId, contentType, contentText, wamid, sentAt]
+  );
+
+  await query(
+    `UPDATE public.conversations
+     SET last_message_text = $1,
+         last_message_at = $2,
+         updated_at = now()
+     WHERE id = $3 AND account_id = $4`,
+    [contentText, sentAt, conversationId, accountId]
+  );
 }

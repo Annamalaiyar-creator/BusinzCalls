@@ -2,6 +2,11 @@ import type { PoolClient } from 'pg';
 import { withTenantTransaction } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { verifyPhoneNumber } from '@/lib/whatsapp/meta-api';
+import {
+  deriveConnectionState,
+  isTokenExpired,
+  type ConnectionState,
+} from '@/lib/whatsapp/embedded-signup';
 import type { AccountRole } from '@/lib/auth/roles';
 
 async function runWithTenant<T>(
@@ -40,6 +45,14 @@ export interface SafeWhatsAppConnection {
   last_registration_error: string | null;
   created_at: string;
   updated_at: string;
+  connection_method?: 'manual' | 'embedded_signup' | 'coexistence';
+  connection_state?: ConnectionState;
+  is_coexistence?: boolean;
+  token_expires_at?: string | null;
+  token_type?: string | null;
+  last_health_check_at?: string | null;
+  last_health_error?: string | null;
+  history_sync_consent?: boolean;
   assigned_agent_ids?: string[];
   ai_reply_mode?: 'disabled' | 'test' | 'live' | null;
 }
@@ -91,6 +104,10 @@ export async function listAuthorizedConnections(params: {
               wc.last_activity_at::text, wc.connected_at::text,
               wc.registered_at::text, wc.subscribed_apps_at::text,
               wc.last_registration_error, wc.created_at::text, wc.updated_at::text,
+              wc.connection_method, wc.connection_state, wc.is_coexistence,
+              wc.token_expires_at::text, wc.token_type,
+              wc.last_health_check_at::text, wc.last_health_error,
+              wc.history_sync_consent,
               COALESCE(
                 (SELECT array_agg(waa.user_id::text ORDER BY waa.created_at)
                  FROM public.whatsapp_account_assignments waa
@@ -114,6 +131,10 @@ export async function listAuthorizedConnections(params: {
               wc.last_activity_at::text, wc.connected_at::text,
               wc.registered_at::text, wc.subscribed_apps_at::text,
               wc.last_registration_error, wc.created_at::text, wc.updated_at::text,
+              wc.connection_method, wc.connection_state, wc.is_coexistence,
+              wc.token_expires_at::text, wc.token_type,
+              wc.last_health_check_at::text, wc.last_health_error,
+              wc.history_sync_consent,
               ARRAY[$2::text] AS assigned_agent_ids,
               (SELECT ac.reply_mode FROM public.ai_configs ac
                WHERE ac.whatsapp_config_id = wc.id LIMIT 1) AS ai_reply_mode
@@ -174,6 +195,16 @@ export async function listAuthorizedConnections(params: {
         })
       );
     }
+  }
+
+  for (const r of rows) {
+    r.connection_state = deriveConnectionState({
+      status: r.status,
+      isActive: r.is_active,
+      tokenExpiresAt: r.token_expires_at,
+      lastError: r.last_health_error ?? r.last_registration_error,
+      explicitState: r.connection_state,
+    });
   }
 
   return rows;
@@ -253,12 +284,14 @@ export async function resolveConnectionForSend(params: {
       display_name: string | null;
       display_phone_number: string | null;
       is_active: boolean;
+      token_expires_at?: string | null;
     } | undefined;
 
     if (targetConfigId) {
       const { rows } = await c.query<typeof row & object>(
         `SELECT id, account_id, phone_number_id, waba_id, access_token,
-                display_name, display_phone_number, COALESCE(is_active, true) AS is_active
+                display_name, display_phone_number, COALESCE(is_active, true) AS is_active,
+                token_expires_at::text
          FROM public.whatsapp_config
          WHERE id = $1 AND account_id = $2
          LIMIT 1`,
@@ -279,10 +312,18 @@ export async function resolveConnectionForSend(params: {
           403
         );
       }
+      if (isTokenExpired(row.token_expires_at)) {
+        throw new ConnectionAccessError(
+          'token_expired',
+          'WhatsApp access token has expired. Please reconnect this number.',
+          403
+        );
+      }
     } else {
       const { rows } = await c.query<typeof row & object>(
         `SELECT id, account_id, phone_number_id, waba_id, access_token,
-                display_name, display_phone_number, COALESCE(is_active, true) AS is_active
+                display_name, display_phone_number, COALESCE(is_active, true) AS is_active,
+                token_expires_at::text
          FROM public.whatsapp_config
          WHERE account_id = $1 AND COALESCE(is_active, true) = true
          ORDER BY is_default DESC, created_at ASC
@@ -295,6 +336,13 @@ export async function resolveConnectionForSend(params: {
           'whatsapp_not_configured',
           'No active WhatsApp connection is configured for this workspace.',
           400
+        );
+      }
+      if (isTokenExpired(row.token_expires_at)) {
+        throw new ConnectionAccessError(
+          'token_expired',
+          'WhatsApp access token has expired. Please reconnect this number.',
+          403
         );
       }
     }

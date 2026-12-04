@@ -164,6 +164,9 @@ export async function POST(
       `UPDATE public.whatsapp_config
        SET display_phone_number = COALESCE($3, display_phone_number),
            webhook_health = $4,
+           last_health_check_at = now(),
+           last_health_error = NULL,
+           connection_state = CASE WHEN COALESCE(is_active, true) THEN 'connected' ELSE 'disconnected' END,
            last_activity_at = now(),
            updated_at = now()
        WHERE id = $1 AND account_id = $2`,
