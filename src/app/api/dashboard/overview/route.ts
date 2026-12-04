@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
 import { loadOverview, parseOverviewRange } from '@/lib/dashboard/overview';
-import {
-  assertUserCanAccessConnection,
-  isAdminRole,
-} from '@/lib/whatsapp/connections';
+import { assertUserCanAccessConnection } from '@/lib/whatsapp/connections';
 
 export async function GET(request: Request) {
   try {
@@ -15,7 +12,7 @@ export async function GET(request: Request) {
     const whatsappConfigId =
       searchParams.get('whatsapp_config_id')?.trim() || null;
 
-    if (whatsappConfigId && !isAdminRole(role)) {
+    if (whatsappConfigId) {
       await assertUserCanAccessConnection({
         accountId,
         userId,
@@ -24,7 +21,10 @@ export async function GET(request: Request) {
       });
     }
 
-    const data = await loadOverview(accountId, range, tz, whatsappConfigId);
+    const data = await loadOverview(accountId, range, tz, whatsappConfigId, {
+      userId,
+      role,
+    });
     return NextResponse.json(data);
   } catch (error) {
     return toErrorResponse(error);

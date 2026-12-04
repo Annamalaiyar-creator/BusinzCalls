@@ -84,10 +84,12 @@ export async function POST(request: Request) {
 
     let effectiveToken = rawToken;
     if (!effectiveToken && wabaRefId) {
-      const { rows: wabaRows } = await query<{ encrypted_access_token: string | null }>(
-        `SELECT encrypted_access_token FROM public.whatsapp_wabas
-         WHERE id = $1 AND account_id = $2 LIMIT 1`,
-        [wabaRefId, accountId]
+      const { rows: wabaRows } = await withTenantTransaction({ accountId, userId }, (client) =>
+        client.query<{ encrypted_access_token: string | null }>(
+          `SELECT encrypted_access_token FROM public.whatsapp_wabas
+           WHERE id = $1 AND account_id = $2 LIMIT 1`,
+          [wabaRefId, accountId]
+        )
       );
       if (wabaRows[0]?.encrypted_access_token) {
         effectiveToken = decrypt(wabaRows[0].encrypted_access_token);

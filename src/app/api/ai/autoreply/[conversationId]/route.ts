@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { withTenantTransaction } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -34,46 +34,34 @@ export async function POST(request: Request, { params }: Params) {
     const paused = body.paused as boolean;
     const assignToMe = body.assign_to_me === true;
 
-    let convRows: Array<{ id: string; whatsapp_config_id?: string | null }>;
-    try {
-      const res = await query<{ id: string; whatsapp_config_id?: string | null }>(
+    const txResult = await withTenantTransaction({ accountId, userId }, async (client) => {
+      const res = await client.query<{ id: string; whatsapp_config_id?: string | null }>(
         `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
         [conversationId, accountId]
       );
-      convRows = res.rows;
-    } catch (convErr) {
-      console.error('[ai/autoreply] conversation lookup error:', convErr);
-      return NextResponse.json(
-        { error: t('common.failedToLoadConversation') },
-        { status: 500 }
-      );
-    }
-    if (convRows.length === 0) {
-      return NextResponse.json(
-        { error: t('common.conversationNotFound') },
-        { status: 404 }
-      );
-    }
-    if (convRows[0].whatsapp_config_id && !isAdminRole(role)) {
-      await assertUserCanAccessConnection({
-        accountId,
-        userId,
-        role,
-        whatsappConfigId: convRows[0].whatsapp_config_id,
-      });
-    }
+      if (res.rows.length === 0) {
+        return 'NOT_FOUND' as const;
+      }
+      if (res.rows[0].whatsapp_config_id && !isAdminRole(role)) {
+        await assertUserCanAccessConnection({
+          accountId,
+          userId,
+          role,
+          whatsappConfigId: res.rows[0].whatsapp_config_id,
+          client,
+        });
+      }
 
-    try {
       if (paused) {
         if (assignToMe) {
-          await query(
+          await client.query(
             `UPDATE public.conversations
              SET ai_autoreply_disabled = true, assigned_agent_id = $3, updated_at = now()
              WHERE id = $1 AND account_id = $2`,
             [conversationId, accountId, userId]
           );
         } else {
-          await query(
+          await client.query(
             `UPDATE public.conversations
              SET ai_autoreply_disabled = true, updated_at = now()
              WHERE id = $1 AND account_id = $2`,
@@ -81,7 +69,7 @@ export async function POST(request: Request, { params }: Params) {
           );
         }
       } else {
-        await query(
+        await client.query(
           `UPDATE public.conversations
            SET ai_autoreply_disabled = false,
                assigned_agent_id = NULL,
@@ -92,11 +80,13 @@ export async function POST(request: Request, { params }: Params) {
           [conversationId, accountId]
         );
       }
-    } catch (upErr) {
-      console.error('[ai/autoreply] update error:', upErr);
+      return 'OK' as const;
+    });
+
+    if (txResult === 'NOT_FOUND') {
       return NextResponse.json(
-        { error: t('ai.updateConversationFailed') },
-        { status: 500 }
+        { error: t('common.conversationNotFound') },
+        { status: 404 }
       );
     }
 

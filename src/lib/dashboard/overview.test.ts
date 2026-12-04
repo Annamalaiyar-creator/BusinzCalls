@@ -6,6 +6,10 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/db/pool', () => ({
   query: h.query,
+  withTenantTransaction: vi.fn(
+    async (_ctx: unknown, fn: (c: { query: typeof h.query }) => unknown) =>
+      fn({ query: h.query })
+  ),
 }));
 import {
   bucketDate,

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { withTenantTransaction } from '@/lib/db/pool';
 import {
   assertUserCanAccessConnection,
   isAdminRole,
@@ -14,34 +14,42 @@ export async function GET(
     const { accountId, userId, role } = await getCurrentAccount();
     const { id } = await context.params;
 
-    const { rows } = await query<{ whatsapp_config_id?: string | null } & Record<string, unknown>>(
-      `SELECT c.*,
-         CASE WHEN ct.id IS NOT NULL THEN row_to_json(ct.*) ELSE NULL END AS contact,
-         CASE WHEN pr.id IS NOT NULL THEN row_to_json(pr.*) ELSE NULL END AS assignee,
-         wc.display_name AS whatsapp_account_name,
-         wc.display_phone_number AS whatsapp_display_phone
-       FROM public.conversations c
-       LEFT JOIN public.contacts ct ON ct.id = c.contact_id
-       LEFT JOIN public.profiles pr ON pr.user_id = c.assigned_agent_id AND pr.account_id = c.account_id
-       LEFT JOIN public.whatsapp_config wc ON wc.id = c.whatsapp_config_id
-       WHERE c.id = $1 AND c.account_id = $2
-       LIMIT 1`,
-      [id, accountId]
-    );
+    const conversation = await withTenantTransaction({ accountId, userId }, async (client) => {
+      const { rows } = await client.query<{ whatsapp_config_id?: string | null } & Record<string, unknown>>(
+        `SELECT c.*,
+           CASE WHEN ct.id IS NOT NULL THEN row_to_json(ct.*) ELSE NULL END AS contact,
+           CASE WHEN pr.id IS NOT NULL THEN row_to_json(pr.*) ELSE NULL END AS assignee,
+           wc.display_name AS whatsapp_account_name,
+           wc.display_phone_number AS whatsapp_display_phone
+         FROM public.conversations c
+         LEFT JOIN public.contacts ct ON ct.id = c.contact_id
+         LEFT JOIN public.profiles pr ON pr.user_id = c.assigned_agent_id AND pr.account_id = c.account_id
+         LEFT JOIN public.whatsapp_config wc ON wc.id = c.whatsapp_config_id
+         WHERE c.id = $1 AND c.account_id = $2
+         LIMIT 1`,
+        [id, accountId]
+      );
 
-    if (!rows[0]) {
+      if (!rows[0]) {
+        return null;
+      }
+      if (rows[0].whatsapp_config_id && !isAdminRole(role)) {
+        await assertUserCanAccessConnection({
+          accountId,
+          userId,
+          role,
+          whatsappConfigId: rows[0].whatsapp_config_id,
+          client,
+        });
+      }
+      return rows[0];
+    });
+
+    if (!conversation) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
     }
-    if (rows[0].whatsapp_config_id && !isAdminRole(role)) {
-      await assertUserCanAccessConnection({
-        accountId,
-        userId,
-        role,
-        whatsappConfigId: rows[0].whatsapp_config_id,
-      });
-    }
 
-    return NextResponse.json({ conversation: rows[0] });
+    return NextResponse.json({ conversation });
   } catch (error) {
     return toErrorResponse(error);
   }
@@ -52,7 +60,7 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId } = await requireRole('agent');
+    const { accountId, userId, role } = await requireRole('agent');
     const { id } = await context.params;
     const body = (await request.json().catch(() => null)) as Record<
       string,
@@ -84,20 +92,40 @@ export async function PATCH(
       return NextResponse.json({ error: 'No fields to update' }, { status: 400 });
     }
 
-    params.push(id, accountId);
-    const res = await query(
-      `UPDATE public.conversations
-       SET ${sets.join(', ')}, updated_at = now()
-       WHERE id = $${params.length - 1} AND account_id = $${params.length}
-       RETURNING *`,
-      params
-    );
+    const updated = await withTenantTransaction({ accountId, userId }, async (client) => {
+      const convRes = await client.query<{ id: string; whatsapp_config_id: string | null }>(
+        `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [id, accountId]
+      );
+      if (!convRes.rows[0]) {
+        return null;
+      }
+      if (convRes.rows[0].whatsapp_config_id && !isAdminRole(role)) {
+        await assertUserCanAccessConnection({
+          accountId,
+          userId,
+          role,
+          whatsappConfigId: convRes.rows[0].whatsapp_config_id,
+          client,
+        });
+      }
 
-    if (!res.rowCount) {
+      params.push(id, accountId);
+      const res = await client.query(
+        `UPDATE public.conversations
+         SET ${sets.join(', ')}, updated_at = now()
+         WHERE id = $${params.length - 1} AND account_id = $${params.length}
+         RETURNING *`,
+        params
+      );
+      return res.rows[0] ?? null;
+    });
+
+    if (!updated) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ conversation: res.rows[0] });
+    return NextResponse.json({ conversation: updated });
   } catch (error) {
     return toErrorResponse(error);
   }

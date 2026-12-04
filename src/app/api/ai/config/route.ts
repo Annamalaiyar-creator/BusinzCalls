@@ -22,6 +22,7 @@ import {
   type AiReplyMode,
 } from '@/lib/ai/reply-eligibility';
 import { getT } from '@/lib/i18n/translate';
+import { assertUserCanAccessConnection } from '@/lib/whatsapp/connections';
 
 const t = getT('Api');
 
@@ -38,9 +39,18 @@ function bad(message: string) {
  */
 export async function GET(request: Request) {
   try {
-    const { accountId } = await getCurrentAccount();
+    const { accountId, userId, role } = await getCurrentAccount();
     const { searchParams } = new URL(request.url);
     const whatsappConfigId = searchParams.get('whatsapp_config_id')?.trim() || null;
+
+    if (whatsappConfigId) {
+      await assertUserCanAccessConnection({
+        accountId,
+        userId,
+        role,
+        whatsappConfigId,
+      });
+    }
 
     let data: Record<string, unknown> | undefined;
     try {

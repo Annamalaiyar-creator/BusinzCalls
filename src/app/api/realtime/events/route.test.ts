@@ -14,6 +14,14 @@ vi.mock('@/lib/db', () => ({
   query: (...args: unknown[]) => mockQuery(...args),
 }));
 
+vi.mock('@/lib/db/pool', () => ({
+  query: (...args: unknown[]) => mockQuery(...args),
+  withTenantTransaction: async (
+    _ctx: unknown,
+    fn: (c: { query: (...args: unknown[]) => unknown }) => unknown
+  ) => fn({ query: (...args: unknown[]) => mockQuery(...args) }),
+}));
+
 vi.mock('@/lib/auth/session', () => ({
   SESSION_COOKIE_NAME: 'bc_session',
   getActiveNativeSession: (...args: unknown[]) => mockGetActiveNativeSession(...args),

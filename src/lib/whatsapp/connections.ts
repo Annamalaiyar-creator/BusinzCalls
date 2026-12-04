@@ -1,7 +1,17 @@
-import { query } from '@/lib/db/pool';
+import type { PoolClient } from 'pg';
+import { withTenantTransaction } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { verifyPhoneNumber } from '@/lib/whatsapp/meta-api';
 import type { AccountRole } from '@/lib/auth/roles';
+
+async function runWithTenant<T>(
+  ctx: { accountId: string; userId?: string | null },
+  client: PoolClient | undefined,
+  fn: (c: PoolClient) => Promise<T>
+): Promise<T> {
+  if (client) return fn(client);
+  return withTenantTransaction(ctx, fn);
+}
 
 export interface SafeWhatsAppConnection {
   id: string;
@@ -63,8 +73,9 @@ export async function listAuthorizedConnections(params: {
   accountId: string;
   userId: string;
   role: AccountRole | string;
+  client?: PoolClient;
 }): Promise<SafeWhatsAppConnection[]> {
-  const { accountId, userId, role } = params;
+  const { accountId, userId, role, client } = params;
   const admin = isAdminRole(role);
 
   const sql = admin
@@ -103,18 +114,17 @@ export async function listAuthorizedConnections(params: {
               wc.last_activity_at::text, wc.connected_at::text,
               wc.registered_at::text, wc.subscribed_apps_at::text,
               wc.last_registration_error, wc.created_at::text, wc.updated_at::text,
-              ARRAY[$2]::TEXT[] AS assigned_agent_ids,
+              ARRAY[$2::text] AS assigned_agent_ids,
               (SELECT ac.reply_mode FROM public.ai_configs ac
                WHERE ac.whatsapp_config_id = wc.id LIMIT 1) AS ai_reply_mode
        FROM public.whatsapp_config wc
        JOIN public.whatsapp_account_assignments waa
          ON waa.whatsapp_config_id = wc.id AND waa.account_id = wc.account_id
-       WHERE wc.account_id = $1 AND waa.user_id = $2
+       WHERE wc.account_id = $1 AND waa.user_id = $2::uuid
        ORDER BY wc.is_default DESC, wc.created_at ASC`;
 
-  const { rows } = await query<SafeWhatsAppConnection>(
-    sql,
-    admin ? [accountId] : [accountId, userId]
+  const { rows } = await runWithTenant({ accountId, userId }, client, (c) =>
+    c.query<SafeWhatsAppConnection>(sql, admin ? [accountId] : [accountId, userId])
   );
 
   // Lazily sync verified display_phone_number from Meta when missing.
@@ -126,9 +136,11 @@ export async function listAuthorizedConnections(params: {
       await Promise.all(
         missing.map(async (conn) => {
           try {
-            const tokRes = await query<{ access_token: string }>(
-              `SELECT access_token FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
-              [conn.id, accountId]
+            const tokRes = await runWithTenant({ accountId, userId }, client, (c) =>
+              c.query<{ access_token: string }>(
+                `SELECT access_token FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
+                [conn.id, accountId]
+              )
             );
             const enc = tokRes.rows[0]?.access_token;
             if (!enc) return;
@@ -143,13 +155,15 @@ export async function listAuthorizedConnections(params: {
                 ? meta.verified_name.trim()
                 : null;
             if (verifiedPhone || verifiedName) {
-              await query(
-                `UPDATE public.whatsapp_config
-                 SET display_phone_number = COALESCE(display_phone_number, $2),
-                     display_name = COALESCE(display_name, $3),
-                     updated_at = now()
-                 WHERE id = $1 AND account_id = $4`,
-                [conn.id, verifiedPhone, verifiedName, accountId]
+              await runWithTenant({ accountId, userId }, client, (c) =>
+                c.query(
+                  `UPDATE public.whatsapp_config
+                   SET display_phone_number = COALESCE(display_phone_number, $2),
+                       display_name = COALESCE(display_name, $3),
+                       updated_at = now()
+                   WHERE id = $1 AND account_id = $4`,
+                  [conn.id, verifiedPhone, verifiedName, accountId]
+                )
               );
               if (verifiedPhone) conn.display_phone_number = verifiedPhone;
               if (verifiedName) conn.display_name = verifiedName;
@@ -170,34 +184,37 @@ export async function assertUserCanAccessConnection(params: {
   userId: string;
   role: AccountRole | string;
   whatsappConfigId: string;
+  client?: PoolClient;
 }): Promise<void> {
-  const { accountId, userId, role, whatsappConfigId } = params;
-  const { rows: existsRows } = await query<{ id: string }>(
-    `SELECT id FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
-    [whatsappConfigId, accountId]
-  );
-  if (existsRows.length === 0) {
-    throw new ConnectionAccessError(
-      'connection_not_found',
-      'WhatsApp connection not found for this workspace.',
-      404
+  const { accountId, userId, role, whatsappConfigId, client } = params;
+  await runWithTenant({ accountId, userId }, client, async (c) => {
+    const { rows: existsRows } = await c.query<{ id: string }>(
+      `SELECT id FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      [whatsappConfigId, accountId]
     );
-  }
-  if (isAdminRole(role)) return;
+    if (existsRows.length === 0) {
+      throw new ConnectionAccessError(
+        'connection_not_found',
+        'WhatsApp connection not found for this workspace.',
+        404
+      );
+    }
+    if (isAdminRole(role)) return;
 
-  const { rows: assignRows } = await query<{ id: string }>(
-    `SELECT id FROM public.whatsapp_account_assignments
-     WHERE account_id = $1 AND whatsapp_config_id = $2 AND user_id = $3
-     LIMIT 1`,
-    [accountId, whatsappConfigId, userId]
-  );
-  if (assignRows.length === 0) {
-    throw new ConnectionAccessError(
-      'connection_forbidden',
-      'You do not have permission to access this WhatsApp account.',
-      403
+    const { rows: assignRows } = await c.query<{ id: string }>(
+      `SELECT id FROM public.whatsapp_account_assignments
+       WHERE account_id = $1 AND whatsapp_config_id = $2 AND user_id = $3
+       LIMIT 1`,
+      [accountId, whatsappConfigId, userId]
     );
-  }
+    if (assignRows.length === 0) {
+      throw new ConnectionAccessError(
+        'connection_forbidden',
+        'You do not have permission to access this WhatsApp account.',
+        403
+      );
+    }
+  });
 }
 
 /**
@@ -211,94 +228,98 @@ export async function resolveConnectionForSend(params: {
   conversationId?: string | null;
   userId?: string | null;
   role?: AccountRole | string | null;
+  client?: PoolClient;
 }): Promise<ResolvedSendConnection> {
-  const { accountId, requestedConfigId, conversationId, userId, role } = params;
+  const { accountId, requestedConfigId, conversationId, userId, role, client } = params;
 
-  let targetConfigId = requestedConfigId ?? null;
-  if (!targetConfigId && conversationId) {
-    const { rows: convRows } = await query<{ whatsapp_config_id: string | null }>(
-      `SELECT whatsapp_config_id FROM public.conversations
-       WHERE id = $1 AND account_id = $2
-       LIMIT 1`,
-      [conversationId, accountId]
-    );
-    targetConfigId = convRows[0]?.whatsapp_config_id ?? null;
-  }
-
-  let row: {
-    id: string;
-    account_id: string;
-    phone_number_id: string;
-    waba_id: string | null;
-    access_token: string;
-    display_name: string | null;
-    display_phone_number: string | null;
-    is_active: boolean;
-  } | undefined;
-
-  if (targetConfigId) {
-    const { rows } = await query<typeof row & object>(
-      `SELECT id, account_id, phone_number_id, waba_id, access_token,
-              display_name, display_phone_number, COALESCE(is_active, true) AS is_active
-       FROM public.whatsapp_config
-       WHERE id = $1 AND account_id = $2
-       LIMIT 1`,
-      [targetConfigId, accountId]
-    );
-    row = rows[0];
-    if (!row) {
-      throw new ConnectionAccessError(
-        'connection_not_found',
-        'WhatsApp connection not found for this conversation or request.',
-        404
+  return runWithTenant({ accountId, userId }, client, async (c) => {
+    let targetConfigId = requestedConfigId ?? null;
+    if (!targetConfigId && conversationId) {
+      const { rows: convRows } = await c.query<{ whatsapp_config_id: string | null }>(
+        `SELECT whatsapp_config_id FROM public.conversations
+         WHERE id = $1 AND account_id = $2
+         LIMIT 1`,
+        [conversationId, accountId]
       );
+      targetConfigId = convRows[0]?.whatsapp_config_id ?? null;
     }
-    if (!row.is_active) {
-      throw new ConnectionAccessError(
-        'connection_disabled',
-        'This WhatsApp connection is currently disabled.',
-        403
-      );
-    }
-  } else {
-    const { rows } = await query<typeof row & object>(
-      `SELECT id, account_id, phone_number_id, waba_id, access_token,
-              display_name, display_phone_number, COALESCE(is_active, true) AS is_active
-       FROM public.whatsapp_config
-       WHERE account_id = $1 AND COALESCE(is_active, true) = true
-       ORDER BY is_default DESC, created_at ASC
-       LIMIT 1`,
-      [accountId]
-    );
-    row = rows[0];
-    if (!row) {
-      throw new ConnectionAccessError(
-        'whatsapp_not_configured',
-        'No active WhatsApp connection is configured for this workspace.',
-        400
-      );
-    }
-  }
 
-  if (userId && role && !isAdminRole(role)) {
-    await assertUserCanAccessConnection({
-      accountId,
-      userId,
-      role,
-      whatsappConfigId: row.id,
-    });
-  }
+    let row: {
+      id: string;
+      account_id: string;
+      phone_number_id: string;
+      waba_id: string | null;
+      access_token: string;
+      display_name: string | null;
+      display_phone_number: string | null;
+      is_active: boolean;
+    } | undefined;
 
-  return {
-    id: row.id,
-    accountId: row.account_id,
-    phoneNumberId: row.phone_number_id,
-    wabaId: row.waba_id,
-    accessToken: decrypt(row.access_token),
-    displayName: row.display_name,
-    displayPhoneNumber: row.display_phone_number,
-    isActive: row.is_active,
-  };
+    if (targetConfigId) {
+      const { rows } = await c.query<typeof row & object>(
+        `SELECT id, account_id, phone_number_id, waba_id, access_token,
+                display_name, display_phone_number, COALESCE(is_active, true) AS is_active
+         FROM public.whatsapp_config
+         WHERE id = $1 AND account_id = $2
+         LIMIT 1`,
+        [targetConfigId, accountId]
+      );
+      row = rows[0];
+      if (!row) {
+        throw new ConnectionAccessError(
+          'connection_not_found',
+          'WhatsApp connection not found for this conversation or request.',
+          404
+        );
+      }
+      if (!row.is_active) {
+        throw new ConnectionAccessError(
+          'connection_disabled',
+          'This WhatsApp connection is currently disabled.',
+          403
+        );
+      }
+    } else {
+      const { rows } = await c.query<typeof row & object>(
+        `SELECT id, account_id, phone_number_id, waba_id, access_token,
+                display_name, display_phone_number, COALESCE(is_active, true) AS is_active
+         FROM public.whatsapp_config
+         WHERE account_id = $1 AND COALESCE(is_active, true) = true
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [accountId]
+      );
+      row = rows[0];
+      if (!row) {
+        throw new ConnectionAccessError(
+          'whatsapp_not_configured',
+          'No active WhatsApp connection is configured for this workspace.',
+          400
+        );
+      }
+    }
+
+    if (userId && role && !isAdminRole(role)) {
+      await assertUserCanAccessConnection({
+        accountId,
+        userId,
+        role,
+        whatsappConfigId: row.id,
+        client: c,
+      });
+    }
+
+    return {
+      id: row.id,
+      accountId: row.account_id,
+      phoneNumberId: row.phone_number_id,
+      wabaId: row.waba_id,
+      accessToken: decrypt(row.access_token),
+      displayName: row.display_name,
+      displayPhoneNumber: row.display_phone_number,
+      isActive: row.is_active,
+    };
+  });
 }
 
 export async function recordConnectionAudit(params: {
@@ -307,19 +328,25 @@ export async function recordConnectionAudit(params: {
   actorUserId?: string | null;
   action: string;
   details?: Record<string, unknown>;
+  client?: PoolClient;
 }): Promise<void> {
   try {
-    await query(
-      `INSERT INTO public.whatsapp_config_audit_logs (
-         account_id, whatsapp_config_id, actor_user_id, action, details
-       ) VALUES ($1, $2, $3, $4, $5::jsonb)`,
-      [
-        params.accountId,
-        params.whatsappConfigId ?? null,
-        params.actorUserId ?? null,
-        params.action,
-        JSON.stringify(params.details ?? {}),
-      ]
+    await runWithTenant(
+      { accountId: params.accountId, userId: params.actorUserId ?? null },
+      params.client,
+      (c) =>
+        c.query(
+          `INSERT INTO public.whatsapp_config_audit_logs (
+             account_id, whatsapp_config_id, actor_user_id, action, details
+           ) VALUES ($1, $2, $3, $4, $5::jsonb)`,
+          [
+            params.accountId,
+            params.whatsappConfigId ?? null,
+            params.actorUserId ?? null,
+            params.action,
+            JSON.stringify(params.details ?? {}),
+          ]
+        )
     );
   } catch (err) {
     console.warn('[wa-audit] failed:', err instanceof Error ? err.message : err);

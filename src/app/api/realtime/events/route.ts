@@ -1,6 +1,6 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db';
+import { withTenantTransaction } from '@/lib/db/pool';
 import {
   getActiveNativeSession,
   SESSION_COOKIE_NAME,
@@ -35,11 +35,15 @@ export async function GET(request: Request) {
       return;
     }
     try {
-      const { rows: assignRows } = await query<{ whatsapp_config_id: string }>(
-        `SELECT whatsapp_config_id
-         FROM public.whatsapp_account_assignments
-         WHERE account_id = $1 AND user_id = $2`,
-        [session.accountId, session.userId]
+      const { rows: assignRows } = await withTenantTransaction(
+        { accountId: session.accountId, userId: session.userId },
+        (client) =>
+          client.query<{ whatsapp_config_id: string }>(
+            `SELECT whatsapp_config_id
+             FROM public.whatsapp_account_assignments
+             WHERE account_id = $1 AND user_id = $2`,
+            [session.accountId, session.userId]
+          )
       );
       allowedWaIds = new Set(assignRows.map((r) => r.whatsapp_config_id));
     } catch {
@@ -79,30 +83,35 @@ export async function GET(request: Request) {
   let resyncRequired = false;
   if (typeof sinceSeq === 'number' && Number.isFinite(sinceSeq) && sinceSeq > 0) {
     try {
-      const minRes = await query<{ min_seq: string | null }>(
-        `SELECT MIN(seq)::text AS min_seq
-         FROM public.realtime_events
-         WHERE account_id = $1`,
-        [session.accountId]
-      );
-      const minSeq = minRes.rows[0]?.min_seq ? Number(minRes.rows[0].min_seq) : null;
-      if (minSeq !== null && sinceSeq + 1 < minSeq) {
-        resyncRequired = true;
-      } else {
-        const replayRes = await query<{ payload: NativeRealtimeEvent }>(
-          `SELECT payload
-           FROM public.realtime_events
-           WHERE account_id = $1 AND seq > $2
-           ORDER BY seq ASC
-           LIMIT $3`,
-          [session.accountId, sinceSeq, DURABLE_REPLAY_LIMIT + 1]
-        );
-        if (replayRes.rows.length > DURABLE_REPLAY_LIMIT) {
-          resyncRequired = true;
-        } else {
-          durableEvents = replayRes.rows.map((r) => r.payload);
+      await withTenantTransaction(
+        { accountId: session.accountId, userId: session.userId },
+        async (client) => {
+          const minRes = await client.query<{ min_seq: string | null }>(
+            `SELECT MIN(seq)::text AS min_seq
+             FROM public.realtime_events
+             WHERE account_id = $1`,
+            [session.accountId]
+          );
+          const minSeq = minRes.rows[0]?.min_seq ? Number(minRes.rows[0].min_seq) : null;
+          if (minSeq !== null && sinceSeq + 1 < minSeq) {
+            resyncRequired = true;
+          } else {
+            const replayRes = await client.query<{ payload: NativeRealtimeEvent }>(
+              `SELECT payload
+               FROM public.realtime_events
+               WHERE account_id = $1 AND seq > $2
+               ORDER BY seq ASC
+               LIMIT $3`,
+              [session.accountId, sinceSeq, DURABLE_REPLAY_LIMIT + 1]
+            );
+            if (replayRes.rows.length > DURABLE_REPLAY_LIMIT) {
+              resyncRequired = true;
+            } else {
+              durableEvents = replayRes.rows.map((r) => r.payload);
+            }
+          }
         }
-      }
+      );
     } catch {
       // Fallback to in-memory buffer / resync signal if table isn't present yet
     }
