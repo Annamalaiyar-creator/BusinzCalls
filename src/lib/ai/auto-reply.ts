@@ -267,6 +267,7 @@ export async function dispatchInboundToAiReply(
     // Atomic incoming-message claim BEFORE invoking AI or Meta typing indicator.
     const claim = await claimIncomingAiReplyLog({
       accountId,
+      userId: configOwnerUserId,
       conversationId,
       contactId,
       incomingMessageId: inboundMessageId,
@@ -274,6 +275,12 @@ export async function dispatchInboundToAiReply(
       model: logModel,
     });
     if (!claim.claimed) {
+      if (claim.reason === 'claim_error') {
+        console.error(
+          '[ai auto-reply] aborting reply because atomic claim failed (fail-closed).'
+        );
+        return;
+      }
       await recordAiReplyLog({
         accountId,
         conversationId,

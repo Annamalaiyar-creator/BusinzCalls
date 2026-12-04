@@ -36,6 +36,12 @@ vi.mock('@/lib/whatsapp/meta-api', () => ({
 }));
 vi.mock('@/lib/db/pool', () => ({
   query: h.query,
+  withTenantTransaction: vi.fn(
+    async (
+      _ctx: { accountId: string; userId?: string | null },
+      fn: (client: { query: typeof h.query }) => Promise<unknown>
+    ) => fn({ query: h.query })
+  ),
 }));
 
 import { dispatchInboundToAiReply } from './auto-reply';
