@@ -46,19 +46,19 @@ export const EXCLUDED_SUPABASE_ARTIFACTS = [
 
 export const TABLE_MIGRATION_ORDER: TableMappingSpec[] = [
   {
-    sourceSchema: 'public',
-    sourceTable: 'accounts',
-    targetTable: 'accounts',
-    conflictTarget: 'id',
-    required: true,
-  },
-  {
     sourceSchema: 'auth',
     sourceTable: 'users',
     targetTable: 'users',
     conflictTarget: 'id',
     required: true,
     notes: 'Maps id, email, created_at, updated_at; marks legacy bcrypt hashes as !RESET_REQUIRED and issues hashed reset tokens.',
+  },
+  {
+    sourceSchema: 'public',
+    sourceTable: 'accounts',
+    targetTable: 'accounts',
+    conflictTarget: 'id',
+    required: true,
   },
   {
     sourceSchema: 'public',

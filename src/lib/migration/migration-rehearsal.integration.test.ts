@@ -104,6 +104,7 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
       CREATE TABLE public.accounts (
         id UUID PRIMARY KEY,
         name TEXT NOT NULL,
+        owner_user_id UUID,
         default_currency TEXT NOT NULL DEFAULT 'USD',
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -194,8 +195,8 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
     const msgId = '55555555-5555-4555-8555-555555555555';
 
     await srcPool.query(
-      "INSERT INTO public.accounts (id, name) VALUES ($1, 'Rehearsal Co')",
-      [accId]
+      "INSERT INTO public.accounts (id, name, owner_user_id) VALUES ($1, 'Rehearsal Co', $2)",
+      [accId, userId]
     );
     await srcPool.query(
       "INSERT INTO auth.users (id, email, encrypted_password) VALUES ($1, 'admin@rehearsal.test', '$2a$10$legacybcryptplaceholderhash')",
