@@ -27,8 +27,13 @@ export async function GET(request: Request) {
   const rawSince = lastEventHeader ?? sinceParam;
   const sinceSeq = rawSince !== null && rawSince !== '' ? Number(rawSince) : undefined;
 
+  let currentRole = session.role;
   let allowedWaIds: Set<string> | null = null;
-  if (session.role === 'agent') {
+  const refreshAllowedWaIds = async () => {
+    if (currentRole !== 'agent') {
+      allowedWaIds = null;
+      return;
+    }
     try {
       const { rows: assignRows } = await query<{ whatsapp_config_id: string }>(
         `SELECT whatsapp_config_id
@@ -40,12 +45,26 @@ export async function GET(request: Request) {
     } catch {
       allowedWaIds = new Set();
     }
-  }
+  };
+  await refreshAllowedWaIds();
 
   const isEventAllowedForUser = (evt: NativeRealtimeEvent): boolean => {
+    if (evt.table === 'whatsapp_account_assignments') {
+      const targetUserId =
+        (evt.new?.user_id as string | undefined) ??
+        (evt.old?.user_id as string | undefined);
+      if (targetUserId === session.userId) {
+        void refreshAllowedWaIds();
+      }
+      return currentRole !== 'agent';
+    }
     if (!allowedWaIds) return true;
-    if (evt.table !== 'conversations' && evt.table !== 'messages') {
-      return true;
+    if (evt.table === 'whatsapp_config') {
+      const cfgId =
+        (evt.new?.id as string | undefined) ??
+        (evt.old?.id as string | undefined) ??
+        null;
+      return cfgId ? allowedWaIds.has(cfgId) : false;
     }
     const waId =
       (evt.new?.whatsapp_config_id as string | undefined) ??
@@ -149,6 +168,8 @@ export async function GET(request: Request) {
             } catch {}
             return;
           }
+          currentRole = active.role;
+          await refreshAllowedWaIds();
         } catch {
           // transient DB check error; keep heartbeat alive
         }

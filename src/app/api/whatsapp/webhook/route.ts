@@ -471,6 +471,7 @@ async function processWebhook(
         messaging_automation_enabled: boolean;
         mirror_inbound_media: boolean;
         is_active?: boolean;
+        waba_id?: string | null;
         meta_app_id?: string | null;
       }>;
       try {
@@ -483,11 +484,13 @@ async function processWebhook(
           messaging_automation_enabled: boolean;
           mirror_inbound_media: boolean;
           is_active?: boolean;
+          waba_id?: string | null;
           meta_app_id?: string | null;
         }>(
           `SELECT id, account_id, user_id, access_token, dry_run_mode,
                   messaging_automation_enabled, mirror_inbound_media,
                   COALESCE(is_active, true) AS is_active,
+                  waba_id,
                   meta_app_id
            FROM public.whatsapp_config
            WHERE phone_number_id = $1`,
@@ -532,6 +535,13 @@ async function processWebhook(
       }
 
       const config = configRows[0];
+
+      if (entry.id && config.waba_id && entry.id !== config.waba_id) {
+        console.warn(
+          `[webhook] rejected message for phone_number_id ${phoneNumberId}: entry WABA ${entry.id} does not match configured waba_id ${config.waba_id}`
+        );
+        continue;
+      }
 
       if (
         config.meta_app_id &&
