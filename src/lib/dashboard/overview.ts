@@ -1,28 +1,5 @@
 import { query } from '@/lib/db/pool';
-import {
-  DEFAULT_OVERVIEW_RANGE,
-  OVERVIEW_RANGES,
-  browserTimeZone,
-  isOverviewRange,
-  needsSetup,
-  parseOverviewRange,
-  type DashboardOverview,
-  type FailedMessage,
-  type LatestBroadcast,
-  type OverviewAttention,
-  type OverviewCampaigns,
-  type OverviewKpis,
-  type OverviewPipeline,
-  type OverviewRange,
-  type OverviewReplies,
-  type OverviewSetup,
-  type OverviewVolume,
-  type PipelineStageStat,
-  type PipelineStats,
-  type QueueItem,
-  type SeriesPoint,
-  type TeamMemberStat,
-} from './overview-utils';
+import type { DashboardOverview, OverviewRange } from './overview-utils';
 
 export {
   DEFAULT_OVERVIEW_RANGE,
@@ -68,14 +45,17 @@ export {
 export async function loadOverview(
   accountId: string,
   days: OverviewRange,
-  _timeZone: string
+  timeZone: string
 ): Promise<DashboardOverview> {
-  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
-  const prevCutoff = new Date(Date.now() - days * 2 * 86_400_000).toISOString();
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
+  const prevCutoff = new Date(
+    now.getTime() - days * 2 * 86_400_000
+  ).toISOString();
 
   const [acctRes, convRes, kpiRes, setupRes] = await Promise.all([
-    query<{ reply_target_minutes: number; default_currency: string }>(
-      `SELECT reply_target_minutes, default_currency FROM public.accounts WHERE id = $1 LIMIT 1`,
+    query<{ reply_target_minutes: number }>(
+      `SELECT reply_target_minutes FROM public.accounts WHERE id = $1 LIMIT 1`,
       [accountId]
     ),
     query<{
@@ -129,9 +109,14 @@ export async function loadOverview(
   const setup = setupRes.rows[0];
 
   return {
+    generatedAt: now.toISOString(),
+    timeZone: timeZone || 'UTC',
     days,
+    unit: days === 1 ? 'hour' : 'day',
+    periodStart: cutoff,
+    previousStart: prevCutoff,
+    previousEnd: cutoff,
     replyTargetMinutes: acct?.reply_target_minutes ?? 5,
-    defaultCurrency: acct?.default_currency ?? 'USD',
     attention: {
       waiting: Number(conv?.waiting ?? 0),
       oldestWaitingSince: conv?.oldest_waiting_since ?? null,
@@ -162,10 +147,19 @@ export async function loadOverview(
       broadcastDeliveredPrevious: 0,
       broadcastReadPrevious: 0,
     },
-    pipelines: {
+    pipeline: {
       pipelines: [],
       stages: [],
       stats: [],
+    },
+    campaigns: {
+      latestBroadcast: null,
+      automationRuns: 0,
+      automationFailed: 0,
+      flowFailed: 0,
+      topFailingFlow: null,
+      templatesApproved: 0,
+      templatesRejected: 0,
     },
     setup: {
       whatsappConnected: Boolean(setup?.has_wa),
@@ -174,7 +168,7 @@ export async function loadOverview(
       hasConversations: Boolean(setup?.has_convs),
       memberCount: Number(setup?.member_count ?? 1),
     },
-  } as unknown as DashboardOverview;
+  };
 }
 
 

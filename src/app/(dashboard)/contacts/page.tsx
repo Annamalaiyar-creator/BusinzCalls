@@ -56,14 +56,7 @@ import { CustomFieldsManager } from '@/components/contacts/custom-fields-manager
 import { useCan } from '@/hooks/use-can';
 import { GatedButton } from '@/components/ui/gated-button';
 import { useLocale, useTranslations } from 'next-intl';
-import {
-  contactSearchFilter,
-  contactSearchPattern,
-} from '@/lib/contacts/search-filter';
-import {
-  pageAfterRangeError,
-  pageAfterShrink,
-} from '@/lib/contacts/page-bounds';
+import { pageAfterShrink } from '@/lib/contacts/page-bounds';
 
 const PAGE_SIZE = 25;
 

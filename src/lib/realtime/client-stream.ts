@@ -14,15 +14,18 @@ export interface ClientRealtimeEvent {
 
 type TableListener = (event: ClientRealtimeEvent) => void;
 type ConnectionListener = (connected: boolean) => void;
+type ResyncListener = () => void;
 
 class NativeRealtimeClient {
   private source: EventSource | null = null;
   private listenersByTable = new Map<string, Set<TableListener>>();
   private connectionListeners = new Set<ConnectionListener>();
+  private resyncListeners = new Set<ResyncListener>();
   private seenSeqs = new Set<number>();
   private seenOrder: number[] = [];
   private lastSeq = 0;
   private connected = false;
+  private authRevoked = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1000;
 
@@ -65,6 +68,13 @@ class NativeRealtimeClient {
     };
   }
 
+  subscribeResync(listener: ResyncListener): () => void {
+    this.resyncListeners.add(listener);
+    return () => {
+      this.resyncListeners.delete(listener);
+    };
+  }
+
   private setConnected(val: boolean) {
     if (this.connected === val) return;
     this.connected = val;
@@ -77,7 +87,7 @@ class NativeRealtimeClient {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
       return;
     }
-    if (this.source || this.totalListeners === 0) return;
+    if (this.authRevoked || this.source || this.totalListeners === 0) return;
 
     const url =
       this.lastSeq > 0
@@ -90,6 +100,21 @@ class NativeRealtimeClient {
     es.addEventListener('connected', () => {
       this.backoffMs = 1000;
       this.setConnected(true);
+    });
+
+    es.addEventListener('auth_revoked', () => {
+      this.authRevoked = true;
+      this.disconnect();
+    });
+
+    es.addEventListener('resync_required', () => {
+      for (const fn of this.resyncListeners) {
+        try {
+          fn();
+        } catch {
+          // isolate resync errors
+        }
+      }
     });
 
     es.addEventListener('db_change', (msg) => {

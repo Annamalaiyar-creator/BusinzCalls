@@ -1,14 +1,22 @@
+import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
-import { getActiveNativeSession } from '@/lib/auth/session';
+import { query } from '@/lib/db';
+import {
+  getActiveNativeSession,
+  SESSION_COOKIE_NAME,
+} from '@/lib/auth/session';
 import { getRealtimeBroker, type NativeRealtimeEvent } from '@/lib/realtime/broker';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const HEARTBEAT_MS = 15_000;
+const DURABLE_REPLAY_LIMIT = 200;
 
 export async function GET(request: Request) {
-  const session = await getActiveNativeSession();
+  const cookieStore = await cookies();
+  const rawCookie = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const session = await getActiveNativeSession(rawCookie);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -18,6 +26,40 @@ export async function GET(request: Request) {
   const sinceParam = url.searchParams.get('since');
   const rawSince = lastEventHeader ?? sinceParam;
   const sinceSeq = rawSince !== null && rawSince !== '' ? Number(rawSince) : undefined;
+
+  // Durable replay from PostgreSQL when sinceSeq is provided (survives PM2 restarts & buffer overflow).
+  let durableEvents: NativeRealtimeEvent[] = [];
+  let resyncRequired = false;
+  if (typeof sinceSeq === 'number' && Number.isFinite(sinceSeq) && sinceSeq > 0) {
+    try {
+      const minRes = await query<{ min_seq: string | null }>(
+        `SELECT MIN(seq)::text AS min_seq
+         FROM public.realtime_events
+         WHERE account_id = $1`,
+        [session.accountId]
+      );
+      const minSeq = minRes.rows[0]?.min_seq ? Number(minRes.rows[0].min_seq) : null;
+      if (minSeq !== null && sinceSeq + 1 < minSeq) {
+        resyncRequired = true;
+      } else {
+        const replayRes = await query<{ payload: NativeRealtimeEvent }>(
+          `SELECT payload
+           FROM public.realtime_events
+           WHERE account_id = $1 AND seq > $2
+           ORDER BY seq ASC
+           LIMIT $3`,
+          [session.accountId, sinceSeq, DURABLE_REPLAY_LIMIT + 1]
+        );
+        if (replayRes.rows.length > DURABLE_REPLAY_LIMIT) {
+          resyncRequired = true;
+        } else {
+          durableEvents = replayRes.rows.map((r) => r.payload);
+        }
+      }
+    } catch {
+      // Fallback to in-memory buffer / resync signal if table isn't present yet
+    }
+  }
 
   const encoder = new TextEncoder();
   const broker = getRealtimeBroker();
@@ -42,7 +84,9 @@ export async function GET(request: Request) {
         (event: NativeRealtimeEvent) => {
           sendRaw(`id: ${event.seq}\nevent: db_change\ndata: ${JSON.stringify(event)}\n\n`);
         },
-        Number.isFinite(sinceSeq) ? sinceSeq : undefined
+        durableEvents.length === 0 && !resyncRequired && Number.isFinite(sinceSeq)
+          ? sinceSeq
+          : undefined
       );
 
       if (!sub.ok) {
@@ -54,7 +98,30 @@ export async function GET(request: Request) {
 
       sendRaw(`retry: 3000\nevent: connected\ndata: ${JSON.stringify({ accountId: session.accountId })}\n\n`);
 
-      heartbeat = setInterval(() => {
+      if (resyncRequired) {
+        sendRaw(`event: resync_required\ndata: ${JSON.stringify({ reason: 'gap_exceeded' })}\n\n`);
+      } else {
+        for (const evt of durableEvents) {
+          sendRaw(`id: ${evt.seq}\nevent: db_change\ndata: ${JSON.stringify(evt)}\n\n`);
+        }
+      }
+
+      heartbeat = setInterval(async () => {
+        if (closed) return;
+        try {
+          const active = await getActiveNativeSession(rawCookie);
+          if (!active || active.accountId !== session.accountId) {
+            sendRaw(`event: auth_revoked\ndata: ${JSON.stringify({ reason: 'session_invalid' })}\n\n`);
+            closed = true;
+            cleanup?.();
+            try {
+              controller.close();
+            } catch {}
+            return;
+          }
+        } catch {
+          // transient DB check error; keep heartbeat alive
+        }
         sendRaw(': heartbeat\n\n');
       }, HEARTBEAT_MS);
 
