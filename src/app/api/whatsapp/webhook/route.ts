@@ -19,7 +19,7 @@ import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
 import { reopenClosedConversation } from '@/lib/conversations/reopen';
 import { claimFirstInboundMessage } from '@/lib/conversations/first-inbound';
 import {
-  verifyMetaWebhookSignature,
+  verifyMetaWebhookSignatureWithDetails,
   verifyTokenMatches,
 } from '@/lib/whatsapp/webhook-signature';
 import { readCappedBody } from '@/lib/whatsapp/webhook-body';
@@ -295,7 +295,8 @@ export async function POST(request: Request) {
   }
   const signature = request.headers.get('x-hub-signature-256');
 
-  if (!verifyMetaWebhookSignature(rawBody, signature)) {
+  const sigCheck = verifyMetaWebhookSignatureWithDetails(rawBody, signature);
+  if (!sigCheck.valid) {
     // 401 (not 200) — we want Meta's delivery dashboard to show failures
     // loudly if a misconfiguration causes signatures to stop matching,
     // rather than silently eating events.
@@ -326,7 +327,7 @@ export async function POST(request: Request) {
   // maxDuration).
   after(async () => {
     try {
-      await processWebhook(body);
+      await processWebhook(body, sigCheck);
     } catch (error) {
       console.error('Error processing webhook:', error);
     }
@@ -370,7 +371,10 @@ function metaTimestampToIso(timestamp: string): string | null {
     : null;
 }
 
-async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
+async function processWebhook(
+  body: { entry?: WhatsAppWebhookEntry[] },
+  sigCheck?: { matchedAppIds: string[]; appSecretsConfigured: Record<string, string> }
+) {
   if (!body.entry) return;
 
   for (const entry of body.entry) {
@@ -467,6 +471,7 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
         messaging_automation_enabled: boolean;
         mirror_inbound_media: boolean;
         is_active?: boolean;
+        meta_app_id?: string | null;
       }>;
       try {
         const res = await query<{
@@ -478,10 +483,12 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           messaging_automation_enabled: boolean;
           mirror_inbound_media: boolean;
           is_active?: boolean;
+          meta_app_id?: string | null;
         }>(
           `SELECT id, account_id, user_id, access_token, dry_run_mode,
                   messaging_automation_enabled, mirror_inbound_media,
-                  COALESCE(is_active, true) AS is_active
+                  COALESCE(is_active, true) AS is_active,
+                  meta_app_id
            FROM public.whatsapp_config
            WHERE phone_number_id = $1`,
           [phoneNumberId]
@@ -525,6 +532,17 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
       }
 
       const config = configRows[0];
+
+      if (
+        config.meta_app_id &&
+        sigCheck?.appSecretsConfigured[config.meta_app_id] &&
+        !sigCheck.matchedAppIds.includes(config.meta_app_id)
+      ) {
+        console.warn(
+          `[webhook] rejected message for phone_number_id ${phoneNumberId}: signature did not match configured meta_app_id ${config.meta_app_id}`
+        );
+        continue;
+      }
 
       if (config.is_active === false) {
         await recordWebhookLog({

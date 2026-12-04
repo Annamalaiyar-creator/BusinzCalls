@@ -229,6 +229,11 @@ vi.mock('@/lib/contacts/dedupe', () => ({
 
 vi.mock('@/lib/whatsapp/webhook-signature', () => ({
   verifyMetaWebhookSignature: () => true,
+  verifyMetaWebhookSignatureWithDetails: () => ({
+    valid: true,
+    matchedAppIds: [],
+    appSecretsConfigured: {},
+  }),
 }));
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
   isTemplateWebhookField: (field: string) =>

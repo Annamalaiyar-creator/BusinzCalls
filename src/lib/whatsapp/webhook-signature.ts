@@ -55,32 +55,73 @@ function signatureMatches(
   return crypto.timingSafeEqual(a, b);
 }
 
-export function verifyMetaWebhookSignature(
+export function parseAppSecretsByAppId(
+  raw: string | undefined
+): Record<string, string> {
+  if (!raw || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && typeof v === 'string' && k.trim() && v.trim()) {
+        out[k.trim()] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function verifyMetaWebhookSignatureWithDetails(
   rawBody: string,
   signatureHeader: string | null
-): boolean {
+): {
+  valid: boolean;
+  matchedAppIds: string[];
+  appSecretsConfigured: Record<string, string>;
+} {
   const secrets = parseAppSecrets(process.env.META_APP_SECRET);
-  if (secrets.length === 0) {
+  const byAppId = parseAppSecretsByAppId(process.env.META_APP_SECRETS_BY_APP_ID);
+  const appSecretEntries = Object.entries(byAppId);
+
+  if (secrets.length === 0 && appSecretEntries.length === 0) {
     console.error(
       '[webhook] META_APP_SECRET is not set — rejecting request. ' +
         'Configure the env var (Meta → App Settings → Basic → App Secret) ' +
         'to enable signature verification.'
     );
-    return false;
+    return { valid: false, matchedAppIds: [], appSecretsConfigured: byAppId };
   }
 
-  if (!signatureHeader) return false;
-  if (!signatureHeader.startsWith('sha256=')) return false;
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {
+    return { valid: false, matchedAppIds: [], appSecretsConfigured: byAppId };
+  }
 
-  // Deliberately no early return inside the loop's compare: every
-  // candidate is checked with timingSafeEqual, and the loop cost is
-  // proportional to the number of configured apps (public knowledge
-  // from the operator's point of view), not to the secret contents.
   let ok = false;
   for (const secret of secrets) {
     if (signatureMatches(rawBody, signatureHeader, secret)) ok = true;
   }
-  return ok;
+
+  const matchedAppIds: string[] = [];
+  for (const [appId, secret] of appSecretEntries) {
+    if (signatureMatches(rawBody, signatureHeader, secret)) {
+      ok = true;
+      matchedAppIds.push(appId);
+    }
+  }
+
+  return { valid: ok, matchedAppIds, appSecretsConfigured: byAppId };
+}
+
+export function verifyMetaWebhookSignature(
+  rawBody: string,
+  signatureHeader: string | null
+): boolean {
+  return verifyMetaWebhookSignatureWithDetails(rawBody, signatureHeader).valid;
 }
 
 export function verifyTokenMatches(stored: string, presented: string): boolean {

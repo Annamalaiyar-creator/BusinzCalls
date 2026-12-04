@@ -27,6 +27,34 @@ export async function GET(request: Request) {
   const rawSince = lastEventHeader ?? sinceParam;
   const sinceSeq = rawSince !== null && rawSince !== '' ? Number(rawSince) : undefined;
 
+  let allowedWaIds: Set<string> | null = null;
+  if (session.role === 'agent') {
+    try {
+      const { rows: assignRows } = await query<{ whatsapp_config_id: string }>(
+        `SELECT whatsapp_config_id
+         FROM public.whatsapp_account_assignments
+         WHERE account_id = $1 AND user_id = $2`,
+        [session.accountId, session.userId]
+      );
+      allowedWaIds = new Set(assignRows.map((r) => r.whatsapp_config_id));
+    } catch {
+      allowedWaIds = new Set();
+    }
+  }
+
+  const isEventAllowedForUser = (evt: NativeRealtimeEvent): boolean => {
+    if (!allowedWaIds) return true;
+    if (evt.table !== 'conversations' && evt.table !== 'messages') {
+      return true;
+    }
+    const waId =
+      (evt.new?.whatsapp_config_id as string | undefined) ??
+      (evt.old?.whatsapp_config_id as string | undefined) ??
+      null;
+    if (!waId) return true;
+    return allowedWaIds.has(waId);
+  };
+
   // Durable replay from PostgreSQL when sinceSeq is provided (survives PM2 restarts & buffer overflow).
   let durableEvents: NativeRealtimeEvent[] = [];
   let resyncRequired = false;
@@ -82,6 +110,7 @@ export async function GET(request: Request) {
       const sub = broker.subscribe(
         session.accountId,
         (event: NativeRealtimeEvent) => {
+          if (!isEventAllowedForUser(event)) return;
           sendRaw(`id: ${event.seq}\nevent: db_change\ndata: ${JSON.stringify(event)}\n\n`);
         },
         durableEvents.length === 0 && !resyncRequired && Number.isFinite(sinceSeq)
@@ -102,6 +131,7 @@ export async function GET(request: Request) {
         sendRaw(`event: resync_required\ndata: ${JSON.stringify({ reason: 'gap_exceeded' })}\n\n`);
       } else {
         for (const evt of durableEvents) {
+          if (!isEventAllowedForUser(evt)) continue;
           sendRaw(`id: ${evt.seq}\nevent: db_change\ndata: ${JSON.stringify(evt)}\n\n`);
         }
       }
