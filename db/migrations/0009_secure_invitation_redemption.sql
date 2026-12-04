@@ -1,7 +1,7 @@
 -- Phase G4: Narrowly-scoped, token-authorized invitation peek and redemption.
--- Uses SECURITY DEFINER with safe search_path, explicit schema qualification,
--- row-level FOR UPDATE locking, single-use enforcement, email-binding checks,
--- role escalation prevention, and workspace-data merge protection.
+-- Hardened SECURITY DEFINER functions with pg_catalog, public, pg_temp search_path,
+-- strict transaction tenant/user context validation, authoritative users-table
+-- email lookup, FOR UPDATE locking, single-use enforcement, and consistent audit fields.
 
 BEGIN;
 
@@ -17,7 +17,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
@@ -41,7 +41,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.redeem_account_invitation(
   p_token_hash TEXT,
   p_user_id UUID,
-  p_user_email TEXT
+  p_user_email TEXT DEFAULT NULL
 )
 RETURNS TABLE (
   status INTEGER,
@@ -51,16 +51,71 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
+  v_ctx_user_id UUID;
+  v_ctx_account_id UUID;
   v_inv RECORD;
+  v_user RECORD;
   v_profile RECORD;
   v_member_count INTEGER := 0;
   v_has_data BOOLEAN := false;
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR p_user_id IS NULL THEN
     RETURN QUERY SELECT 400, 'Valid invitation token and authenticated user are required.'::TEXT, NULL::UUID, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  BEGIN
+    v_ctx_user_id := NULLIF(pg_catalog.current_setting('app.user_id', true), '')::UUID;
+    v_ctx_account_id := NULLIF(pg_catalog.current_setting('app.account_id', true), '')::UUID;
+  EXCEPTION WHEN invalid_text_representation THEN
+    RETURN QUERY SELECT 401, 'Invalid authenticated tenant context'::TEXT, NULL::UUID, NULL::TEXT;
+    RETURN;
+  END;
+
+  IF v_ctx_user_id IS NULL OR v_ctx_account_id IS NULL THEN
+    RETURN QUERY SELECT 401, 'Missing authenticated tenant context'::TEXT, NULL::UUID, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  IF p_user_id <> v_ctx_user_id THEN
+    RETURN QUERY SELECT 403, 'Authenticated user mismatch'::TEXT, NULL::UUID, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  SELECT u.id, u.email
+  INTO v_user
+  FROM public.users u
+  WHERE u.id = p_user_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 404, 'Authenticated user not found'::TEXT, NULL::UUID, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  IF p_user_email IS NOT NULL AND pg_catalog.btrim(p_user_email) <> '' THEN
+    IF pg_catalog.lower(pg_catalog.btrim(p_user_email)) <> pg_catalog.lower(pg_catalog.btrim(v_user.email)) THEN
+      RETURN QUERY SELECT 403, 'Authenticated email mismatch'::TEXT, NULL::UUID, NULL::TEXT;
+      RETURN;
+    END IF;
+  END IF;
+
+  SELECT p.user_id, p.account_id, p.account_role
+  INTO v_profile
+  FROM public.profiles p
+  WHERE p.user_id = p_user_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 404, 'User profile not found'::TEXT, NULL::UUID, NULL::TEXT;
+    RETURN;
+  END IF;
+
+  IF v_profile.account_id IS DISTINCT FROM v_ctx_account_id THEN
+    RETURN QUERY SELECT 403, 'Authenticated workspace mismatch'::TEXT, NULL::UUID, NULL::TEXT;
     RETURN;
   END IF;
 
@@ -87,7 +142,7 @@ BEGIN
     RETURN;
   END IF;
 
-  IF v_inv.expires_at <= now() THEN
+  IF v_inv.expires_at <= pg_catalog.now() THEN
     RETURN QUERY SELECT 410, 'Invitation has expired'::TEXT, NULL::UUID, NULL::TEXT;
     RETURN;
   END IF;
@@ -97,22 +152,11 @@ BEGIN
     RETURN;
   END IF;
 
-  IF v_inv.email IS NOT NULL AND btrim(v_inv.email) <> '' THEN
-    IF p_user_email IS NULL OR lower(btrim(p_user_email)) <> lower(btrim(v_inv.email)) THEN
+  IF v_inv.email IS NOT NULL AND pg_catalog.btrim(v_inv.email) <> '' THEN
+    IF v_user.email IS NULL OR pg_catalog.lower(pg_catalog.btrim(v_user.email)) <> pg_catalog.lower(pg_catalog.btrim(v_inv.email)) THEN
       RETURN QUERY SELECT 403, 'This invitation was issued for a different email address'::TEXT, NULL::UUID, NULL::TEXT;
       RETURN;
     END IF;
-  END IF;
-
-  SELECT p.user_id, p.account_id, p.account_role
-  INTO v_profile
-  FROM public.profiles p
-  WHERE p.user_id = p_user_id
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RETURN QUERY SELECT 404, 'User profile not found'::TEXT, NULL::UUID, NULL::TEXT;
-    RETURN;
   END IF;
 
   IF v_profile.account_id = v_inv.account_id THEN
@@ -121,7 +165,7 @@ BEGIN
   END IF;
 
   IF v_profile.account_id IS NOT NULL THEN
-    SELECT count(*)::int INTO v_member_count
+    SELECT pg_catalog.count(*)::int INTO v_member_count
     FROM public.profiles p2
     WHERE p2.account_id = v_profile.account_id;
 
@@ -146,7 +190,7 @@ BEGIN
   UPDATE public.profiles
   SET account_id = v_inv.account_id,
       account_role = v_inv.role,
-      updated_at = now()
+      updated_at = pg_catalog.now()
   WHERE user_id = p_user_id;
 
   UPDATE public.user_sessions
@@ -155,9 +199,10 @@ BEGIN
     AND revoked_at IS NULL;
 
   UPDATE public.account_invitations
-  SET accepted_at = now(),
-      redeemed_at = now(),
-      accepted_by_user_id = p_user_id
+  SET accepted_at = pg_catalog.now(),
+      redeemed_at = pg_catalog.now(),
+      accepted_by_user_id = p_user_id,
+      redeemed_by_user_id = p_user_id
   WHERE id = v_inv.id;
 
   RETURN QUERY SELECT 200, NULL::TEXT, v_inv.account_id, v_inv.role;
@@ -180,7 +225,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   v_inv RECORD;
@@ -188,7 +233,7 @@ DECLARE
   v_existing_user UUID;
   v_new_user_id UUID;
 BEGIN
-  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR p_password_hash IS NULL OR btrim(p_password_hash) = '' THEN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR p_password_hash IS NULL OR pg_catalog.btrim(p_password_hash) = '' THEN
     RETURN QUERY SELECT 400, 'Valid invitation token and password are required.'::TEXT, NULL::UUID, NULL::UUID, NULL::TEXT, NULL::TEXT;
     RETURN;
   END IF;
@@ -216,7 +261,7 @@ BEGIN
     RETURN;
   END IF;
 
-  IF v_inv.expires_at <= now() THEN
+  IF v_inv.expires_at <= pg_catalog.now() THEN
     RETURN QUERY SELECT 410, 'Invitation has expired.'::TEXT, NULL::UUID, NULL::UUID, NULL::TEXT, NULL::TEXT;
     RETURN;
   END IF;
@@ -226,23 +271,23 @@ BEGIN
     RETURN;
   END IF;
 
-  IF v_inv.email IS NOT NULL AND btrim(v_inv.email) <> '' THEN
-    v_target_email := lower(btrim(v_inv.email));
-    IF p_email IS NOT NULL AND btrim(p_email) <> '' AND lower(btrim(p_email)) <> v_target_email THEN
+  IF v_inv.email IS NOT NULL AND pg_catalog.btrim(v_inv.email) <> '' THEN
+    v_target_email := pg_catalog.lower(pg_catalog.btrim(v_inv.email));
+    IF p_email IS NOT NULL AND pg_catalog.btrim(p_email) <> '' AND pg_catalog.lower(pg_catalog.btrim(p_email)) <> v_target_email THEN
       RETURN QUERY SELECT 403, 'This invitation was issued for a different email address.'::TEXT, NULL::UUID, NULL::UUID, NULL::TEXT, NULL::TEXT;
       RETURN;
     END IF;
   ELSE
-    IF p_email IS NULL OR position('@' IN btrim(p_email)) = 0 THEN
+    IF p_email IS NULL OR pg_catalog.strpos(pg_catalog.btrim(p_email), '@') = 0 THEN
       RETURN QUERY SELECT 400, 'Valid email is required.'::TEXT, NULL::UUID, NULL::UUID, NULL::TEXT, NULL::TEXT;
       RETURN;
     END IF;
-    v_target_email := lower(btrim(p_email));
+    v_target_email := pg_catalog.lower(pg_catalog.btrim(p_email));
   END IF;
 
   SELECT u.id INTO v_existing_user
   FROM public.users u
-  WHERE lower(u.email) = v_target_email
+  WHERE pg_catalog.lower(u.email) = v_target_email
   LIMIT 1;
 
   IF v_existing_user IS NOT NULL THEN
@@ -250,17 +295,19 @@ BEGIN
     RETURN;
   END IF;
 
+  -- Do not auto-mark arbitrary unverified emails as verified.
   INSERT INTO public.users (email, password_hash, email_verified_at)
-  VALUES (v_target_email, p_password_hash, now())
+  VALUES (v_target_email, p_password_hash, NULL)
   RETURNING id INTO v_new_user_id;
 
   INSERT INTO public.profiles (user_id, account_id, account_role, email, full_name)
-  VALUES (v_new_user_id, v_inv.account_id, v_inv.role, v_target_email, NULLIF(btrim(COALESCE(p_full_name, '')), ''));
+  VALUES (v_new_user_id, v_inv.account_id, v_inv.role, v_target_email, NULLIF(pg_catalog.btrim(COALESCE(p_full_name, '')), ''));
 
   UPDATE public.account_invitations
-  SET accepted_at = now(),
-      redeemed_at = now(),
-      accepted_by_user_id = v_new_user_id
+  SET accepted_at = pg_catalog.now(),
+      redeemed_at = pg_catalog.now(),
+      accepted_by_user_id = v_new_user_id,
+      redeemed_by_user_id = v_new_user_id
   WHERE id = v_inv.id;
 
   RETURN QUERY SELECT 201, NULL::TEXT, v_new_user_id, v_inv.account_id, v_inv.role, v_target_email;
