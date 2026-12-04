@@ -15,12 +15,17 @@ import { latestUserMessage } from '@/lib/ai/query';
 import { logAiUsage } from '@/lib/ai/usage';
 import { AiError } from '@/lib/ai/types';
 import { getT } from '@/lib/i18n/translate';
+import {
+  assertUserCanAccessConnection,
+  ConnectionAccessError,
+  isAdminRole,
+} from '@/lib/whatsapp/connections';
 
 const t = getT('Api');
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId, role } = await requireRole('agent');
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft);
     if (!userLimit.success) return rateLimitResponse(userLimit);
@@ -42,10 +47,15 @@ export async function POST(request: Request) {
       );
     }
 
-    let conversation: { id: string } | undefined;
+    let conversation:
+      | { id: string; whatsapp_config_id: string | null }
+      | undefined;
     try {
-      const res = await query<{ id: string }>(
-        `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      const res = await query<{
+        id: string;
+        whatsapp_config_id: string | null;
+      }>(
+        `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
         [conversationId, accountId]
       );
       conversation = res.rows[0];
@@ -64,7 +74,25 @@ export async function POST(request: Request) {
       );
     }
 
-    const config = await loadAiConfig(accountId).catch((err) => {
+    if (conversation.whatsapp_config_id && !isAdminRole(role)) {
+      try {
+        await assertUserCanAccessConnection({
+          accountId,
+          userId,
+          role,
+          whatsappConfigId: conversation.whatsapp_config_id,
+        });
+      } catch (err) {
+        if (err instanceof ConnectionAccessError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        throw err;
+      }
+    }
+
+    const config = await loadAiConfig(accountId, {
+      whatsappConfigId: conversation.whatsapp_config_id,
+    }).catch((err) => {
       console.error('[ai/draft] loadAiConfig error:', err);
       throw new AiError(t('ai.storedKeyUndecryptable'), {
         code: 'key_decrypt_failed',

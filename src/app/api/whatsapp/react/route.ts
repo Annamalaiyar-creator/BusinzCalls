@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import {
+  ConnectionAccessError,
+  resolveConnectionForSend,
+} from '@/lib/whatsapp/connections';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import {
   checkRateLimit,
@@ -32,7 +35,7 @@ export async function POST(request: Request) {
     // reaction to Meta before mirroring it locally — so, as on /send, a
     // missing role check let a read-only viewer put a visible reaction on
     // the customer's message even though RLS blocked the local mirror.
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId, role } = await requireRole('agent');
 
     const limit = checkRateLimit(`react:${userId}`, RATE_LIMITS.react);
     if (!limit.success) {
@@ -82,10 +85,11 @@ export async function POST(request: Request) {
     const { rows: convRows } = await query<{
       id: string;
       account_id: string;
+      whatsapp_config_id: string | null;
       phone: string | null;
       wa_user_id: string | null;
     }>(
-      `SELECT c.id, c.account_id, ct.phone, ct.wa_user_id
+      `SELECT c.id, c.account_id, c.whatsapp_config_id, ct.phone, ct.wa_user_id
        FROM public.conversations c
        LEFT JOIN public.contacts ct ON ct.id = c.contact_id
        WHERE c.id = $1 AND c.account_id = $2
@@ -115,33 +119,26 @@ export async function POST(request: Request) {
       );
     }
 
-    // WhatsApp config + access token. Account-scoped post-multi-user.
-    const { rows: configs } = await query<{
-      phone_number_id: string;
-      access_token: string;
-    }>(
-      `SELECT phone_number_id, access_token
-       FROM public.whatsapp_config
-       WHERE account_id = $1
-       ORDER BY is_default DESC, created_at ASC
-       LIMIT 1`,
-      [accountId]
-    );
-    const config = configs[0];
-
-    if (!config) {
-      return NextResponse.json(
-        { error: t('common.whatsappNotConfiguredDot') },
-        { status: 400 }
-      );
+    let resolvedConn;
+    try {
+      resolvedConn = await resolveConnectionForSend({
+        accountId,
+        requestedConfigId: conversation.whatsapp_config_id,
+        conversationId: conversation.id,
+        userId,
+        role,
+      });
+    } catch (err) {
+      if (err instanceof ConnectionAccessError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
     }
-
-    const accessToken = decrypt(config.access_token);
 
     try {
       await sendReactionMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+        phoneNumberId: resolvedConn.phoneNumberId,
+        accessToken: resolvedConn.accessToken,
         to: sendTarget.target,
         targetMessageId: targetMessage.message_id,
         emoji,

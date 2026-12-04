@@ -45,13 +45,25 @@ CREATE INDEX IF NOT EXISTS idx_whatsapp_config_account_active
   ON public.whatsapp_config(account_id, is_active, is_default DESC);
 
 -- 3. Employee-to-WhatsApp-Account Assignments
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_config_account_id_id_key'
+  ) THEN
+    ALTER TABLE public.whatsapp_config
+      ADD CONSTRAINT whatsapp_config_account_id_id_key UNIQUE (account_id, id);
+  END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS public.whatsapp_account_assignments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id UUID NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
   whatsapp_config_id UUID NOT NULL REFERENCES public.whatsapp_config(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (whatsapp_config_id, user_id)
+  UNIQUE (whatsapp_config_id, user_id),
+  FOREIGN KEY (account_id, whatsapp_config_id)
+    REFERENCES public.whatsapp_config(account_id, id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_wa_assignments_user

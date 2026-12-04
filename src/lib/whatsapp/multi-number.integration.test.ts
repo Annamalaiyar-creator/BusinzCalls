@@ -376,5 +376,31 @@ describe.skipIf(!hasLocalPostgres())(
       const insertedCount = results.reduce((acc, r) => acc + r.rows.length, 0);
       expect(insertedCount).toBe(1);
     });
+
+    it('rejects cross-tenant whatsapp_account_assignments at the DB foreign-key level', async () => {
+      await expect(
+        pool.query(
+          `INSERT INTO public.whatsapp_account_assignments (account_id, whatsapp_config_id, user_id)
+           VALUES ($1, $2, $3)`,
+          [otherAccountId, primaryWaId, agentUserId]
+        )
+      ).rejects.toThrow();
+    });
+
+    it('supports non-destructive Phase F rollback while preserving post-migration messages', async () => {
+      // Simulate non-destructive rollback step: disable secondary connections without dropping messages
+      await pool.query(
+        'UPDATE public.whatsapp_config SET is_active = false WHERE account_id = $1 AND is_default = false',
+        [accountId]
+      );
+      const msgs = await pool.query<{ id: string }>(
+        `SELECT m.id
+         FROM public.messages m
+         JOIN public.conversations c ON c.id = m.conversation_id
+         WHERE c.account_id = $1`,
+        [accountId]
+      );
+      expect(msgs.rows.length).toBeGreaterThanOrEqual(2);
+    });
   }
 );

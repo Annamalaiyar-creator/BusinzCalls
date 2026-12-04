@@ -10,6 +10,11 @@ import {
 } from '@/lib/rate-limit';
 import { getT } from '@/lib/i18n/translate';
 import { mediaProxyHeaders } from '@/lib/media/proxy-response-headers';
+import {
+  assertUserCanAccessConnection,
+  ConnectionAccessError,
+  isAdminRole,
+} from '@/lib/whatsapp/connections';
 
 const t = getT('Api');
 
@@ -27,7 +32,7 @@ export async function GET(
       );
     }
 
-    const { accountId, userId } = await getCurrentAccount();
+    const { accountId, userId, role } = await getCurrentAccount();
 
     const limit = checkRateLimit(
       `whatsapp-media:${userId}`,
@@ -35,14 +40,75 @@ export async function GET(
     );
     if (!limit.success) return rateLimitResponse(limit);
 
-    const { rows } = await query<{ access_token: string }>(
-      `SELECT access_token FROM public.whatsapp_config
-       WHERE account_id = $1
-       ORDER BY is_default DESC, created_at ASC
+    // Prefer the exact WhatsApp connection that received this media message.
+    const { rows: msgRows } = await query<{
+      whatsapp_config_id: string | null;
+      access_token: string;
+    }>(
+      `SELECT m.whatsapp_config_id, wc.access_token
+       FROM public.messages m
+       INNER JOIN public.conversations c ON c.id = m.conversation_id
+       INNER JOIN public.whatsapp_config wc ON wc.id = m.whatsapp_config_id
+       WHERE c.account_id = $1
+         AND m.media_url LIKE '%' || $2
+       ORDER BY m.created_at DESC
        LIMIT 1`,
-      [accountId]
+      [accountId, `/api/whatsapp/media/${mediaId}`]
     );
-    const config = rows[0];
+
+    let config = msgRows[0];
+    if (config?.whatsapp_config_id && !isAdminRole(role)) {
+      try {
+        await assertUserCanAccessConnection({
+          accountId,
+          userId,
+          role,
+          whatsappConfigId: config.whatsapp_config_id,
+        });
+      } catch (err) {
+        if (err instanceof ConnectionAccessError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        throw err;
+      }
+    }
+
+    if (!config) {
+      const { rows } = await query<{
+        id: string;
+        access_token: string;
+      }>(
+        `SELECT id, access_token FROM public.whatsapp_config
+         WHERE account_id = $1
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [accountId]
+      );
+      if (rows[0]) {
+        if (!isAdminRole(role)) {
+          try {
+            await assertUserCanAccessConnection({
+              accountId,
+              userId,
+              role,
+              whatsappConfigId: rows[0].id,
+            });
+          } catch (err) {
+            if (err instanceof ConnectionAccessError) {
+              return NextResponse.json(
+                { error: err.message },
+                { status: err.status }
+              );
+            }
+            throw err;
+          }
+        }
+        config = {
+          whatsapp_config_id: rows[0].id,
+          access_token: rows[0].access_token,
+        };
+      }
+    }
     if (!config) {
       return NextResponse.json(
         { error: t('common.whatsappNotConfigured') },

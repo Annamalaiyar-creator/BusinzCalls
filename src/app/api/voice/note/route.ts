@@ -9,10 +9,15 @@ import {
 import { synthesizeSpeech } from '@/lib/voice/tts';
 import { sendMessageToConversation } from '@/lib/whatsapp/send-message';
 import { writeTenantFile } from '@/lib/storage/native-storage';
+import {
+  assertUserCanAccessConnection,
+  ConnectionAccessError,
+  isAdminRole,
+} from '@/lib/whatsapp/connections';
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId, role } = await requireRole('agent');
 
     const limit = checkRateLimit(`voice-note:${userId}`, RATE_LIMITS.send);
     if (!limit.success) return rateLimitResponse(limit);
@@ -25,6 +30,39 @@ export async function POST(request: Request) {
 
     if (!text.trim()) {
       return NextResponse.json({ error: 'text is required' }, { status: 400 });
+    }
+
+    if (conversationId) {
+      const { rows: convRows } = await query<{
+        whatsapp_config_id: string | null;
+      }>(
+        `SELECT whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [conversationId, accountId]
+      );
+      if (!convRows[0]) {
+        return NextResponse.json(
+          { error: 'Conversation not found' },
+          { status: 404 }
+        );
+      }
+      if (convRows[0].whatsapp_config_id && !isAdminRole(role)) {
+        try {
+          await assertUserCanAccessConnection({
+            accountId,
+            userId,
+            role,
+            whatsappConfigId: convRows[0].whatsapp_config_id,
+          });
+        } catch (err) {
+          if (err instanceof ConnectionAccessError) {
+            return NextResponse.json(
+              { error: err.message },
+              { status: err.status }
+            );
+          }
+          throw err;
+        }
+      }
     }
 
     const audio = await synthesizeSpeech(text, lang);
