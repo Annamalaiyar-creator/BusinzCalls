@@ -15,10 +15,10 @@
 // away from the very page they need.
 // ============================================================
 
-import { useEffect, useState } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
-import { createClient } from '@/lib/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -34,26 +34,23 @@ import { CheckCircle, KeyRound, Loader2, MailX } from 'lucide-react';
 type Status = 'checking' | 'ready' | 'expired' | 'done';
 
 export default function ResetPasswordPage() {
-  const t = useTranslations('ResetPasswordPage');
-  const supabase = createClient();
+  return (
+    <Suspense fallback={null}>
+      <ResetPasswordPageInner />
+    </Suspense>
+  );
+}
 
-  const [status, setStatus] = useState<Status>('checking');
+function ResetPasswordPageInner() {
+  const t = useTranslations('ResetPasswordPage');
+  const searchParams = useSearchParams();
+  const token = searchParams.get('token')?.trim() ?? '';
+
+  const [status, setStatus] = useState<Status>(token ? 'ready' : 'expired');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    // The callback wrote the session cookies server-side; the browser
-    // client reads them here. No user → the link didn't yield a session.
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (!cancelled) setStatus(user ? 'ready' : 'expired');
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [supabase]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,18 +60,23 @@ export default function ResetPasswordPage() {
       setError(t('passwordsMismatch'));
       return;
     }
-    // Same floor as /signup.
-    if (password.length < 6) {
+    if (password.length < 8) {
       setError(t('passwordTooShort'));
       return;
     }
 
     setSaving(true);
-    const { error } = await supabase.auth.updateUser({ password });
+    const res = await fetch('/api/native-auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ token, password }),
+    });
+    const data = await res.json().catch(() => null);
     setSaving(false);
 
-    if (error) {
-      setError(error.message);
+    if (!res.ok) {
+      setError(data?.error || 'Invalid or expired reset token.');
       return;
     }
     setStatus('done');

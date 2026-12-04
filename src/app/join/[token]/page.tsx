@@ -52,7 +52,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { createClient } from '@/lib/supabase/client';
 import {
   RETRYABLE_PEEK_FAIL_REASONS,
   toPeekResult,
@@ -108,14 +107,20 @@ export default function JoinPage() {
         fetch(`/api/invitations/${encodeURIComponent(token)}/peek`, {
           cache: 'no-store',
         }),
-        createClient().auth.getUser(),
+        fetch('/api/native-auth/me', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        }),
       ]);
       const peekBody = toPeekResult(
         peekRes.status,
         await peekRes.json().catch(() => null)
       );
+      const authBody = authRes.ok
+        ? ((await authRes.json().catch(() => null)) as { user?: { id?: string } } | null)
+        : null;
       setPeek(peekBody);
-      setAuthedUserId(authRes.data.user?.id ?? null);
+      setAuthedUserId(authBody?.user?.id ?? null);
     } catch (err) {
       console.error('[join] peek error:', err);
       setPeek({ ok: false, reason: 'server_error' });
@@ -136,15 +141,21 @@ export default function JoinPage() {
           fetch(`/api/invitations/${encodeURIComponent(token)}/peek`, {
             cache: 'no-store',
           }),
-          createClient().auth.getUser(),
+          fetch('/api/native-auth/me', {
+            cache: 'no-store',
+            credentials: 'same-origin',
+          }),
         ]);
         const peekBody = toPeekResult(
           peekRes.status,
           await peekRes.json().catch(() => null)
         );
+        const authBody = authRes.ok
+          ? ((await authRes.json().catch(() => null)) as { user?: { id?: string } } | null)
+          : null;
         if (cancelled) return;
         setPeek(peekBody);
-        setAuthedUserId(authRes.data.user?.id ?? null);
+        setAuthedUserId(authBody?.user?.id ?? null);
       } catch (err) {
         console.error('[join] peek error:', err);
         if (cancelled) return;
@@ -196,10 +207,10 @@ export default function JoinPage() {
   const handleSignOutAndRetry = useCallback(async () => {
     setSigningOut(true);
     try {
-      await createClient().auth.signOut();
-      // Hard reload so the new auth state propagates everywhere
-      // (middleware, AuthProvider). Preserves the invite token in
-      // the URL so the rebuilt page renders the signed-out CTA path.
+      await fetch('/api/native-auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
       window.location.reload();
     } catch (err) {
       console.error('[join] sign-out error:', err);

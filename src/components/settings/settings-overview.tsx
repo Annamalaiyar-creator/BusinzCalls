@@ -4,7 +4,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { useTheme } from '@/hooks/use-theme';
 import { CURRENCIES } from '@/lib/currency';
@@ -70,20 +69,10 @@ export function SettingsOverview({
   useEffect(() => {
     if (!user || !accountId) return;
     let cancelled = false;
-    const supabase = createClient();
-    const acctId = accountId;
 
-    // Cheap counts — resolve fast, render immediately.
     (async () => {
       setCountsLoading(true);
-      const [
-        membersRes,
-        invitesRes,
-        templatesTotal,
-        templatesPending,
-        tagsRes,
-        fieldsRes,
-      ] = await Promise.allSettled([
+      const [membersRes, invitesRes, overviewRes] = await Promise.allSettled([
         fetch('/api/account/members', { cache: 'no-store' }).then((r) =>
           r.json()
         ),
@@ -92,22 +81,9 @@ export function SettingsOverview({
               r.json()
             )
           : Promise.resolve(null),
-        supabase
-          .from('message_templates')
-          .select('id', { count: 'exact', head: true })
-          .eq('account_id', acctId),
-        supabase
-          .from('message_templates')
-          .select('id', { count: 'exact', head: true })
-          .eq('account_id', acctId)
-          .eq('status', 'PENDING'),
-        supabase
-          .from('tags')
-          .select('id', { count: 'exact', head: true })
-          .eq('account_id', acctId),
-        supabase
-          .from('custom_fields')
-          .select('id', { count: 'exact', head: true }),
+        fetch('/api/account/overview', { cache: 'no-store' }).then((r) =>
+          r.json()
+        ),
       ]);
 
       if (cancelled) return;
@@ -124,45 +100,27 @@ export function SettingsOverview({
           ? invitesRes.value.invitations.length
           : null;
 
+      const ov = overviewRes.status === 'fulfilled' ? overviewRes.value : null;
       setCounts({
         members,
         pendingInvites,
-        templates:
-          templatesTotal.status === 'fulfilled'
-            ? (templatesTotal.value.count ?? null)
-            : null,
+        templates: typeof ov?.templates === 'number' ? ov.templates : null,
         templatesPending:
-          templatesPending.status === 'fulfilled'
-            ? (templatesPending.value.count ?? null)
-            : null,
-        tags:
-          tagsRes.status === 'fulfilled' ? (tagsRes.value.count ?? null) : null,
+          typeof ov?.templatesPending === 'number' ? ov.templatesPending : null,
+        tags: typeof ov?.tags === 'number' ? ov.tags : null,
         customFields:
-          fieldsRes.status === 'fulfilled'
-            ? (fieldsRes.value.count ?? null)
-            : null,
+          typeof ov?.customFields === 'number' ? ov.customFields : null,
       });
       setCountsLoading(false);
-    })();
 
-    // WhatsApp connection status — slower, independent.
-    (async () => {
       setWhatsappLoading(true);
-      const [row, health] = await Promise.allSettled([
-        supabase
-          .from('whatsapp_config')
-          .select('phone_number_id')
-          .eq('account_id', acctId)
-          .maybeSingle(),
-        fetch('/api/whatsapp/config', { cache: 'no-store' }).then((r) =>
-          r.json()
-        ),
-      ]);
+      const health = await fetch('/api/whatsapp/config', { cache: 'no-store' })
+        .then((r) => r.json())
+        .catch(() => null);
       if (cancelled) return;
       setWhatsapp({
-        configured:
-          row.status === 'fulfilled' && !!row.value.data?.phone_number_id,
-        connected: health.status === 'fulfilled' && !!health.value?.connected,
+        configured: Boolean(ov?.whatsappConfigured),
+        connected: Boolean(health?.connected),
       });
       setWhatsappLoading(false);
     })();
@@ -170,7 +128,7 @@ export function SettingsOverview({
     return () => {
       cancelled = true;
     };
-  }, [user?.id, accountId, canManageMembers]);
+  }, [user, accountId, canManageMembers]);
 
   const displayName = profile?.full_name || profile?.email || t('yourAccount');
   const initial = (profile?.full_name || profile?.email || 'U')

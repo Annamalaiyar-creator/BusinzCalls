@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { toast } from 'sonner';
 import type { CustomField } from '@/types';
@@ -58,7 +57,6 @@ export function CustomFieldsManager({
  */
 export function CustomFieldsPanel() {
   const t = useTranslations('Contacts.customFields');
-  const supabase = createClient();
   const { user, accountId } = useAuth();
 
   const [fields, setFields] = useState<CustomField[]>([]);
@@ -70,13 +68,13 @@ export function CustomFieldsPanel() {
   const fetchFields = useCallback(async () => {
     if (!accountId) return;
     setLoading(true);
-    const { data } = await supabase
-      .from('custom_fields')
-      .select('*')
-      .order('field_name');
-    setFields((data as CustomField[] | null) ?? []);
+    const res = await fetch('/api/contacts/custom-fields', { cache: 'no-store' });
+    const body = res.ok
+      ? ((await res.json()) as { customFields?: CustomField[] })
+      : { customFields: [] };
+    setFields(body.customFields ?? []);
     setLoading(false);
-  }, [supabase, accountId]);
+  }, [accountId]);
 
   // Load the field list on mount once the account is known. The setters
   // inside fetchFields run after the Supabase await — not synchronously in
@@ -109,15 +107,14 @@ export function CustomFieldsPanel() {
     }
 
     setCreating(true);
-    const { error } = await supabase.from('custom_fields').insert({
-      field_name: name,
-      field_type: 'text',
-      user_id: user.id,
-      account_id: accountId,
+    const res = await fetch('/api/contacts/custom-fields', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ field_name: name, field_type: 'text' }),
     });
     setCreating(false);
 
-    if (error) {
+    if (!res.ok) {
       toast.error(t('toastCreateFailed'));
       return;
     }
@@ -139,12 +136,13 @@ export function CustomFieldsPanel() {
       return false;
     }
     setBusyId(field.id);
-    const { error } = await supabase
-      .from('custom_fields')
-      .update({ field_name: name })
-      .eq('id', field.id);
+    const res = await fetch('/api/contacts/custom-fields', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: field.id, field_name: name }),
+    });
     setBusyId(null);
-    if (error) {
+    if (!res.ok) {
       toast.error(t('toastRenameFailed'));
       return false;
     }
@@ -157,12 +155,12 @@ export function CustomFieldsPanel() {
       return;
     }
     setBusyId(field.id);
-    const { error } = await supabase
-      .from('custom_fields')
-      .delete()
-      .eq('id', field.id);
+    const res = await fetch(
+      `/api/contacts/custom-fields?id=${encodeURIComponent(field.id)}`,
+      { method: 'DELETE' }
+    );
     setBusyId(null);
-    if (error) {
+    if (!res.ok) {
       toast.error(t('toastDeleteFailed'));
       return;
     }

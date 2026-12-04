@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import type { Pipeline, PipelineStage, Deal } from '@/types';
 import { PipelineBoard } from '@/components/pipelines/pipeline-board';
 import { PipelineSettings } from '@/components/pipelines/pipeline-settings';
@@ -50,7 +49,6 @@ const SPEC_DEFAULT_STAGES = [
 export default function PipelinesPage() {
   const t = useTranslations('Pipelines.page');
   const tGate = useTranslations('GatedButton');
-  const supabase = createClient();
   const canEditSettings = useCan('edit-settings');
   const canCreateDeals = useCan('send-messages');
   const { accountId } = useAuth();
@@ -77,78 +75,51 @@ export default function PipelinesPage() {
   const seedAttempted = useRef(false);
 
   const loadPipelines = useCallback(async () => {
-    const { data, error } = await supabase
-      .from('pipelines')
-      .select('*')
-      .order('created_at');
-    if (error) {
-      console.error('Failed to load pipelines:', error.message);
-      return [];
-    }
-    return data ?? [];
-  }, [supabase]);
+    const res = await fetch('/api/pipelines', { cache: 'no-store' });
+    if (!res.ok) return [];
+    const body = (await res.json()) as { pipelines?: Pipeline[] };
+    return body.pipelines ?? [];
+  }, []);
 
-  const loadStages = useCallback(
-    async (pipelineId: string) => {
-      const { data } = await supabase
-        .from('pipeline_stages')
-        .select('*')
-        .eq('pipeline_id', pipelineId)
-        .order('position');
-      return data ?? [];
-    },
-    [supabase]
-  );
+  const loadStages = useCallback(async (pipelineId: string) => {
+    const res = await fetch(
+      `/api/pipelines?pipelineId=${encodeURIComponent(pipelineId)}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) return [];
+    const body = (await res.json()) as { stages?: PipelineStage[] };
+    return body.stages ?? [];
+  }, []);
 
-  const loadDeals = useCallback(
-    async (pipelineId: string) => {
-      const { data } = await supabase
-        .from('deals')
-        .select(
-          '*, contact:contacts(*), assignee:profiles!deals_assigned_to_fkey(*)'
-        )
-        .eq('pipeline_id', pipelineId)
-        .order('created_at', { ascending: false });
-      return (data ?? []) as Deal[];
-    },
-    [supabase]
-  );
+  const loadDeals = useCallback(async (pipelineId: string) => {
+    const res = await fetch(
+      `/api/pipelines?pipelineId=${encodeURIComponent(pipelineId)}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) return [];
+    const body = (await res.json()) as { deals?: Deal[] };
+    return body.deals ?? [];
+  }, []);
 
   const seedDefaultPipeline =
     useCallback(async (): Promise<Pipeline | null> => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
-      if (!user) return null;
-      // pipelines.account_id is NOT NULL post-017 with no DB default.
       if (!accountId) return null;
-
-      const { data: pipeline, error } = await supabase
-        .from('pipelines')
-        .insert({
-          user_id: user.id,
-          account_id: accountId,
+      const res = await fetch('/api/pipelines', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           name: t('defaultPipelineName'),
-        })
-        .select()
-        .single();
-
-      if (error || !pipeline) {
-        console.error('Failed to seed pipeline:', error?.message);
-        return null;
-      }
-
-      const stagesPayload = SPEC_DEFAULT_STAGES.map((s) => ({
-        pipeline_id: pipeline.id,
-        name: t(`defaultStages.${s.nameKey}`),
-        color: s.color,
-        position: s.position,
-      }));
-      await supabase.from('pipeline_stages').insert(stagesPayload);
-
-      return pipeline as Pipeline;
-    }, [supabase, accountId, t]);
+          stages: SPEC_DEFAULT_STAGES.map((s) => ({
+            name: t(`defaultStages.${s.nameKey}`),
+            color: s.color,
+            position: s.position,
+          })),
+        }),
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { pipeline?: Pipeline };
+      return body.pipeline ?? null;
+    }, [accountId, t]);
 
   // Initial load + seed-if-empty
   useEffect(() => {
@@ -230,16 +201,17 @@ export default function PipelinesPage() {
       setDeals((prev) =>
         prev.map((d) => (d.id === dealId ? { ...d, stage_id: newStageId } : d))
       );
-      const { error } = await supabase
-        .from('deals')
-        .update({ stage_id: newStageId })
-        .eq('id', dealId);
-      if (error) {
+      const res = await fetch(`/api/deals/${encodeURIComponent(dealId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage_id: newStageId }),
+      });
+      if (!res.ok) {
         toast.error(t('toastFailedMoveDeal'));
         refreshDeals();
       }
     },
-    [supabase, refreshDeals, t]
+    [refreshDeals, t]
   );
 
   const handleAddDeal = useCallback(
@@ -262,44 +234,37 @@ export default function PipelinesPage() {
     if (!name) return;
     setCreating(true);
 
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user) {
-      setCreating(false);
-      return;
-    }
-    // pipelines.account_id is NOT NULL post-017 with no DB default.
     if (!accountId) {
       toast.error(t('toastNotLinkedToAccount'));
       setCreating(false);
       return;
     }
 
-    const { data: pipeline, error } = await supabase
-      .from('pipelines')
-      .insert({ user_id: user.id, account_id: accountId, name })
-      .select()
-      .single();
+    const res = await fetch('/api/pipelines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        stages: SPEC_DEFAULT_STAGES.map((s) => ({
+          name: t(`defaultStages.${s.nameKey}`),
+          color: s.color,
+          position: s.position,
+        })),
+      }),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      pipeline?: Pipeline;
+    } | null;
 
-    if (error || !pipeline) {
+    if (!res.ok || !body?.pipeline) {
       toast.error(t('toastFailedCreatePipeline'));
       setCreating(false);
       return;
     }
 
-    const stagesPayload = SPEC_DEFAULT_STAGES.map((s) => ({
-      pipeline_id: pipeline.id,
-      name: t(`defaultStages.${s.nameKey}`),
-      color: s.color,
-      position: s.position,
-    }));
-    await supabase.from('pipeline_stages').insert(stagesPayload);
-
     setNewPipelineName('');
     setNewPipelineOpen(false);
-    setSelectedPipelineId(pipeline.id);
+    setSelectedPipelineId(body.pipeline.id);
     await refreshPipelines();
     setCreating(false);
     toast.success(t('toastPipelineCreated'));

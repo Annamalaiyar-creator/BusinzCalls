@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import { Contact, CustomField, MessageTemplate } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -91,38 +90,36 @@ export function Step3Personalize({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const supabase = createClient();
-      const [fieldsRes, contactRes] = await Promise.all([
-        supabase.from('custom_fields').select('*').order('field_name'),
-        supabase
-          .from('contacts')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-      ]);
-      if (cancelled) return;
+      try {
+        const res = await fetch('/api/contacts/custom-fields?includeSample=1', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        const body = await res.json().catch(() => null);
+        if (cancelled) return;
 
-      setCustomFields(fieldsRes.data ?? []);
-      setLoadingFields(false);
+        setCustomFields(body?.customFields ?? []);
+        setLoadingFields(false);
 
-      const contact = contactRes.data ?? null;
-      setFirstContact(contact);
+        const contact = (body?.sampleContact as Contact | null) ?? null;
+        setFirstContact(contact);
 
-      if (contact) {
-        const { data: customVals } = await supabase
-          .from('contact_custom_values')
-          .select('custom_field_id, value')
-          .eq('contact_id', contact.id);
-        if (!cancelled) {
+        if (contact && Array.isArray(body?.sampleCustomValues)) {
           const map = new Map<string, string>();
-          for (const row of customVals ?? []) {
+          for (const row of body.sampleCustomValues as Array<{
+            custom_field_id: string;
+            value: string | null;
+          }>) {
             map.set(row.custom_field_id, row.value ?? '');
           }
           setFirstContactCustomValues(map);
         }
+      } finally {
+        if (!cancelled) {
+          setLoadingFields(false);
+          setLoadingPreview(false);
+        }
       }
-      setLoadingPreview(false);
     })();
     return () => {
       cancelled = true;

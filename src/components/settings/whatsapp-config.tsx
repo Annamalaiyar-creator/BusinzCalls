@@ -14,7 +14,6 @@ import {
   AlertTriangle,
   RotateCcw,
 } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
@@ -105,7 +104,6 @@ type WabaSubscription = {
 
 export function WhatsAppConfig() {
   const t = useTranslations('Settings.whatsapp');
-  const supabase = createClient();
   // After multi-user, whatsapp_config is one-row-per-account, not
   // one-row-per-user. We pull `accountId` straight off the auth
   // context and key every read off it — so a teammate who just
@@ -344,11 +342,16 @@ export function WhatsAppConfig() {
     setMirrorMedia(next);
     setSavingMirror(true);
     try {
-      const { error } = await supabase
-        .from('whatsapp_config')
-        .update({ mirror_inbound_media: next })
-        .eq('account_id', accountId);
-      if (error) throw new Error(error.message);
+      const res = await fetch('/api/whatsapp/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ mirror_inbound_media: next }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || 'Update failed');
+      }
       setConfig({ ...config, mirror_inbound_media: next });
     } catch (error) {
       console.error('Failed to update media retention setting:', error);
@@ -745,14 +748,14 @@ export function WhatsAppConfig() {
               <CardContent>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {[
-                    ['API Credentials', statusBreakdown.api_credentials],
-                    ['Phone Number Access', statusBreakdown.phone_number_access],
+                    ['Credentials Saved', statusBreakdown.api_credentials],
+                    ['Meta Authentication', statusBreakdown.phone_number_access],
                     [
-                      'Messaging Account Access',
-                      statusBreakdown.messaging_account_access,
+                      'Business Account Subscription',
+                      config?.subscribed_apps_at ? 'subscribed' : 'unverified',
                     ],
                     [
-                      'Phone Registration Status',
+                      'Phone Registration Verification',
                       statusBreakdown.phone_registration_status,
                     ],
                     ['Webhook Verification', statusBreakdown.webhook_verification],
@@ -760,11 +763,16 @@ export function WhatsAppConfig() {
                       'Webhook Event Delivery',
                       statusBreakdown.webhook_event_delivery,
                     ],
-                    ['Calling Readiness', statusBreakdown.calling_readiness],
+                    [
+                      'Messaging Automation',
+                      config?.messaging_automation_enabled ? 'enabled' : 'disabled',
+                    ],
+                    ['Calling Eligibility', statusBreakdown.calling_readiness],
                   ].map(([label, val]) => {
                     const ok =
                       val === 'valid' ||
                       val === 'ok' ||
+                      val === 'subscribed' ||
                       val === 'registered_locally' ||
                       val === 'active_on_meta' ||
                       val === 'configured' ||

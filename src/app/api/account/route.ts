@@ -31,8 +31,22 @@ const t = getT('Api');
 export async function GET() {
   try {
     const ctx = await getCurrentAccount();
+    const { rows } = await query<{
+      reply_target_minutes: number;
+      default_currency: string;
+    }>(
+      `SELECT reply_target_minutes, default_currency
+       FROM public.accounts
+       WHERE id = $1
+       LIMIT 1`,
+      [ctx.accountId]
+    );
     return NextResponse.json({
-      account: ctx.account,
+      account: {
+        ...ctx.account,
+        reply_target_minutes: rows[0]?.reply_target_minutes ?? 5,
+        default_currency: rows[0]?.default_currency ?? 'USD',
+      },
       role: ctx.role,
     });
   } catch (err) {
@@ -58,38 +72,68 @@ export async function PATCH(request: Request) {
 
     const body = (await request.json().catch(() => null)) as {
       name?: unknown;
+      default_currency?: unknown;
+      reply_target_minutes?: unknown;
     } | null;
-    const rawName = body?.name;
 
-    if (typeof rawName !== 'string') {
-      return NextResponse.json(
-        { error: t('account.nameMustBeString') },
-        { status: 400 }
-      );
+    const updates: string[] = [];
+    const params: unknown[] = [];
+
+    if (body?.default_currency !== undefined) {
+      if (typeof body.default_currency !== 'string' || !/^[A-Z]{3}$/.test(body.default_currency)) {
+        return NextResponse.json({ error: 'Invalid currency code' }, { status: 400 });
+      }
+      params.push(body.default_currency);
+      updates.push(`default_currency = $${params.length}`);
     }
 
-    const name = rawName.trim();
-    if (name.length === 0) {
-      return NextResponse.json(
-        { error: t('account.nameEmpty') },
-        { status: 400 }
-      );
-    }
-    if (name.length > MAX_NAME_LEN) {
-      return NextResponse.json(
-        { error: t('account.nameTooLong', { max: MAX_NAME_LEN }) },
-        { status: 400 }
-      );
+    if (body?.reply_target_minutes !== undefined) {
+      const mins = Number(body.reply_target_minutes);
+      if (!Number.isInteger(mins) || mins < 1 || mins > 1440) {
+        return NextResponse.json({ error: 'Invalid reply target minutes' }, { status: 400 });
+      }
+      params.push(mins);
+      updates.push(`reply_target_minutes = $${params.length}`);
     }
 
+    if (body?.name !== undefined) {
+      const rawName = body.name;
+      if (typeof rawName !== 'string') {
+        return NextResponse.json(
+          { error: t('account.nameMustBeString') },
+          { status: 400 }
+        );
+      }
+      const name = rawName.trim();
+      if (name.length === 0) {
+        return NextResponse.json(
+          { error: t('account.nameEmpty') },
+          { status: 400 }
+        );
+      }
+      if (name.length > MAX_NAME_LEN) {
+        return NextResponse.json(
+          { error: t('account.nameTooLong', { max: MAX_NAME_LEN }) },
+          { status: 400 }
+        );
+      }
+      params.push(name);
+      updates.push(`name = $${params.length}`);
+    }
+
+    if (updates.length === 0) {
+      return NextResponse.json({ error: 'No fields to update' }, { status: 400 });
+    }
+
+    params.push(ctx.accountId);
     let data: { id: string; name: string } | undefined;
     try {
       const res = await query<{ id: string; name: string }>(
         `UPDATE public.accounts
-         SET name = $1, updated_at = now()
-         WHERE id = $2
+         SET ${updates.join(', ')}, updated_at = now()
+         WHERE id = $${params.length}
          RETURNING id, name`,
-        [name, ctx.accountId]
+        params
       );
       data = res.rows[0];
     } catch (error) {

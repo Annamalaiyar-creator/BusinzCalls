@@ -17,10 +17,6 @@ export async function POST(request: Request) {
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  if (!hasRequiredRole(session.role, 'agent')) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
-
   const formData = await request.formData().catch(() => null);
   if (!formData) {
     return NextResponse.json({ error: 'Multipart form data required.' }, { status: 400 });
@@ -28,6 +24,10 @@ export async function POST(request: Request) {
 
   const file = formData.get('file');
   const bucket = String(formData.get('bucket') || 'chat-media');
+
+  if (bucket !== 'avatars' && !hasRequiredRole(session.role, 'agent')) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: 'Missing file field.' }, { status: 400 });
@@ -78,9 +78,19 @@ export async function POST(request: Request) {
     }
   );
 
+  const url = `/api/native-storage/${fileRecord.id}`;
   return NextResponse.json(
     {
       fileId: fileRecord.id,
+      url,
+      file: {
+        id: fileRecord.id,
+        url,
+        storageKey: written.storageKey,
+        bucket,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: written.sizeBytes,
+      },
       bucket,
       mimeType: file.type || 'application/octet-stream',
       sizeBytes: written.sizeBytes,

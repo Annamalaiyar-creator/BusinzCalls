@@ -1,13 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { BATCH_SEND_ATTEMPTS, batchRetryDelayMs } from '@/lib/broadcast-retry';
 import type { AudienceConfig } from '@/lib/broadcast-audience';
-import { normalizeKey } from '@/lib/contacts/dedupe-utils';
 import type { DeliveryLeaseResult } from '@/lib/whatsapp/broadcast-delivery-lease';
-import { fetchAllInChunks, fetchAllPages } from '@/lib/supabase/paged-query';
 import { BroadcastRecipient, Contact, MessageTemplate } from '@/types';
 import { getT } from '@/lib/i18n/translate';
 
@@ -142,41 +139,15 @@ export function resolveVariables(
   });
 }
 
-/**
- * Bulk-fetch contact_custom_values for a set of contacts. Returns an
- * index keyed by contact_id → field_id → value.
- */
-async function fetchCustomValueIndex(
-  supabase: ReturnType<typeof createClient>,
-  contactIds: string[]
-): Promise<CustomValueIndex> {
-  const index: CustomValueIndex = new Map();
-  const rows = await fetchAllInChunks<
-    { contact_id: string; custom_field_id: string; value: string | null },
-    string
-  >(contactIds, (slice, from, to) =>
-    supabase
-      .from('contact_custom_values')
-      .select('contact_id, custom_field_id, value')
-      .in('contact_id', slice)
-      .order('id')
-      .range(from, to)
-  );
-
-  for (const row of rows) {
-    const bucket = index.get(row.contact_id) ?? new Map<string, string>();
-    bucket.set(row.custom_field_id, row.value ?? '');
-    index.set(row.contact_id, bucket);
-  }
-  return index;
-}
-
 export function useBroadcastSending(): UseBroadcastSendingReturn {
   const t = getT('Broadcasts.sending');
   const { accountId } = useAuth();
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
 
+  /**
+   * Resolves audience contacts via the native API (including CSV contact creation).
+   */
   async function resolveAudience(audience: AudienceConfig): Promise<Contact[]> {
     const res = await fetch('/api/whatsapp/broadcast/audience', {
       method: 'POST',
@@ -191,153 +162,29 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
     return data.contacts ?? [];
   }
 
-  /**
-   * CSV uploads arrive as raw phone/name pairs, not DB rows. Before we
-   * can insert broadcast_recipients (whose contact_id FKs contacts.id),
-   * we need real contacts.id UUIDs. So: look up each CSV phone in the
-   * caller's contacts table; insert any that don't exist; return the
-   * resolved set.
-   *
-   * Pre-existing implementation synthesized `csv-N` strings as
-   * contact_id, which failed the UUID cast on insert — every CSV
-   * broadcast silently created zero recipients.
-   *
-   * Matching is on the normalized number throughout, so it agrees with
-   * the account-wide unique index rather than colliding with it.
-   */
-  async function upsertCsvContacts(
-    supabase: ReturnType<typeof createClient>,
-    csvRows: { phone: string; name?: string }[]
-  ): Promise<Contact[]> {
-    if (csvRows.length === 0) return [];
-
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const user = session?.user;
-    if (!user) {
-      throw new Error(t('notSignedIn'));
-    }
-    if (!accountId) {
-      throw new Error(t('notLinkedToAccount'));
-    }
-
-    // De-duplicate within the CSV on the NORMALIZED number — the same
-    // key the DB's UNIQUE (account_id, phone_normalized) index uses
-    // (migration 022). Keyed on the raw string instead, "+1 555-0100"
-    // and "15550100" survived as two rows and the insert below died on
-    // a 23505, failing the whole broadcast.
-    const uniqueByKey = new Map<string, { phone: string; name?: string }>();
-    for (const row of csvRows) {
-      const key = normalizeKey(row.phone);
-      if (key && !uniqueByKey.has(key)) uniqueByKey.set(key, row);
-    }
-    const keys = [...uniqueByKey.keys()];
-
-    // Single round-trip lookup of the contacts already in this ACCOUNT.
-    // Scoping to `user_id` missed rows a teammate created on a shared
-    // account, so those numbers looked new and their inserts collided
-    // with the account-wide unique index.
-    let existing: Contact[];
-    try {
-      existing = await fetchAllInChunks<Contact, string>(
-        keys,
-        (slice, from, to) =>
-          supabase
-            .from('contacts')
-            .select('*')
-            .eq('account_id', accountId)
-            .in('phone_normalized', slice)
-            .order('id')
-            .range(from, to)
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new Error(t('lookupCsvContactsFailed', { error: message }));
-    }
-
-    const byKey = new Map<string, Contact>();
-    for (const c of existing) {
-      const key = normalizeKey(c.phone ?? '');
-      if (key) byKey.set(key, c);
-    }
-
-    // Insert only missing contacts, in one batch per 200 rows (PostgREST
-    // has a default payload cap — 200 keeps individual requests small).
-    const missing = keys
-      .filter((k) => !byKey.has(k))
-      .map((k) => uniqueByKey.get(k)!)
-      .map((row) => ({
-        user_id: user.id,
-        account_id: accountId,
-        phone: row.phone,
-        name: row.name ?? null,
-      }));
-
-    const INSERT_CHUNK = 200;
-    for (let i = 0; i < missing.length; i += INSERT_CHUNK) {
-      const chunk = missing.slice(i, i + INSERT_CHUNK);
-      const { data: inserted, error: insertErr } = await supabase
-        .from('contacts')
-        .insert(chunk)
-        .select();
-      if (insertErr) {
-        throw new Error(
-          t('createCsvContactsFailed', { error: insertErr.message })
-        );
-      }
-      for (const c of (inserted ?? []) as Contact[]) {
-        const key = normalizeKey(c.phone ?? '');
-        if (key) byKey.set(key, c);
-      }
-    }
-
-    // Preserve input order so analytics roughly matches the CSV order.
-    return keys
-      .map((k) => byKey.get(k))
-      .filter((c): c is Contact => Boolean(c));
-  }
-
   async function createAndSendBroadcast(
     payload: BroadcastPayload
   ): Promise<BroadcastSendOutcome> {
     setIsProcessing(true);
     setProgress(0);
 
-    const supabase = createClient();
-
     try {
-      // ── Step 0: Resolve current user ──────────────────────────────
-      // broadcasts.user_id is NOT NULL + guarded by RLS
-      // (auth.uid() = user_id). Without this, the INSERT below was
-      // silently failing with 23502 / 42501 — the wizard would
-      // no-op with no feedback.
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
-      if (!user) {
-        throw new Error(t('notSignedIn'));
-      }
       if (!accountId) {
         throw new Error(t('notLinkedToAccount'));
       }
 
-      // ── Step 1: Resolve audience contacts ─────────────────────────
       setProgress(5);
       const contacts = await resolveAudience(payload.audience);
-
       if (contacts.length === 0) {
         throw new Error(t('noContactsForAudience'));
       }
 
-      // ── Step 2: Create broadcast row ──────────────────────────────
-      setProgress(10);
-      const { data: broadcast, error: broadcastError } = await supabase
-        .from('broadcasts')
-        .insert({
-          user_id: user.id,
-          account_id: accountId,
+      setProgress(15);
+      const createRes = await fetch('/api/whatsapp/broadcast/list', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
           name: payload.name,
           template_name: payload.template.name,
           template_language: payload.template.language ?? 'en_US',
@@ -350,96 +197,26 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           },
           status: 'sending',
           total_recipients: contacts.length,
-          sent_count: 0,
-          delivered_count: 0,
-          read_count: 0,
-          replied_count: 0,
-          failed_count: 0,
-        })
-        .select()
-        .single();
+          contact_ids: contacts.map((c) => c.id),
+        }),
+      });
+      const createdJson = (await createRes.json().catch(() => null)) as {
+        broadcast?: { id: string };
+        recipients?: BroadcastRecipient[];
+        error?: string;
+      } | null;
 
-      if (broadcastError || !broadcast) {
+      if (!createRes.ok || !createdJson?.broadcast) {
         throw new Error(
           t('createBroadcastFailed', {
-            error: broadcastError?.message ?? t('unknownErrorLower'),
+            error: createdJson?.error ?? t('unknownErrorLower'),
           })
         );
       }
 
-      // ── Step 3: Insert recipient rows ─────────────────────────────
-      // Custom values are fetched BEFORE the insert so each row can
-      // carry its resolved template params. Those params are what makes
-      // the campaign resumable server-side (issue #472): the send loop
-      // below runs in this browser tab, and if the tab goes away the
-      // only record of what {{1}} should be for each contact is this
-      // column. Resolving once here also means the resume sends exactly
-      // what this pass would have.
-      setProgress(20);
-      const customValueIndex = await fetchCustomValueIndex(
-        supabase,
-        contacts.map((c) => c.id)
-      );
-      const paramsByContact = new Map(
-        contacts.map((contact) => [
-          contact.id,
-          resolveVariables(
-            payload.variables,
-            contact,
-            customValueIndex.get(contact.id)
-          ),
-        ])
-      );
-      const recipientRows = contacts.map((contact) => ({
-        broadcast_id: broadcast.id,
-        contact_id: contact.id,
-        status: 'pending' as const,
-        template_params: paramsByContact.get(contact.id) ?? [],
-      }));
-
-      for (let i = 0; i < recipientRows.length; i += INSERT_BATCH_SIZE) {
-        const batch = recipientRows.slice(i, i + INSERT_BATCH_SIZE);
-        const { error: recipientError } = await supabase
-          .from('broadcast_recipients')
-          .insert(batch);
-        if (recipientError) {
-          // Previous impl logged and marched on — the broadcast then ran
-          // with an incomplete recipient set, so webhook status updates
-          // couldn't find some rows and the aggregate counts drifted.
-          // Flip the broadcast to failed so the user sees the problem
-          // immediately, then throw to abort the send loop.
-          await supabase
-            .from('broadcasts')
-            .update({
-              status: 'failed',
-              failed_count: contacts.length,
-              delivery_lease_until: null,
-            })
-            .eq('id', broadcast.id);
-          throw new Error(
-            t('insertRecipientBatchFailed', {
-              batch: i / INSERT_BATCH_SIZE + 1,
-              error: recipientError.message,
-            })
-          );
-        }
-      }
-
-      // ── Step 4: Fetch recipients back (joined contact) ────────────
+      const broadcast = createdJson.broadcast;
+      const recipients = createdJson.recipients ?? [];
       setProgress(30);
-      let recipients: BroadcastRecipient[];
-      try {
-        recipients = await fetchAllPages<BroadcastRecipient>((from, to) =>
-          supabase
-            .from('broadcast_recipients')
-            .select('*, contact:contacts(*)')
-            .eq('broadcast_id', broadcast.id)
-            .order('id')
-            .range(from, to)
-        );
-      } catch {
-        throw new Error(t('fetchRecipientsFailed'));
-      }
 
       let failedCount = 0;
       const totalRecipients = recipients.length;
@@ -538,59 +315,72 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             resultsByPhone.set(r.phone, r);
           }
 
+          const recipientUpdates: Array<{
+            id: string;
+            status: string;
+            sent_at?: string | null;
+            whatsapp_message_id?: string | null;
+            error_message?: string | null;
+          }> = [];
+
           for (const recipient of batch) {
             const phone = recipient.contact?.phone;
             const result = phone ? resultsByPhone.get(phone) : undefined;
 
             if (!result) {
               failedCount++;
-              await supabase
-                .from('broadcast_recipients')
-                .update({
-                  status: 'failed',
-                  error_message: t('noPhoneOnContact'),
-                })
-                .eq('id', recipient.id);
+              recipientUpdates.push({
+                id: recipient.id,
+                status: 'failed',
+                error_message: t('noPhoneOnContact'),
+              });
               continue;
             }
 
             if (result.status === 'sent') {
-              await supabase
-                .from('broadcast_recipients')
-                .update({
-                  status: 'sent',
-                  sent_at: new Date().toISOString(),
-                  whatsapp_message_id: result.whatsapp_message_id ?? null,
-                  error_message: null,
-                })
-                .eq('id', recipient.id);
+              recipientUpdates.push({
+                id: recipient.id,
+                status: 'sent',
+                sent_at: new Date().toISOString(),
+                whatsapp_message_id: result.whatsapp_message_id ?? null,
+                error_message: null,
+              });
             } else {
               failedCount++;
-              await supabase
-                .from('broadcast_recipients')
-                .update({
-                  status: 'failed',
-                  error_message: result.error ?? t('unknownError'),
-                })
-                .eq('id', recipient.id);
+              recipientUpdates.push({
+                id: recipient.id,
+                status: 'failed',
+                error_message: result.error ?? t('unknownError'),
+              });
             }
           }
+
+          await fetch(`/api/whatsapp/broadcast/${encodeURIComponent(broadcast.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ recipientUpdates }),
+          });
         } catch (err) {
           if (err instanceof DeliveryLeaseInterrupted) {
             interruption = err.interruption;
             break;
           }
-          for (const recipient of batch) {
+          const errMsg = err instanceof Error ? err.message : t('unknownError');
+          const recipientUpdates = batch.map((recipient) => {
             failedCount++;
-            await supabase
-              .from('broadcast_recipients')
-              .update({
-                status: 'failed',
-                error_message:
-                  err instanceof Error ? err.message : t('unknownError'),
-              })
-              .eq('id', recipient.id);
-          }
+            return {
+              id: recipient.id,
+              status: 'failed',
+              error_message: errMsg,
+            };
+          });
+          await fetch(`/api/whatsapp/broadcast/${encodeURIComponent(broadcast.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ recipientUpdates }),
+          });
         }
 
         const progressPct =
@@ -603,18 +393,15 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       }
 
       // ── Step 5: Finalize status ───────────────────────────────────
-      // Aggregate counts are maintained by the DB trigger (migration
-      // 003); we only flip the final status here.
       setProgress(95);
       if (!interruption) {
         const finalStatus = failedCount === totalRecipients ? 'failed' : 'sent';
-        const finalize = supabase
-          .from('broadcasts')
-          .update({ status: finalStatus, delivery_lease_until: null })
-          .eq('id', broadcast.id);
-        await (heldLease === null
-          ? finalize.is('delivery_lease_until', null)
-          : finalize.eq('delivery_lease_until', heldLease));
+        await fetch(`/api/whatsapp/broadcast/${encodeURIComponent(broadcast.id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ status: finalStatus, heldLease }),
+        });
       }
 
       setProgress(100);

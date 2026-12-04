@@ -4,7 +4,9 @@ import { getDb, schema } from '@/lib/db';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
   getActiveNativeSession,
+  revokeAllUserSessions,
   revokeNativeSession,
+  SESSION_COOKIE_NAME,
 } from '@/lib/auth/session';
 
 export async function GET() {
@@ -50,6 +52,13 @@ export async function DELETE(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
+  if (searchParams.get('all') === '1') {
+    await revokeAllUserSessions(session.userId);
+    const res = NextResponse.json({ success: true, revokedAll: true });
+    res.cookies.delete(SESSION_COOKIE_NAME);
+    return res;
+  }
+
   const targetId = searchParams.get('id') || session.sessionId;
   const revoked = await revokeNativeSession(targetId, session.userId);
   if (!revoked) {

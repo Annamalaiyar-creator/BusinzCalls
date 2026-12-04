@@ -8,7 +8,7 @@ import {
   useRef,
   useMemo,
 } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { getNativeRealtimeClient } from '@/lib/realtime/client-stream';
 import { useAuth } from '@/hooks/use-auth';
 import { usePresence } from '@/hooks/use-presence';
 import { PresenceDot } from '@/components/presence/presence-dot';
@@ -240,21 +240,19 @@ export function MessageThread({
   useEffect(() => {
     if (!sentTemplateNames) return;
 
-    const supabase = createClient();
     let cancelled = false;
-
     (async () => {
-      const { data, error } = await supabase
-        .from('message_templates')
-        .select('*')
-        .in('name', sentTemplateNames.split('\n'));
-
-      if (cancelled) return;
-      if (error) {
-        console.error('Failed to fetch sent templates:', error);
-        return;
+      try {
+        const res = await fetch('/api/whatsapp/templates', { cache: 'no-store' });
+        if (cancelled || !res.ok) return;
+        const body = (await res.json()) as { templates?: MessageTemplate[] };
+        const needed = new Set(sentTemplateNames.split('\n'));
+        setSentTemplates(
+          (body.templates ?? []).filter((tpl) => needed.has(tpl.name))
+        );
+      } catch (err) {
+        console.error('Failed to fetch sent templates:', err);
       }
-      setSentTemplates((data as MessageTemplate[]) ?? []);
     })();
 
     return () => {
@@ -299,18 +297,33 @@ export function MessageThread({
   // shape ready for shared-team workspaces without a refactor.
   useEffect(() => {
     let cancelled = false;
-    const supabase = createClient();
-    supabase
-      .from('profiles')
-      .select('*')
-      .order('full_name')
-      .then(({ data, error }) => {
-        if (cancelled) return;
-        if (error) {
-          console.error('Failed to fetch profiles:', error);
-          return;
-        }
-        setProfiles((data as Profile[]) ?? []);
+    fetch('/api/account/members', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          members?: Array<{
+            id?: string;
+            user_id?: string;
+            full_name?: string | null;
+            email?: string;
+            account_role?: string | null;
+          }>;
+        };
+      })
+      .then((body) => {
+        if (cancelled || !body?.members) return;
+        setProfiles(
+          body.members.map((m) => ({
+            id: m.id ?? m.user_id ?? '',
+            user_id: m.user_id ?? m.id ?? '',
+            full_name: m.full_name ?? null,
+            email: m.email ?? '',
+            account_role: m.account_role ?? 'agent',
+          })) as unknown as Profile[]
+        );
+      })
+      .catch((err) => {
+        console.error('Failed to fetch profiles:', err);
       });
     return () => {
       cancelled = true;
@@ -387,31 +400,31 @@ export function MessageThread({
   useEffect(() => {
     if (!conversationId) return;
 
-    const supabase = createClient();
     let cancelled = false;
 
     (async () => {
       setLoading(true);
-
-      const { data, error } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('conversation_id', conversationId)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
-
-      if (cancelled) return;
-
-      if (error) {
-        console.error('Failed to fetch messages:', error);
-      } else {
-        const newestPage = ((data ?? []) as Message[]).slice().reverse();
-        setOlderPages({
-          conversationId,
-          hasOlder: newestPage.length === MESSAGE_PAGE_SIZE,
-        });
-        onMessagesLoadedRef.current(newestPage, conversationId);
+      try {
+        const res = await fetch(
+          `/api/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,
+          { cache: 'no-store' }
+        );
+        if (cancelled) return;
+        if (res.ok) {
+          const body = (await res.json()) as {
+            messages?: Message[];
+            reactions?: MessageReaction[];
+          };
+          const msgs = body.messages ?? [];
+          setOlderPages({
+            conversationId,
+            hasOlder: msgs.length >= MESSAGE_PAGE_SIZE,
+          });
+          onMessagesLoadedRef.current(msgs, conversationId);
+          setReactions(body.reactions ?? []);
+        }
+      } catch (err) {
+        console.error('Failed to fetch messages:', err);
       }
 
       if (!cancelled) setLoading(false);
@@ -431,20 +444,16 @@ export function MessageThread({
     if (!conversationId || !oldest || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const { data, error } = await createClient()
-        .from('messages')
-        .select('*')
-        .eq('conversation_id', conversationId)
-        .lte('created_at', oldest.created_at)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
-      if (error) {
-        console.error('Failed to fetch older messages:', error);
+      const res = await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(conversationId)}/messages?before=${encodeURIComponent(oldest.created_at)}&limit=${MESSAGE_PAGE_SIZE}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) {
         toast.error(t('loadOlderFailed'));
         return;
       }
-      const olderPage = ((data ?? []) as Message[]).slice().reverse();
+      const body = (await res.json()) as { messages?: Message[] };
+      const olderPage = body.messages ?? [];
       setOlderPages({
         conversationId,
         hasOlder: olderPage.length === MESSAGE_PAGE_SIZE,
@@ -472,20 +481,20 @@ export function MessageThread({
       setReactions([]);
       return;
     }
-    const supabase = createClient();
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from('message_reactions')
-        .select('*')
-        .eq('conversation_id', conversationId);
-      if (cancelled) return;
-      if (error) {
-        console.error('Failed to fetch reactions:', error);
-        return;
+      try {
+        const res = await fetch(
+          `/api/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,
+          { cache: 'no-store' }
+        );
+        if (cancelled || !res.ok) return;
+        const body = (await res.json()) as { reactions?: MessageReaction[] };
+        setReactions(body.reactions ?? []);
+      } catch (err) {
+        console.error('Failed to fetch reactions:', err);
       }
-      setReactions((data as MessageReaction[]) ?? []);
     })();
 
     return () => {
@@ -493,104 +502,59 @@ export function MessageThread({
     };
   }, [conversationId, resyncToken]);
 
-  // Reactions realtime subscription per conversation. Subscribing here
-  // (not at the page level) keeps the channel scoped to the visible
-  // conversation and avoids cross-conversation chatter on a busy inbox.
   useEffect(() => {
     if (!conversationId) return;
-    const supabase = createClient();
+    const client = getNativeRealtimeClient();
 
-    const channel = supabase
-      .channel(`reactions:${conversationId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'message_reactions',
-          filter: `conversation_id=eq.${conversationId}`,
-        },
-        (payload) => {
-          const row = payload.new as MessageReaction;
-          setReactions((prev) => {
-            if (prev.some((r) => r.id === row.id)) return prev;
-            // Swap any matching optimistic temp row for the real one so
-            // the pill doesn't double up after a successful POST.
-            const tempIdx = prev.findIndex(
-              (r) =>
-                r.id.startsWith('temp-') &&
-                r.message_id === row.message_id &&
-                r.actor_type === row.actor_type &&
-                r.actor_id === row.actor_id
-            );
-            if (tempIdx >= 0) {
-              const copy = prev.slice();
-              copy[tempIdx] = row;
-              return copy;
-            }
-            return [...prev, row];
-          });
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'message_reactions',
-          filter: `conversation_id=eq.${conversationId}`,
-        },
-        (payload) => {
-          const row = payload.new as MessageReaction;
-          setReactions((prev) => prev.map((r) => (r.id === row.id ? row : r)));
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'DELETE',
-          schema: 'public',
-          table: 'message_reactions',
-          filter: `conversation_id=eq.${conversationId}`,
-        },
-        (payload) => {
-          const old = payload.old as Partial<MessageReaction>;
-          if (!old?.id) return;
-          setReactions((prev) => prev.filter((r) => r.id !== old.id));
-        }
-      )
-      .subscribe();
+    const unsub = client.subscribeTable('message_reactions', (evt) => {
+      if (evt.op === 'INSERT') {
+        const row = (evt.new ?? {}) as unknown as MessageReaction;
+        if (row.conversation_id !== conversationId) return;
+        setReactions((prev) => {
+          if (prev.some((r) => r.id === row.id)) return prev;
+          const tempIdx = prev.findIndex(
+            (r) =>
+              r.id.startsWith('temp-') &&
+              r.message_id === row.message_id &&
+              r.actor_type === row.actor_type &&
+              r.actor_id === row.actor_id
+          );
+          if (tempIdx >= 0) {
+            const copy = prev.slice();
+            copy[tempIdx] = row;
+            return copy;
+          }
+          return [...prev, row];
+        });
+      } else if (evt.op === 'UPDATE') {
+        const row = (evt.new ?? {}) as unknown as MessageReaction;
+        if (row.conversation_id !== conversationId) return;
+        setReactions((prev) => prev.map((r) => (r.id === row.id ? row : r)));
+      } else if (evt.op === 'DELETE') {
+        const old = (evt.old ?? {}) as Partial<MessageReaction>;
+        if (!old?.id) return;
+        setReactions((prev) => prev.filter((r) => r.id !== old.id));
+      }
+    });
 
     return () => {
-      supabase.removeChannel(channel);
+      unsub();
     };
   }, [conversationId]);
 
-  // Clear any in-progress reply draft when the active conversation changes —
-  // a quote pulled from conversation A shouldn't bleed into conversation B.
   useEffect(() => {
     setReplyTo(null);
   }, [conversationId]);
 
-  // Reset the server-side unread_count to 0 whenever an unread count
-  // surfaces on the active conversation — covers both (a) opening a
-  // conversation that had unread messages and (b) new messages arriving
-  // while the user is already viewing the thread (webhook server-bumps
-  // unread_count to N+1; the realtime UPDATE propagates it into the
-  // client, which re-runs this effect and flips it back to 0).
-  //
-  // Guarding on hasUnread prevents the eq-update loop: once unread_count
-  // is 0 the condition is false, so no further UPDATE is issued.
   useEffect(() => {
     if (!conversationId || !hasUnread) return;
-    const supabase = createClient();
-    supabase
-      .from('conversations')
-      .update({ unread_count: 0 })
-      .eq('id', conversationId)
-      .then(({ error }) => {
-        if (error) console.error('Failed to reset unread_count:', error);
-      });
+    fetch(`/api/inbox/conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unread_count: 0 }),
+    }).catch((err) => {
+      console.error('Failed to reset unread_count:', err);
+    });
   }, [conversationId, hasUnread]);
 
   // Auto-scroll to bottom on new messages
@@ -790,11 +754,14 @@ export function MessageThread({
     async (status: ConversationStatus) => {
       if (!conversation) return;
 
-      const supabase = createClient();
-      await supabase
-        .from('conversations')
-        .update({ status })
-        .eq('id', conversation.id);
+      await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(conversation.id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        }
+      );
 
       onStatusChange(conversation.id, status);
     },
@@ -978,23 +945,26 @@ export function MessageThread({
     async (agentId: string | null) => {
       if (!conversation) return;
 
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from('conversations')
-        .update({ assigned_agent_id: agentId })
-        .eq('id', conversation.id)
-        .select('assigned_agent_id')
-        .single();
+      const res = await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(conversation.id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assigned_agent_id: agentId }),
+        }
+      );
 
-      if (error) {
-        console.error('Failed to update assignment:', error);
+      if (!res.ok) {
         toast.error(t('assignmentUpdateFailed'));
         return;
       }
 
+      const body = (await res.json()) as {
+        conversation?: { assigned_agent_id?: string | null };
+      };
       const { assignedAgentId, rejected } = resolveAssignmentResult(
         agentId,
-        data?.assigned_agent_id
+        body.conversation?.assigned_agent_id
       );
       if (rejected) {
         toast.error(t('assigneeNoLongerMember'));

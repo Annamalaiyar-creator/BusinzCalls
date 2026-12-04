@@ -1,9 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import {
-  CONVERSATION_SELECT,
   matchesContactFilters,
   normalizeConversations,
 } from '@/lib/inbox/conversations';
@@ -103,49 +101,38 @@ export function ConversationList({
   });
 
   useEffect(() => {
-    const supabase = createClient();
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from('conversations')
-        .select(CONVERSATION_SELECT)
-        .order('last_message_at', { ascending: false });
-
+      const res = await fetch('/api/inbox/conversations', { cache: 'no-store' });
       if (cancelled) return;
 
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields explicitly
-        console.error('Failed to fetch conversations:', {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
+      if (!res.ok) {
         setLoading(false);
         return;
       }
 
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
+      const body = (await res.json()) as {
+        conversations?: Parameters<typeof normalizeConversations>[0];
+      };
+      onConversationsLoadedRef.current(
+        normalizeConversations(body.conversations ?? [])
+      );
       setLoading(false);
     })();
 
     return () => {
       cancelled = true;
     };
-    // `resyncToken` is included so the parent can force a refetch when
-    // the realtime channel reconnects or the tab regains focus — catches
-    // up on any events sent while the WS was disconnected or throttled.
   }, [resyncToken]);
 
-  // Tag definitions for the filter picker — loaded once so labels/colours
-  // stay stable regardless of which conversations happen to be loaded.
   useEffect(() => {
-    const supabase = createClient();
     let cancelled = false;
     (async () => {
-      const { data } = await supabase.from('tags').select('*').order('name');
-      if (!cancelled && data) setTags(data as Tag[]);
+      const res = await fetch('/api/account/tags', { cache: 'no-store' });
+      if (cancelled || !res.ok) return;
+      const body = (await res.json()) as { tags?: Tag[] };
+      if (!cancelled && body.tags) setTags(body.tags);
     })();
     return () => {
       cancelled = true;

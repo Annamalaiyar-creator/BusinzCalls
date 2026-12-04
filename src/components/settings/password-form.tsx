@@ -4,7 +4,6 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, KeyRound } from 'lucide-react';
 
-import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,7 +22,6 @@ const MIN_PASSWORD = 8;
 export function PasswordForm() {
   const t = useTranslations('Settings.profile');
   const { profile } = useAuth();
-  const supabase = createClient();
 
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -49,26 +47,24 @@ export function PasswordForm() {
     setSaving(true);
 
     try {
-      // Supabase doesn't expose a "verify password without issuing a
-      // session" API, so we re-authenticate with the provided current
-      // password. If it matches, the session refreshes silently; if it
-      // doesn't, we abort before calling updateUser.
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: profile.email,
-        password: current,
+      const res = await fetch('/api/native-auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          currentPassword: current,
+          newPassword: next,
+        }),
       });
-      if (signInError) {
-        toast.error(t('currentPasswordIncorrect'));
-        return;
-      }
-
-      const { error: updateError } = await supabase.auth.updateUser({
-        password: next,
-      });
-      if (updateError) {
-        toast.error(
-          t('passwordUpdateFailed', { message: updateError.message })
-        );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 400 && data?.error?.toLowerCase().includes('incorrect')) {
+          toast.error(t('currentPasswordIncorrect'));
+        } else {
+          toast.error(
+            t('passwordUpdateFailed', { message: data?.error || 'Update failed' })
+          );
+        }
         return;
       }
 
