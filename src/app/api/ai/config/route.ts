@@ -16,6 +16,11 @@ import { embedTexts } from '@/lib/ai/embeddings';
 import { AiError, type AiProvider } from '@/lib/ai/types';
 import { normalizeOpenAiCompatibleBaseUrl } from '@/lib/ai/providers/openai-compatible';
 import { canReuseStoredAiKey } from '@/lib/ai/stored-key';
+import {
+  DEFAULT_APPROVED_TEST_NUMBERS,
+  normalizeTestNumbersList,
+  type AiReplyMode,
+} from '@/lib/ai/reply-eligibility';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
@@ -39,7 +44,8 @@ export async function GET() {
     try {
       const res = await query<Record<string, unknown>>(
         `SELECT provider, model, base_url, system_prompt, is_active,
-                auto_reply_enabled, auto_reply_max_per_conversation,
+                auto_reply_enabled, reply_mode, approved_test_numbers,
+                auto_reply_max_per_conversation,
                 handoff_agent_id, api_key, embeddings_api_key
          FROM public.ai_configs
          WHERE account_id = $1
@@ -111,7 +117,31 @@ export async function POST(request: Request) {
         ? body.system_prompt.trim()
         : null;
     const isActive = body.is_active === true;
-    const autoReplyEnabled = body.auto_reply_enabled === true;
+    let replyMode: AiReplyMode = 'disabled';
+    if (typeof body.reply_mode === 'string') {
+      if (
+        body.reply_mode !== 'disabled' &&
+        body.reply_mode !== 'test' &&
+        body.reply_mode !== 'live'
+      ) {
+        return bad('Invalid reply_mode. Must be disabled, test, or live.');
+      }
+      replyMode = body.reply_mode;
+    } else if (body.auto_reply_enabled === true) {
+      replyMode = 'live';
+    }
+    const autoReplyEnabled = replyMode !== 'disabled';
+
+    let approvedTestNumbers: string[] | undefined;
+    if ('approved_test_numbers' in body) {
+      const parsed = normalizeTestNumbersList(body.approved_test_numbers);
+      if (parsed.invalid.length > 0) {
+        return bad(
+          `Invalid E.164 test phone number(s): ${parsed.invalid.join(', ')}`
+        );
+      }
+      approvedTestNumbers = parsed.numbers;
+    }
 
     let maxPer = Number(body.auto_reply_max_per_conversation);
     if (!Number.isFinite(maxPer)) maxPer = 3;
@@ -262,8 +292,14 @@ export async function POST(request: Request) {
       system_prompt: systemPrompt,
       is_active: isActive,
       auto_reply_enabled: autoReplyEnabled,
+      reply_mode: replyMode,
       auto_reply_max_per_conversation: maxPer,
     };
+    if (approvedTestNumbers !== undefined) {
+      shared.approved_test_numbers = approvedTestNumbers;
+    } else if (!existing) {
+      shared.approved_test_numbers = [...DEFAULT_APPROVED_TEST_NUMBERS];
+    }
     // Only touch the handoff target when the form actually sent the field,
     // so a partial save (e.g. flipping a toggle) doesn't wipe it.
     if (handoffProvided) shared.handoff_agent_id = handoffAgentId;

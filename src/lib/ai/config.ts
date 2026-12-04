@@ -1,5 +1,9 @@
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import {
+  DEFAULT_APPROVED_TEST_NUMBERS,
+  type AiReplyMode,
+} from './reply-eligibility';
 import type { AiConfig } from './types';
 
 interface AiConfigRow {
@@ -10,6 +14,8 @@ interface AiConfigRow {
   system_prompt: string | null;
   is_active: boolean;
   auto_reply_enabled: boolean;
+  reply_mode?: AiReplyMode;
+  approved_test_numbers?: string[] | null;
   auto_reply_max_per_conversation: number;
   handoff_agent_id: string | null;
   embeddings_api_key: string | null;
@@ -22,8 +28,8 @@ export async function loadAiConfig(
   const { requireActive = true } = opts;
   const { rows } = await query<AiConfigRow>(
     `SELECT provider, model, base_url, api_key, system_prompt,
-            is_active, auto_reply_enabled, auto_reply_max_per_conversation,
-            handoff_agent_id, embeddings_api_key
+            is_active, auto_reply_enabled, reply_mode, approved_test_numbers,
+            auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key
      FROM public.ai_configs
      WHERE account_id = $1
      LIMIT 1`,
@@ -47,6 +53,13 @@ export async function loadAiConfig(
     }
   }
 
+  const replyMode: AiReplyMode =
+    row.reply_mode === 'test' || row.reply_mode === 'live' || row.reply_mode === 'disabled'
+      ? row.reply_mode
+      : row.auto_reply_enabled
+        ? 'live'
+        : 'disabled';
+
   return {
     provider: row.provider,
     model: row.model,
@@ -54,7 +67,12 @@ export async function loadAiConfig(
     apiKey: decrypt(row.api_key),
     systemPrompt: row.system_prompt,
     isActive: row.is_active,
-    autoReplyEnabled: row.auto_reply_enabled,
+    autoReplyEnabled: replyMode !== 'disabled',
+    replyMode,
+    approvedTestNumbers:
+      Array.isArray(row.approved_test_numbers) && row.approved_test_numbers.length > 0
+        ? row.approved_test_numbers
+        : [...DEFAULT_APPROVED_TEST_NUMBERS],
     autoReplyMaxPerConversation: row.auto_reply_max_per_conversation,
     handoffAgentId: row.handoff_agent_id,
     embeddingsApiKey,

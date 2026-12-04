@@ -8,6 +8,11 @@ import { buildHandoffSummary } from './handoff';
 import { logAiUsage } from './usage';
 import { latestUserMessage } from './query';
 import {
+  DEFAULT_APPROVED_TEST_NUMBERS,
+  isApprovedTestNumber,
+} from './reply-eligibility';
+import { recordAiReplyLog } from './reply-logs';
+import {
   engineSendText,
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send';
@@ -20,7 +25,10 @@ interface DispatchArgs {
   contactId: string;
   configOwnerUserId: string;
   inboundMessageId?: string;
+  contentType?: string;
 }
+
+const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export async function dispatchInboundToAiReply(
   args: DispatchArgs
@@ -31,11 +39,94 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    contentType = 'text',
   } = args;
+
+  const startedAt = Date.now();
+  let logProvider: string | null = null;
+  let logModel: string | null = null;
 
   try {
     const config = await loadAiConfig(accountId);
-    if (!config || !config.autoReplyEnabled) return;
+    if (!config) return;
+
+    logProvider = config.provider;
+    logModel = config.model;
+
+    const effectiveMode =
+      config.replyMode ?? (config.autoReplyEnabled ? 'live' : 'disabled');
+    if (effectiveMode === 'disabled' || !config.autoReplyEnabled) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'mode_disabled',
+      });
+      return;
+    }
+
+    if (contentType !== 'text') {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'unsupported_message_type',
+      });
+      return;
+    }
+
+    if (inboundMessageId) {
+      const dupRes = await query<{ id: string }>(
+        `SELECT id FROM public.ai_reply_logs
+         WHERE account_id = $1 AND incoming_message_id = $2 AND reply_status = 'sent'
+         LIMIT 1`,
+        [accountId, inboundMessageId]
+      ).catch(() => ({ rows: [] as { id: string }[] }));
+      if (dupRes.rows.length > 0) {
+        await recordAiReplyLog({
+          accountId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          replyStatus: 'skipped',
+          skippedReason: 'duplicate_inbound',
+        });
+        return;
+      }
+    }
+
+    if (effectiveMode === 'test') {
+      const { rows: contactRows } = await query<{ phone: string | null }>(
+        `SELECT phone FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [contactId, accountId]
+      );
+      const phone = contactRows[0]?.phone ?? null;
+      const approved =
+        config.approvedTestNumbers ?? [...DEFAULT_APPROVED_TEST_NUMBERS];
+      if (!isApprovedTestNumber(phone, approved)) {
+        await recordAiReplyLog({
+          accountId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          replyStatus: 'skipped',
+          skippedReason: 'not_in_test_numbers',
+        });
+        return;
+      }
+    }
 
     const { rows: autoResponders } = await query<{ id: string }>(
       `SELECT id FROM public.automations
@@ -45,14 +136,28 @@ export async function dispatchInboundToAiReply(
        LIMIT 1`,
       [accountId, ['new_message_received', 'keyword_match']]
     );
-    if (autoResponders.length > 0) return;
+    if (autoResponders.length > 0) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'automation_handled',
+      });
+      return;
+    }
 
     const { rows: convRows } = await query<{
       assigned_agent_id: string | null;
       ai_autoreply_disabled: boolean;
       ai_reply_count: number;
+      status?: string;
+      last_inbound_at?: string | null;
     }>(
-      `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count
+      `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at
        FROM public.conversations
        WHERE id = $1 AND account_id = $2
        LIMIT 1`,
@@ -60,12 +165,99 @@ export async function dispatchInboundToAiReply(
     );
     const conv = convRows[0];
     if (!conv) return;
-    if (conv.assigned_agent_id) return;
-    if (conv.ai_autoreply_disabled) return;
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return;
+
+    const humanTakeover = Boolean(
+      conv.assigned_agent_id || conv.ai_autoreply_disabled
+    );
+    if (humanTakeover) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'human_takeover',
+        humanTakeover: true,
+      });
+      return;
+    }
+
+    if (conv.status === 'closed') {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'conversation_closed',
+      });
+      return;
+    }
+
+    if (conv.last_inbound_at) {
+      const inboundAgeMs = Date.now() - new Date(conv.last_inbound_at).getTime();
+      if (Number.isFinite(inboundAgeMs) && inboundAgeMs > REPLY_WINDOW_MS) {
+        await recordAiReplyLog({
+          accountId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          replyStatus: 'skipped',
+          skippedReason: 'window_expired',
+        });
+        return;
+      }
+    }
+
+    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'max_replies_reached',
+      });
+      return;
+    }
 
     const messages = await buildConversationContext(conversationId);
-    if (messages.length === 0) return;
+    if (messages.length === 0) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'empty_context',
+      });
+      return;
+    }
+
+    // Prevent AI-to-AI loops: the latest context turn must be from the customer ('user').
+    if (messages[messages.length - 1]?.role !== 'user') {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'ai_loop_prevented',
+      });
+      return;
+    }
 
     const acctLimit = checkRateLimit(
       `ai-autoreply:${accountId}`,
@@ -75,6 +267,16 @@ export async function dispatchInboundToAiReply(
       console.warn(
         `[ai auto-reply] account ${accountId} hit the per-account rate limit — skipping this inbound.`
       );
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'rate_limited',
+      });
       return;
     }
 
@@ -109,7 +311,9 @@ export async function dispatchInboundToAiReply(
       usage,
     });
 
-    if (handoff || !text) {
+    const responseTimeMs = Date.now() - startedAt;
+
+    if (handoff || !text || !text.trim()) {
       const summary = buildHandoffSummary({
         messages,
         replyCount: conv.ai_reply_count ?? 0,
@@ -129,6 +333,21 @@ export async function dispatchInboundToAiReply(
           [conversationId, config.handoffAgentId, accountId]
         );
       }
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        responseTimeMs,
+        promptTokens: usage?.promptTokens,
+        completionTokens: usage?.completionTokens,
+        totalTokens: usage?.totalTokens,
+        replyStatus: 'handoff',
+        skippedReason: handoff ? 'model_handoff' : 'empty_ai_response',
+        humanTakeover: true,
+      });
       return;
     }
 
@@ -136,6 +355,20 @@ export async function dispatchInboundToAiReply(
       inboundMessageId &&
       (await hasNewerInbound(conversationId, inboundMessageId))
     ) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        responseTimeMs,
+        promptTokens: usage?.promptTokens,
+        completionTokens: usage?.completionTokens,
+        totalTokens: usage?.totalTokens,
+        replyStatus: 'skipped',
+        skippedReason: 'superseded_by_newer_inbound',
+      });
       return;
     }
 
@@ -149,18 +382,57 @@ export async function dispatchInboundToAiReply(
        RETURNING id`,
       [conversationId, accountId, config.autoReplyMaxPerConversation]
     );
-    if (claimedRows.length === 0) return;
+    if (claimedRows.length === 0) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        responseTimeMs,
+        replyStatus: 'skipped',
+        skippedReason: 'claim_race_or_limit',
+      });
+      return;
+    }
 
-    await engineSendText({
+    const sendResult = await engineSendText({
       accountId,
       userId: configOwnerUserId,
       conversationId,
       contactId,
-      text,
+      text: text.trim(),
       aiGenerated: true,
+    });
+
+    await recordAiReplyLog({
+      accountId,
+      conversationId,
+      contactId,
+      incomingMessageId: inboundMessageId,
+      outgoingMessageId: sendResult?.whatsapp_message_id ?? null,
+      provider: logProvider,
+      model: logModel,
+      responseTimeMs,
+      promptTokens: usage?.promptTokens,
+      completionTokens: usage?.completionTokens,
+      totalTokens: usage?.totalTokens,
+      replyStatus: 'sent',
     });
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err);
+    await recordAiReplyLog({
+      accountId,
+      conversationId,
+      contactId,
+      incomingMessageId: inboundMessageId,
+      provider: logProvider,
+      model: logModel,
+      responseTimeMs: Date.now() - startedAt,
+      replyStatus: 'failed',
+      failureReason: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -189,15 +461,17 @@ async function showTypingIndicator(
   inboundMessageId: string
 ): Promise<void> {
   try {
-    const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-      accountId
-    );
+    const creds = await loadAccountMetaCredentials(accountId);
+    if (!creds) return;
     await sendTypingIndicator({
-      phoneNumberId,
-      accessToken,
+      phoneNumberId: creds.phoneNumberId,
+      accessToken: creds.accessToken,
       messageId: inboundMessageId,
     });
   } catch (err) {
-    console.warn('[ai auto-reply] typing indicator failed (continuing):', err);
+    console.warn(
+      '[ai auto-reply] typing indicator failed (non-fatal):',
+      err
+    );
   }
 }

@@ -16,6 +16,7 @@ import {
 } from '@/lib/whatsapp/phone-utils';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope';
+import { checkOutboundAutomationSafety } from '@/lib/ai/reply-eligibility';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('LibErrors');
@@ -181,6 +182,16 @@ export async function engineSendText(
       args.contactId
     );
 
+  if (!args.aiGenerated) {
+    const safety = await checkOutboundAutomationSafety({
+      accountId: args.accountId,
+      contactPhone: contact.phone,
+    });
+    if (!safety.allowed) {
+      throw new Error(`Outbound automation blocked (${safety.reason ?? 'safety_policy'})`);
+    }
+  }
+
   const { waMessageId, workingPhone } = await sendWithPhoneRetry(
     sendTarget,
     async (phone) => {
@@ -220,6 +231,7 @@ interface SendMediaEngineArgs {
   link: string;
   caption?: string;
   filename?: string;
+  aiGenerated?: boolean;
 }
 
 export async function engineSendMedia(
@@ -231,6 +243,16 @@ export async function engineSendMedia(
       args.conversationId,
       args.contactId
     );
+
+  if (!args.aiGenerated) {
+    const safety = await checkOutboundAutomationSafety({
+      accountId: args.accountId,
+      contactPhone: contact.phone,
+    });
+    if (!safety.allowed) {
+      throw new Error(`Outbound automation blocked (${safety.reason ?? 'safety_policy'})`);
+    }
+  }
 
   const { waMessageId, workingPhone } = await sendWithPhoneRetry(
     sendTarget,

@@ -11,6 +11,8 @@ import {
   EyeOff,
   ChevronDown,
   ChevronUp,
+  Plus,
+  X,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
@@ -31,7 +33,11 @@ import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
 import { invalidateAiAccountStatus } from '@/lib/ai/account-status-cache';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
-import type { AiProvider } from '@/lib/ai/types';
+import {
+  DEFAULT_APPROVED_TEST_NUMBERS,
+  normalizeToE164,
+} from '@/lib/ai/test-numbers';
+import type { AiProvider, AiReplyMode } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 
 const MASKED_KEY = '••••••••••••••••';
@@ -245,8 +251,13 @@ export function AiConfig() {
   const [hasStoredEmbeddingsKey, setHasStoredEmbeddingsKey] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [isActive, setIsActive] = useState(false);
-  const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
+  const [replyMode, setReplyMode] = useState<AiReplyMode>('disabled');
+  const [approvedTestNumbers, setApprovedTestNumbers] = useState<string[]>([
+    ...DEFAULT_APPROVED_TEST_NUMBERS,
+  ]);
+  const [newTestNumber, setNewTestNumber] = useState('');
   const [maxPerConversation, setMaxPerConversation] = useState(3);
+  const autoReplyEnabled = replyMode !== 'disabled';
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
 
@@ -271,7 +282,21 @@ export function AiConfig() {
         setBaseUrl(data.base_url ?? '');
         setSystemPrompt(data.system_prompt ?? '');
         setIsActive(data.is_active);
-        setAutoReplyEnabled(data.auto_reply_enabled);
+        const loadedMode: AiReplyMode =
+          data.reply_mode === 'test' ||
+          data.reply_mode === 'live' ||
+          data.reply_mode === 'disabled'
+            ? data.reply_mode
+            : data.auto_reply_enabled
+              ? 'live'
+              : 'disabled';
+        setReplyMode(loadedMode);
+        setApprovedTestNumbers(
+          Array.isArray(data.approved_test_numbers) &&
+            data.approved_test_numbers.length > 0
+            ? data.approved_test_numbers
+            : [...DEFAULT_APPROVED_TEST_NUMBERS]
+        );
         setMaxPerConversation(data.auto_reply_max_per_conversation ?? 3);
         setHandoffAgentId(data.handoff_agent_id ?? '');
         setHasStoredKey(Boolean(data.has_key));
@@ -394,6 +419,8 @@ export function AiConfig() {
     system_prompt: systemPrompt.trim() || null,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
+    reply_mode: replyMode,
+    approved_test_numbers: approvedTestNumbers,
     auto_reply_max_per_conversation: maxPerConversation,
     handoff_agent_id: handoffAgentId || null,
   });
@@ -472,7 +499,7 @@ export function AiConfig() {
         setEmbeddingsKey('');
         setEmbeddingsKeyEdited(false);
         setIsActive(false);
-        setAutoReplyEnabled(false);
+        setReplyMode('disabled');
         setSystemPrompt('');
         setHandoffAgentId('');
         setPresetId('openai');
@@ -752,36 +779,114 @@ export function AiConfig() {
                 ))}
               </select>
             </div>
-            <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
-              <div>
-                <p className="text-foreground text-sm font-medium">
-                  Auto-reply
-                </p>
-                <p className="text-muted-foreground text-xs">
-                  Automatically reply to inbound messages (max per
-                  conversation).
-                </p>
+            <div className="border-border space-y-3 rounded-md border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-foreground text-sm font-medium">
+                    AI Reply Mode
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    {replyMode === 'disabled'
+                      ? 'Manual AI-assisted drafts only.'
+                      : replyMode === 'test'
+                        ? 'Automatic replies only to approved test numbers.'
+                        : 'Automatic replies to eligible customer conversations.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Select
+                    value={replyMode}
+                    onValueChange={(v) => setReplyMode(v as AiReplyMode)}
+                    disabled={disabled || !isActive}
+                  >
+                    <SelectTrigger className="w-40" aria-label="AI Reply Mode">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="disabled">Disabled</SelectItem>
+                      <SelectItem value="test">Test Mode</SelectItem>
+                      <SelectItem value="live" disabled={!canEdit}>
+                        Live Mode
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={maxPerConversation}
+                    onChange={(e) =>
+                      setMaxPerConversation(
+                        Math.min(20, Math.max(1, Number(e.target.value) || 1))
+                      )
+                    }
+                    disabled={disabled || !autoReplyEnabled}
+                    className="w-16"
+                    title="Max auto-replies per conversation"
+                  />
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={maxPerConversation}
-                  onChange={(e) =>
-                    setMaxPerConversation(
-                      Math.min(20, Math.max(1, Number(e.target.value) || 1))
-                    )
-                  }
-                  disabled={disabled || !autoReplyEnabled}
-                  className="w-16"
-                />
-                <Switch
-                  checked={autoReplyEnabled}
-                  onCheckedChange={setAutoReplyEnabled}
-                  disabled={disabled || !isActive}
-                />
-              </div>
+
+              {replyMode === 'test' && (
+                <div className="border-border space-y-2 border-t pt-3">
+                  <Label className="text-xs">
+                    Approved Test Numbers (E.164)
+                  </Label>
+                  <div className="flex gap-2">
+                    <Input
+                      value={newTestNumber}
+                      onChange={(e) => setNewTestNumber(e.target.value)}
+                      placeholder="+91 70929 96057"
+                      disabled={disabled}
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={disabled || !newTestNumber.trim()}
+                      onClick={() => {
+                        const normalized = normalizeToE164(newTestNumber);
+                        if (!normalized) {
+                          toast.error('Enter a valid E.164 phone number (e.g. +91 70929 96057).');
+                          return;
+                        }
+                        if (!approvedTestNumbers.includes(normalized)) {
+                          setApprovedTestNumbers([...approvedTestNumbers, normalized]);
+                        }
+                        setNewTestNumber('');
+                      }}
+                    >
+                      <Plus className="mr-1 h-3.5 w-3.5" />
+                      Add
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {approvedTestNumbers.map((num) => (
+                      <span
+                        key={num}
+                        className="bg-muted text-foreground inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-xs"
+                      >
+                        {num}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setApprovedTestNumbers(
+                                approvedTestNumbers.filter((n) => n !== num)
+                              )
+                            }
+                            aria-label={`Remove ${num}`}
+                            className="text-muted-foreground hover:text-foreground"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label>Embeddings key (optional)</Label>

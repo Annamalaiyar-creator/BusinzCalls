@@ -950,6 +950,9 @@ async function processMessage(
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
+  const inboundText = contentText ?? message.text?.body ?? '';
+  let contentConsumed = false;
+
   if (automationEnabled) {
     const flowResult = await dispatchInboundToFlows({
       accountId,
@@ -977,7 +980,6 @@ async function processMessage(
     // message all exist before any step — including send_message — runs.
     // Fire-and-forget: a slow or failing automation must not block the
     // webhook's 200 OK response to Meta.
-    const inboundText = contentText ?? message.text?.body ?? '';
 
     // An automation parked at a "wait for reply" Send Buttons / Send List
     // step takes this message as its reply — a tap or typed text — and
@@ -998,7 +1000,7 @@ async function processMessage(
             interactive_reply_id: interactiveReplyId ?? undefined,
           },
         });
-    const contentConsumed = flowConsumed || automationConsumed;
+    contentConsumed = flowConsumed || automationConsumed;
 
     const automationTriggers: (
       | 'new_contact_created'
@@ -1051,23 +1053,20 @@ async function processMessage(
         },
       }).catch((err) => console.error('[automations] dispatch failed:', err));
     }
+  }
 
-    // AI auto-reply. Runs only for plain-text inbound the deterministic
-    // flow runner did NOT consume (flows win over the LLM), and only when
-    // the account has enabled it. Awaited inside `after()` (same reason as
-    // the webhook dispatch below); `dispatchInboundToAiReply` owns its
-    // eligibility gates + try/catch and never throws.
-    if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
-      await dispatchInboundToAiReply({
-        accountId,
-        conversationId: conversation.id,
-        contactId: contactRecord.id,
-        configOwnerUserId,
-        // Lets the bot show "typing…" (and mark the message read) while
-        // the reply is generated.
-        inboundMessageId: message.id,
-      });
-    }
+  // Controlled AI auto-reply: runs independently of `messaging_automation_enabled`
+  // when AI reply_mode is 'test' or 'live' (default 'disabled'), so Test Mode
+  // works safely while unrelated automations stay disabled.
+  if (!contentConsumed && !interactiveReplyId && (contentType !== 'text' || inboundText.trim())) {
+    await dispatchInboundToAiReply({
+      accountId,
+      conversationId: conversation.id,
+      contactId: contactRecord.id,
+      configOwnerUserId,
+      inboundMessageId: message.id,
+      contentType,
+    });
   }
 
   // message.received webhook (public API). Awaited — not fire-and-forget

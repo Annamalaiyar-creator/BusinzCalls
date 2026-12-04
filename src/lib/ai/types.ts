@@ -7,6 +7,7 @@
 // ============================================================
 
 export type AiProvider = 'openai' | 'anthropic' | 'openai_compatible';
+export type AiReplyMode = 'disabled' | 'test' | 'live';
 
 /**
  * Account AI setup, decrypted and ready to use. Produced by
@@ -22,6 +23,8 @@ export interface AiConfig {
   systemPrompt: string | null;
   isActive: boolean;
   autoReplyEnabled: boolean;
+  replyMode?: AiReplyMode;
+  approvedTestNumbers?: string[];
   autoReplyMaxPerConversation: number;
   /** Where auto-reply hands a conversation off when the model bails: an
    *  agent's `auth.users.id`, or null to leave it unassigned (drop into
