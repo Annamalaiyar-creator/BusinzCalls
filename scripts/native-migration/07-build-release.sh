@@ -16,6 +16,7 @@ confirm_production "Build native release in $RELEASE_DIR?"
 mkdir -p "$RELEASE_DIR"
 rsync -a --delete --exclude='.git' --exclude='node_modules' --exclude='.next' "$APP_DIR/" "$RELEASE_DIR/"
 cd "$RELEASE_DIR"
-npm ci --omit=dev
+npm ci
 NEXT_PUBLIC_SUPABASE_URL="" NEXT_PUBLIC_SUPABASE_ANON_KEY="" npx next build --webpack
+npm prune --omit=dev
 log_pass "Isolated release built successfully in $RELEASE_DIR."
