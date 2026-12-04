@@ -73,19 +73,9 @@ export async function claimIncomingAiReplyLog(entry: {
     return await withTenantTransaction(
       { accountId: entry.accountId, userId: entry.userId ?? null },
       async (client) => {
-        if (entry.incomingMessageId) {
-          await client.query(
-            `UPDATE public.ai_reply_logs
-             SET reply_status = 'failed',
-                 failure_reason = COALESCE(failure_reason, 'stale_processing_timeout')
-             WHERE account_id = $1
-               AND incoming_message_id = $2
-               AND reply_status = 'processing'
-               AND created_at < now() - interval '2 minutes'`,
-            [entry.accountId, entry.incomingMessageId]
-          );
-        }
-
+        // Never re-claim an existing 'processing' or 'sent' row: if a worker
+        // crashed after Meta accepted a reply or hit an uncertain Meta timeout,
+        // the partial unique index keeps blocking duplicate automatic retries.
         const { rows } = await client.query<{ id: string }>(
           `INSERT INTO public.ai_reply_logs (
              account_id, conversation_id, contact_id, incoming_message_id,
