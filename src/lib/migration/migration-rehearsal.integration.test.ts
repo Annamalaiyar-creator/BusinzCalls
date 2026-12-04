@@ -21,10 +21,12 @@ const { storageDir, legacyStorageDir } = vi.hoisted(() => {
 });
 
 import {
+  activateAdminAccount,
   decryptWithHexKey,
   encryptWithHexKey,
   migrateDatabaseAndAuth,
   migrateStorageAndUrls,
+  verifyAdminLogin,
 } from './migrator';
 
 function hasLocalPostgres(): boolean {
@@ -132,10 +134,11 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
         user_id UUID,
         phone_number_id TEXT NOT NULL,
         access_token TEXT NOT NULL,
+        verify_token TEXT,
         status TEXT NOT NULL DEFAULT 'connected',
-        messaging_automation_enabled BOOLEAN NOT NULL DEFAULT false,
-        voice_calling_enabled BOOLEAN NOT NULL DEFAULT false,
-        dry_run_mode BOOLEAN NOT NULL DEFAULT true,
+        messaging_automation_enabled BOOLEAN NOT NULL DEFAULT true,
+        voice_calling_enabled BOOLEAN NOT NULL DEFAULT true,
+        dry_run_mode BOOLEAN NOT NULL DEFAULT false,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
@@ -207,13 +210,14 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
       [contactId, accId, userId]
     );
     await srcPool.query(
-      'INSERT INTO public.whatsapp_config (id, account_id, user_id, phone_number_id, access_token) VALUES ($1, $2, $3, $4, $5)',
+      'INSERT INTO public.whatsapp_config (id, account_id, user_id, phone_number_id, access_token, verify_token, messaging_automation_enabled, voice_calling_enabled, dry_run_mode) VALUES ($1, $2, $3, $4, $5, $6, true, true, false)',
       [
         crypto.randomUUID(),
         accId,
         userId,
         '9988776655',
         encryptWithHexKey('meta-secret-wa-token', OLD_KEY),
+        encryptWithHexKey('meta-verify-tok', OLD_KEY),
       ]
     );
     await srcPool.query(
@@ -272,24 +276,88 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
     fs.rmSync(legacyStorageDir, { recursive: true, force: true });
   });
 
-  it('migrates DB, auth, re-encrypts credentials, migrates storage, and is idempotent', async () => {
+  it('migrates DB, auth, safety flags, credentials, storage, syncs updates/deletes, and rolls back on failure', async () => {
+    const resetFile = path.join(storageDir, 'admin-reset.json');
     const first = await migrateDatabaseAndAuth({
       sourceUrl,
       targetUrl,
       oldEncryptionKey: OLD_KEY,
       newEncryptionKey: NEW_KEY,
       appRole: 'businzcalls_app',
+      adminResetOutputPath: resetFile,
     });
 
     expect(first.auth.usersMigrated).toBe(1);
     expect(first.auth.resetRequiredCount).toBe(1);
     expect(first.auth.resetTokensIssued).toBe(1);
     expect(first.auth.adminCount).toBe(1);
+    expect(first.auth.resetDeliveryFile).toBe(resetFile);
+    expect(fs.existsSync(resetFile)).toBe(true);
     expect(first.credentials.whatsappConfigsVerified).toBe(1);
+    expect(first.credentials.whatsappVerifyTokensVerified).toBe(1);
     expect(first.credentials.aiConfigsVerified).toBe(1);
     expect(first.credentials.integrationsVerified).toBe(1);
+    expect(first.whatsappSafety).toEqual({
+      totalConfigs: 1,
+      automationDisabledCount: 1,
+      voiceDisabledCount: 1,
+      dryRunEnabledCount: 1,
+    });
+    expect(first.schemaAudit.migrationsTracked).toHaveLength(4);
+    expect(first.schemaAudit.unmappedSourceTables).toEqual([]);
 
-    // Re-run to verify idempotency
+    // Admin activation & login verification
+    await activateAdminAccount({
+      targetUrl,
+      email: 'admin@rehearsal.test',
+      newPassword: 'StrongAdminPassword123!',
+    });
+    expect(
+      await verifyAdminLogin({
+        targetUrl,
+        email: 'admin@rehearsal.test',
+        password: 'StrongAdminPassword123!',
+      })
+    ).toBe(true);
+    expect(
+      await verifyAdminLogin({
+        targetUrl,
+        email: 'admin@rehearsal.test',
+        password: 'WrongPassword',
+      })
+    ).toBe(false);
+
+    // Update source contact + add & delete a second contact to verify UPDATE and DELETE sync
+    const srcPool = new Pool({ connectionString: sourceUrl });
+    const tempContactId = crypto.randomUUID();
+    await srcPool.query(
+      "INSERT INTO public.contacts (id, account_id, user_id, phone, name) VALUES ($1, '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '+15551230002', 'Temp Lead')",
+      [tempContactId]
+    );
+    await srcPool.query(
+      "UPDATE public.contacts SET name = 'Updated Lead' WHERE id = '33333333-3333-4333-8333-333333333333'"
+    );
+
+    // Intentional failure test: _injectErrorAfterTables must roll back Temp Lead completely
+    await expect(
+      migrateDatabaseAndAuth({
+        sourceUrl,
+        targetUrl,
+        oldEncryptionKey: OLD_KEY,
+        newEncryptionKey: NEW_KEY,
+        _injectErrorAfterTables: true,
+      })
+    ).rejects.toThrow(/Injected migration failure/);
+
+    const tgtPool = new Pool({ connectionString: targetUrl });
+    const rolledBackContact = await tgtPool.query(
+      'SELECT name FROM public.contacts WHERE id = $1',
+      [tempContactId]
+    );
+    expect(rolledBackContact.rows).toHaveLength(0);
+
+    // Delete Temp Lead from source and sync updated contact
+    await srcPool.query('DELETE FROM public.contacts WHERE id = $1', [tempContactId]);
     const second = await migrateDatabaseAndAuth({
       sourceUrl,
       targetUrl,
@@ -297,31 +365,106 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
       newEncryptionKey: NEW_KEY,
     });
     expect(second.auth.usersMigrated).toBe(1);
+    const updatedContact = await tgtPool.query<{ name: string }>(
+      "SELECT name FROM public.contacts WHERE id = '33333333-3333-4333-8333-333333333333'"
+    );
+    expect(updatedContact.rows[0]?.name).toBe('Updated Lead');
+    // Preserves already-activated scrypt password hash
+    expect(
+      await verifyAdminLogin({
+        targetUrl,
+        email: 'admin@rehearsal.test',
+        password: 'StrongAdminPassword123!',
+      })
+    ).toBe(true);
 
+    // Strict storage migration aborts on missing file
+    await expect(
+      migrateStorageAndUrls({
+        sourceUrl,
+        targetUrl,
+        legacyStorageRoot: legacyStorageDir,
+        strict: true,
+      })
+    ).rejects.toThrow(/Storage migration blocked/);
+
+    // Remove intentionally missing object row, then verify strict + idempotent storage migration
+    await srcPool.query("DELETE FROM storage.objects WHERE name LIKE '%missing-doc.pdf'");
     const storageReport = await migrateStorageAndUrls({
       sourceUrl,
       targetUrl,
       legacyStorageRoot: legacyStorageDir,
+      strict: true,
     });
-    expect(storageReport.objectsFound).toBe(2);
+    expect(storageReport.objectsFound).toBe(1);
     expect(storageReport.filesMigrated).toBe(1);
     expect(storageReport.checksumsVerified).toBe(1);
     expect(storageReport.urlsRewritten).toBe(1);
-    expect(storageReport.missingFiles).toHaveLength(1);
+    expect(storageReport.verifiedReferences).toBe(1);
+    expect(storageReport.missingFiles).toHaveLength(0);
 
-    const tgtPool = new Pool({ connectionString: targetUrl });
+    const storageRepeat = await migrateStorageAndUrls({
+      sourceUrl,
+      targetUrl,
+      legacyStorageRoot: legacyStorageDir,
+      strict: true,
+    });
+    expect(storageRepeat.filesMigrated).toBe(0);
+    expect(storageRepeat.filesReusedIdempotent).toBe(1);
+
+    // Path traversal rejection
+    await srcPool.query(
+      "INSERT INTO storage.objects (id, bucket_id, name) VALUES ($1, 'chat-media', '../../etc/passwd')",
+      [crypto.randomUUID()]
+    );
+    await expect(
+      migrateStorageAndUrls({
+        sourceUrl,
+        targetUrl,
+        legacyStorageRoot: legacyStorageDir,
+        strict: true,
+      })
+    ).rejects.toThrow(/Path traversal rejected/);
+
+    // Malformed encrypted credential rejection
+    await srcPool.query(
+      "UPDATE public.whatsapp_config SET access_token = 'not-valid-ciphertext'"
+    );
+    await expect(
+      migrateDatabaseAndAuth({
+        sourceUrl,
+        targetUrl,
+        oldEncryptionKey: OLD_KEY,
+        newEncryptionKey: NEW_KEY,
+      })
+    ).rejects.toThrow(/Failed to decrypt credential/);
+
+    await srcPool.end();
+
     const msgRes = await tgtPool.query<{ media_url: string }>(
       'SELECT media_url FROM public.messages'
     );
     expect(msgRes.rows[0].media_url).toMatch(/^\/api\/native-storage\/[0-9a-f-]+$/);
 
-    const waRes = await tgtPool.query<{ access_token: string }>(
-      'SELECT access_token FROM public.whatsapp_config'
+    const waRes = await tgtPool.query<{
+      access_token: string;
+      verify_token: string;
+      messaging_automation_enabled: boolean;
+      voice_calling_enabled: boolean;
+      dry_run_mode: boolean;
+    }>(
+      'SELECT access_token, verify_token, messaging_automation_enabled, voice_calling_enabled, dry_run_mode FROM public.whatsapp_config'
     );
     expect(() => decryptWithHexKey(waRes.rows[0].access_token, OLD_KEY)).toThrow();
     expect(decryptWithHexKey(waRes.rows[0].access_token, NEW_KEY)).toBe(
       'meta-secret-wa-token'
     );
+    expect(decryptWithHexKey(waRes.rows[0].verify_token, NEW_KEY)).toBe(
+      'meta-verify-tok'
+    );
+    expect(waRes.rows[0].messaging_automation_enabled).toBe(false);
+    expect(waRes.rows[0].voice_calling_enabled).toBe(false);
+    expect(waRes.rows[0].dry_run_mode).toBe(true);
     await tgtPool.end();
   });
 });

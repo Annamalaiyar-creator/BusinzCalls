@@ -34,21 +34,29 @@ const GCM_IV_LENGTH = 12;
 const CBC_IV_LENGTH = 16;
 const AUTH_TAG_LENGTH = 16;
 
-export function encrypt(text: string): string {
+function parseHexKey(hexKey: string): Buffer {
+  if (!/^[0-9a-fA-F]{64}$/.test(hexKey)) {
+    throw new Error('ENCRYPTION_KEY must be a 64-character hex string');
+  }
+  return Buffer.from(hexKey, 'hex');
+}
+
+export function encryptWithKey(text: string, hexKey: string): string {
   const iv = crypto.randomBytes(GCM_IV_LENGTH);
-  const cipher = crypto.createCipheriv(
-    'aes-256-gcm',
-    Buffer.from(ENCRYPTION_KEY, 'hex'),
-    iv
-  );
+  const cipher = crypto.createCipheriv('aes-256-gcm', parseHexKey(hexKey), iv);
   let encrypted = cipher.update(text, 'utf8', 'hex');
   encrypted += cipher.final('hex');
   const authTag = cipher.getAuthTag();
   return `${iv.toString('hex')}:${encrypted}:${authTag.toString('hex')}`;
 }
 
-export function decrypt(encryptedText: string): string {
+export function encrypt(text: string): string {
+  return encryptWithKey(text, process.env.ENCRYPTION_KEY ?? ENCRYPTION_KEY);
+}
+
+export function decryptWithKey(encryptedText: string, hexKey: string): string {
   const parts = encryptedText.split(':');
+  const key = parseHexKey(hexKey);
 
   if (parts.length === 3) {
     // GCM — current format.
@@ -65,11 +73,7 @@ export function decrypt(encryptedText: string): string {
         `Encrypted token has unexpected GCM auth-tag length ${authTag.length}`
       );
     }
-    const decipher = crypto.createDecipheriv(
-      'aes-256-gcm',
-      Buffer.from(ENCRYPTION_KEY, 'hex'),
-      iv
-    );
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
     let decrypted = decipher.update(ctHex, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
@@ -85,11 +89,7 @@ export function decrypt(encryptedText: string): string {
         `Encrypted token has unexpected CBC IV length ${iv.length}`
       );
     }
-    const decipher = crypto.createDecipheriv(
-      'aes-256-cbc',
-      Buffer.from(ENCRYPTION_KEY, 'hex'),
-      iv
-    );
+    const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
     let decrypted = decipher.update(ctHex, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
     return decrypted;
@@ -99,6 +99,13 @@ export function decrypt(encryptedText: string): string {
     `Encrypted token has unrecognised format (expected 1 or 2 colons, got ${
       parts.length - 1
     })`
+  );
+}
+
+export function decrypt(encryptedText: string): string {
+  return decryptWithKey(
+    encryptedText,
+    process.env.ENCRYPTION_KEY ?? ENCRYPTION_KEY
   );
 }
 

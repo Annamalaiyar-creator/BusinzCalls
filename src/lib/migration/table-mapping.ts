@@ -2,9 +2,25 @@ export interface TableMappingSpec {
   sourceSchema: 'auth' | 'public' | 'storage';
   sourceTable: string;
   targetTable: string;
-  conflictTarget: string;
+  conflictTarget: string | string[];
+  required?: boolean;
   notes?: string;
 }
+
+export const REQUIRED_SQL_MIGRATIONS = [
+  '0001_native_foundation.sql',
+  '0002_native_application_schema.sql',
+  '0003_native_realtime_notify.sql',
+  '0004_native_realtime_durable.sql',
+] as const;
+
+export const NATIVE_ONLY_TABLES = [
+  'user_sessions',
+  'password_reset_tokens',
+  'stored_files',
+  'realtime_events',
+  '_native_migrations',
+] as const;
 
 export const EXCLUDED_SUPABASE_ARTIFACTS = [
   'auth.schema_migrations',
@@ -34,12 +50,14 @@ export const TABLE_MIGRATION_ORDER: TableMappingSpec[] = [
     sourceTable: 'accounts',
     targetTable: 'accounts',
     conflictTarget: 'id',
+    required: true,
   },
   {
     sourceSchema: 'auth',
     sourceTable: 'users',
     targetTable: 'users',
     conflictTarget: 'id',
+    required: true,
     notes: 'Maps id, email, created_at, updated_at; marks legacy bcrypt hashes as !RESET_REQUIRED and issues hashed reset tokens.',
   },
   {
@@ -47,6 +65,7 @@ export const TABLE_MIGRATION_ORDER: TableMappingSpec[] = [
     sourceTable: 'profiles',
     targetTable: 'profiles',
     conflictTarget: 'id',
+    required: true,
   },
   {
     sourceSchema: 'public',
@@ -59,6 +78,7 @@ export const TABLE_MIGRATION_ORDER: TableMappingSpec[] = [
     sourceTable: 'contacts',
     targetTable: 'contacts',
     conflictTarget: 'id',
+    required: true,
     notes: 'Skips generated column phone_normalized so PostgreSQL recomputes it.',
   },
   {
@@ -96,7 +116,8 @@ export const TABLE_MIGRATION_ORDER: TableMappingSpec[] = [
     sourceTable: 'whatsapp_config',
     targetTable: 'whatsapp_config',
     conflictTarget: 'id',
-    notes: 'Re-encrypts access_token from legacy ENCRYPTION_KEY to new ENCRYPTION_KEY.',
+    required: true,
+    notes: 'Re-encrypts access_token & verify_token from legacy ENCRYPTION_KEY to new ENCRYPTION_KEY and enforces safety flags.',
   },
   {
     sourceSchema: 'public',
@@ -109,12 +130,14 @@ export const TABLE_MIGRATION_ORDER: TableMappingSpec[] = [
     sourceTable: 'conversations',
     targetTable: 'conversations',
     conflictTarget: 'id',
+    required: true,
   },
   {
     sourceSchema: 'public',
     sourceTable: 'messages',
     targetTable: 'messages',
     conflictTarget: 'id',
+    required: true,
   },
   {
     sourceSchema: 'public',
