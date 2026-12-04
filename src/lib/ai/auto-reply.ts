@@ -11,7 +11,11 @@ import {
   DEFAULT_APPROVED_TEST_NUMBERS,
   isApprovedTestNumber,
 } from './reply-eligibility';
-import { recordAiReplyLog } from './reply-logs';
+import {
+  claimIncomingAiReplyLog,
+  finalizeAiReplyLog,
+  recordAiReplyLog,
+} from './reply-logs';
 import {
   engineSendText,
   loadAccountMetaCredentials,
@@ -45,6 +49,7 @@ export async function dispatchInboundToAiReply(
   const startedAt = Date.now();
   let logProvider: string | null = null;
   let logModel: string | null = null;
+  let claimId: string | null = null;
 
   try {
     const config = await loadAiConfig(accountId);
@@ -83,37 +88,16 @@ export async function dispatchInboundToAiReply(
       return;
     }
 
-    if (inboundMessageId) {
-      const dupRes = await query<{ id: string }>(
-        `SELECT id FROM public.ai_reply_logs
-         WHERE account_id = $1 AND incoming_message_id = $2 AND reply_status = 'sent'
-         LIMIT 1`,
-        [accountId, inboundMessageId]
-      ).catch(() => ({ rows: [] as { id: string }[] }));
-      if (dupRes.rows.length > 0) {
-        await recordAiReplyLog({
-          accountId,
-          conversationId,
-          contactId,
-          incomingMessageId: inboundMessageId,
-          provider: logProvider,
-          model: logModel,
-          replyStatus: 'skipped',
-          skippedReason: 'duplicate_inbound',
-        });
-        return;
-      }
-    }
-
+    let contactPhone: string | null = null;
     if (effectiveMode === 'test') {
       const { rows: contactRows } = await query<{ phone: string | null }>(
         `SELECT phone FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
         [contactId, accountId]
       );
-      const phone = contactRows[0]?.phone ?? null;
+      contactPhone = contactRows[0]?.phone ?? null;
       const approved =
         config.approvedTestNumbers ?? [...DEFAULT_APPROVED_TEST_NUMBERS];
-      if (!isApprovedTestNumber(phone, approved)) {
+      if (!isApprovedTestNumber(contactPhone, approved)) {
         await recordAiReplyLog({
           accountId,
           conversationId,
@@ -280,6 +264,30 @@ export async function dispatchInboundToAiReply(
       return;
     }
 
+    // Atomic incoming-message claim BEFORE invoking AI or Meta typing indicator.
+    const claim = await claimIncomingAiReplyLog({
+      accountId,
+      conversationId,
+      contactId,
+      incomingMessageId: inboundMessageId,
+      provider: logProvider,
+      model: logModel,
+    });
+    if (!claim.claimed) {
+      await recordAiReplyLog({
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'duplicate_inbound',
+      });
+      return;
+    }
+    claimId = claim.claimId;
+
     if (inboundMessageId) {
       await showTypingIndicator(accountId, inboundMessageId);
     }
@@ -333,7 +341,7 @@ export async function dispatchInboundToAiReply(
           [conversationId, config.handoffAgentId, accountId]
         );
       }
-      await recordAiReplyLog({
+      await finalizeAiReplyLog(claimId, {
         accountId,
         conversationId,
         contactId,
@@ -355,7 +363,7 @@ export async function dispatchInboundToAiReply(
       inboundMessageId &&
       (await hasNewerInbound(conversationId, inboundMessageId))
     ) {
-      await recordAiReplyLog({
+      await finalizeAiReplyLog(claimId, {
         accountId,
         conversationId,
         contactId,
@@ -372,18 +380,14 @@ export async function dispatchInboundToAiReply(
       return;
     }
 
-    const { rows: claimedRows } = await query<{ id: string }>(
-      `UPDATE public.conversations
-       SET ai_reply_count = ai_reply_count + 1
-       WHERE id = $1
-         AND account_id = $2
-         AND ai_reply_count < $3
-         AND ai_autoreply_disabled = false
-       RETURNING id`,
-      [conversationId, accountId, config.autoReplyMaxPerConversation]
-    );
-    if (claimedRows.length === 0) {
-      await recordAiReplyLog({
+    // Pre-send recheck: re-verify replyMode, test-number eligibility, human takeover,
+    // and reply limits immediately before sending.
+    const latestConfig = await loadAiConfig(accountId);
+    const latestMode = latestConfig
+      ? (latestConfig.replyMode ?? (latestConfig.autoReplyEnabled ? 'live' : 'disabled'))
+      : 'disabled';
+    if (!latestConfig || latestMode === 'disabled' || !latestConfig.autoReplyEnabled) {
+      await finalizeAiReplyLog(claimId, {
         accountId,
         conversationId,
         contactId,
@@ -392,7 +396,53 @@ export async function dispatchInboundToAiReply(
         model: logModel,
         responseTimeMs,
         replyStatus: 'skipped',
-        skippedReason: 'claim_race_or_limit',
+        skippedReason: 'pre_send_mode_disabled',
+      });
+      return;
+    }
+    if (latestMode === 'test') {
+      const latestApproved =
+        latestConfig.approvedTestNumbers ?? [...DEFAULT_APPROVED_TEST_NUMBERS];
+      if (!isApprovedTestNumber(contactPhone, latestApproved)) {
+        await finalizeAiReplyLog(claimId, {
+          accountId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          responseTimeMs,
+          replyStatus: 'skipped',
+          skippedReason: 'pre_send_not_in_test_numbers',
+        });
+        return;
+      }
+    }
+
+    const { rows: claimedRows } = await query<{ id: string }>(
+      `UPDATE public.conversations
+       SET ai_reply_count = ai_reply_count + 1
+       WHERE id = $1
+         AND account_id = $2
+         AND ai_reply_count < $3
+         AND ai_autoreply_disabled = false
+         AND assigned_agent_id IS NULL
+         AND COALESCE(status, 'open') <> 'closed'
+       RETURNING id`,
+      [conversationId, accountId, latestConfig.autoReplyMaxPerConversation]
+    );
+    if (claimedRows.length === 0) {
+      await finalizeAiReplyLog(claimId, {
+        accountId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        responseTimeMs,
+        replyStatus: 'skipped',
+        skippedReason: 'pre_send_takeover_or_limit',
+        humanTakeover: true,
       });
       return;
     }
@@ -406,7 +456,7 @@ export async function dispatchInboundToAiReply(
       aiGenerated: true,
     });
 
-    await recordAiReplyLog({
+    await finalizeAiReplyLog(claimId, {
       accountId,
       conversationId,
       contactId,
@@ -422,7 +472,7 @@ export async function dispatchInboundToAiReply(
     });
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err);
-    await recordAiReplyLog({
+    await finalizeAiReplyLog(claimId, {
       accountId,
       conversationId,
       contactId,

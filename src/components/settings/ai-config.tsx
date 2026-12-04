@@ -292,8 +292,7 @@ export function AiConfig() {
               : 'disabled';
         setReplyMode(loadedMode);
         setApprovedTestNumbers(
-          Array.isArray(data.approved_test_numbers) &&
-            data.approved_test_numbers.length > 0
+          Array.isArray(data.approved_test_numbers)
             ? data.approved_test_numbers
             : [...DEFAULT_APPROVED_TEST_NUMBERS]
         );

@@ -1,14 +1,10 @@
 -- Phase F: Controlled WhatsApp AI Automatic Replies
--- Adds reply_mode ('disabled' | 'test' | 'live'), approved_test_numbers, and ai_reply_logs.
+-- Adds reply_mode ('disabled' | 'test' | 'live'), approved_test_numbers (default empty), and ai_reply_logs.
 
 ALTER TABLE public.ai_configs
   ADD COLUMN IF NOT EXISTS reply_mode TEXT NOT NULL DEFAULT 'disabled'
     CHECK (reply_mode IN ('disabled', 'test', 'live')),
-  ADD COLUMN IF NOT EXISTS approved_test_numbers TEXT[] NOT NULL DEFAULT ARRAY['+917092996057']::TEXT[];
-
-UPDATE public.ai_configs
-SET reply_mode = CASE WHEN auto_reply_enabled = true THEN 'live' ELSE 'disabled' END
-WHERE reply_mode = 'disabled' AND auto_reply_enabled = true;
+  ADD COLUMN IF NOT EXISTS approved_test_numbers TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 
 CREATE TABLE IF NOT EXISTS public.ai_reply_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -23,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.ai_reply_logs (
   prompt_tokens INTEGER,
   completion_tokens INTEGER,
   total_tokens INTEGER,
-  reply_status TEXT NOT NULL CHECK (reply_status IN ('sent', 'skipped', 'failed', 'handoff')),
+  reply_status TEXT NOT NULL CHECK (reply_status IN ('processing', 'sent', 'skipped', 'failed', 'handoff')),
   failure_reason TEXT,
   skipped_reason TEXT,
   human_takeover BOOLEAN NOT NULL DEFAULT false,
@@ -33,9 +29,9 @@ CREATE TABLE IF NOT EXISTS public.ai_reply_logs (
 CREATE INDEX IF NOT EXISTS ai_reply_logs_account_created_idx
   ON public.ai_reply_logs(account_id, created_at DESC);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ai_reply_logs_dedup_sent_idx
+CREATE UNIQUE INDEX IF NOT EXISTS ai_reply_logs_claim_active_idx
   ON public.ai_reply_logs(account_id, incoming_message_id)
-  WHERE incoming_message_id IS NOT NULL AND reply_status = 'sent';
+  WHERE incoming_message_id IS NOT NULL AND reply_status IN ('processing', 'sent');
 
 ALTER TABLE public.ai_reply_logs ENABLE ROW LEVEL SECURITY;
 

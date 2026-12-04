@@ -25,7 +25,7 @@ describe('reply-eligibility', () => {
     expect(normalizeToE164('+91 70929 96057')).toBe('+917092996057');
     expect(normalizeToE164('0091-70929-96057')).toBe('+917092996057');
     expect(normalizeToE164('abc')).toBeNull();
-    expect(DEFAULT_APPROVED_TEST_NUMBERS).toContain('+917092996057');
+    expect(DEFAULT_APPROVED_TEST_NUMBERS).toEqual([]);
   });
 
   it('validates and deduplicates test number lists', () => {

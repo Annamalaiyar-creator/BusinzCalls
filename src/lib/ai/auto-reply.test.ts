@@ -89,6 +89,9 @@ beforeEach(() => {
     if (sql.includes('SET ai_reply_count = ai_reply_count + 1')) {
       return { rows: h.state.claim ? [{ id: 'conv-1' }] : [] };
     }
+    if (sql.includes('INSERT INTO public.ai_reply_logs')) {
+      return { rows: [{ id: 'log-claim-1' }] };
+    }
     return { rows: [] };
   });
   h.loadAiConfig.mockResolvedValue(aiConfig());

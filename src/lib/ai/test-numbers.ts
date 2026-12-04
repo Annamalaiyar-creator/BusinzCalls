@@ -1,4 +1,4 @@
-export const DEFAULT_APPROVED_TEST_NUMBERS = ['+917092996057'] as const;
+export const DEFAULT_APPROVED_TEST_NUMBERS: readonly string[] = [];
 
 /**
  * Normalize a phone number string to strict E.164 format (`+<digits>`).

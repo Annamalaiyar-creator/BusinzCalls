@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({
   loadAccountMetaCredentials: vi.fn(),
   sendTypingIndicator: vi.fn(),
   checkRateLimit: vi.fn(),
+  claimIncomingAiReplyLog: vi.fn(),
+  finalizeAiReplyLog: vi.fn(),
   recordAiReplyLog: vi.fn(),
 }));
 
@@ -20,7 +22,11 @@ vi.mock('./context', () => ({ buildConversationContext: h.buildConversationConte
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }));
 vi.mock('./generate', () => ({ generateReply: h.generateReply }));
 vi.mock('./usage', () => ({ logAiUsage: h.logAiUsage }));
-vi.mock('./reply-logs', () => ({ recordAiReplyLog: h.recordAiReplyLog }));
+vi.mock('./reply-logs', () => ({
+  claimIncomingAiReplyLog: h.claimIncomingAiReplyLog,
+  finalizeAiReplyLog: h.finalizeAiReplyLog,
+  recordAiReplyLog: h.recordAiReplyLog,
+}));
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
   loadAccountMetaCredentials: h.loadAccountMetaCredentials,
@@ -35,6 +41,7 @@ vi.mock('@/lib/rate-limit', () => ({
 
 import { dispatchInboundToAiReply } from './auto-reply';
 import { buildSystemPrompt } from './defaults';
+import { DEFAULT_APPROVED_TEST_NUMBERS } from './test-numbers';
 import type { AiConfig } from './types';
 
 function makeConfig(overrides: Partial<AiConfig> = {}): AiConfig {
@@ -75,12 +82,19 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
     });
     h.sendTypingIndicator.mockResolvedValue(undefined);
     h.engineSendText.mockResolvedValue({ whatsapp_message_id: 'wamid.out.1' });
+    h.claimIncomingAiReplyLog.mockResolvedValue({
+      claimed: true,
+      claimId: 'claim-1',
+    });
+  });
+
+  it('defaults approved test numbers to an empty list', () => {
+    expect(DEFAULT_APPROVED_TEST_NUMBERS).toEqual([]);
   });
 
   it('sends exactly one AI reply to an approved test number and logs usage/status', async () => {
     h.loadAiConfig.mockResolvedValue(makeConfig({ replyMode: 'test' }));
     h.query
-      .mockResolvedValueOnce({ rows: [] }) // dedup check
       .mockResolvedValueOnce({ rows: [{ phone: '+91 70929 96057' }] }) // contact phone
       .mockResolvedValueOnce({ rows: [] }) // automations check
       .mockResolvedValueOnce({
@@ -108,6 +122,7 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
 
     await dispatchInboundToAiReply(BASE_ARGS);
 
+    expect(h.claimIncomingAiReplyLog).toHaveBeenCalledTimes(1);
     expect(h.generateReply).toHaveBeenCalledTimes(1);
     expect(h.engineSendText).toHaveBeenCalledTimes(1);
     expect(h.engineSendText).toHaveBeenCalledWith(
@@ -118,7 +133,8 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
         aiGenerated: true,
       })
     );
-    expect(h.recordAiReplyLog).toHaveBeenCalledWith(
+    expect(h.finalizeAiReplyLog).toHaveBeenCalledWith(
+      'claim-1',
       expect.objectContaining({
         replyStatus: 'sent',
         outgoingMessageId: 'wamid.out.1',
@@ -131,12 +147,11 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
 
   it('skips non-approved numbers in Test Mode without calling AI or sending', async () => {
     h.loadAiConfig.mockResolvedValue(makeConfig({ replyMode: 'test' }));
-    h.query
-      .mockResolvedValueOnce({ rows: [] }) // dedup check
-      .mockResolvedValueOnce({ rows: [{ phone: '+919876543210' }] });
+    h.query.mockResolvedValueOnce({ rows: [{ phone: '+919876543210' }] });
 
     await dispatchInboundToAiReply(BASE_ARGS);
 
+    expect(h.claimIncomingAiReplyLog).not.toHaveBeenCalled();
     expect(h.generateReply).not.toHaveBeenCalled();
     expect(h.engineSendText).not.toHaveBeenCalled();
     expect(h.recordAiReplyLog).toHaveBeenCalledWith(
@@ -147,9 +162,28 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
     );
   });
 
-  it('prevents duplicate replies when incoming_message_id already sent', async () => {
+  it('prevents concurrent duplicate replies when atomic incoming claim fails', async () => {
     h.loadAiConfig.mockResolvedValue(makeConfig({ replyMode: 'live' }));
-    h.query.mockResolvedValueOnce({ rows: [{ id: 'log-1' }] });
+    h.query
+      .mockResolvedValueOnce({ rows: [] }) // automations
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            assigned_agent_id: null,
+            ai_autoreply_disabled: false,
+            ai_reply_count: 0,
+            status: 'open',
+            last_inbound_at: new Date().toISOString(),
+          },
+        ],
+      });
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Hi' },
+    ]);
+    h.claimIncomingAiReplyLog.mockResolvedValueOnce({
+      claimed: false,
+      claimId: null,
+    });
 
     await dispatchInboundToAiReply(BASE_ARGS);
 
@@ -163,10 +197,45 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
     );
   });
 
+  it('aborts send if replyMode or takeover changes mid-flight before sending', async () => {
+    h.loadAiConfig
+      .mockResolvedValueOnce(makeConfig({ replyMode: 'test' }))
+      .mockResolvedValueOnce(makeConfig({ replyMode: 'disabled', autoReplyEnabled: false }));
+    h.query
+      .mockResolvedValueOnce({ rows: [{ phone: '+917092996057' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            assigned_agent_id: null,
+            ai_autoreply_disabled: false,
+            ai_reply_count: 0,
+            status: 'open',
+            last_inbound_at: new Date().toISOString(),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ message_id: 'wamid.in.1' }] });
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Hi' },
+    ]);
+    h.generateReply.mockResolvedValue({ text: 'Reply', handoff: false });
+
+    await dispatchInboundToAiReply(BASE_ARGS);
+
+    expect(h.engineSendText).not.toHaveBeenCalled();
+    expect(h.finalizeAiReplyLog).toHaveBeenCalledWith(
+      'claim-1',
+      expect.objectContaining({
+        replyStatus: 'skipped',
+        skippedReason: 'pre_send_mode_disabled',
+      })
+    );
+  });
+
   it('stops AI replies when human takeover is active', async () => {
     h.loadAiConfig.mockResolvedValue(makeConfig({ replyMode: 'live' }));
     h.query
-      .mockResolvedValueOnce({ rows: [] }) // dedup
       .mockResolvedValueOnce({ rows: [] }) // automations
       .mockResolvedValueOnce({
         rows: [
@@ -226,7 +295,6 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
   it('records failed status without sending on Groq provider error', async () => {
     h.loadAiConfig.mockResolvedValue(makeConfig({ replyMode: 'live' }));
     h.query
-      .mockResolvedValueOnce({ rows: [] }) // dedup
       .mockResolvedValueOnce({ rows: [] }) // automations
       .mockResolvedValueOnce({
         rows: [
@@ -247,7 +315,8 @@ describe('Phase F — Controlled WhatsApp AI Automatic Replies', () => {
     await dispatchInboundToAiReply(BASE_ARGS);
 
     expect(h.engineSendText).not.toHaveBeenCalled();
-    expect(h.recordAiReplyLog).toHaveBeenCalledWith(
+    expect(h.finalizeAiReplyLog).toHaveBeenCalledWith(
+      'claim-1',
       expect.objectContaining({
         replyStatus: 'failed',
         failureReason: '429 rate limit exceeded',

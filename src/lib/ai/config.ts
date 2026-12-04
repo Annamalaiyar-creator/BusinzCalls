@@ -69,10 +69,9 @@ export async function loadAiConfig(
     isActive: row.is_active,
     autoReplyEnabled: replyMode !== 'disabled',
     replyMode,
-    approvedTestNumbers:
-      Array.isArray(row.approved_test_numbers) && row.approved_test_numbers.length > 0
-        ? row.approved_test_numbers
-        : [...DEFAULT_APPROVED_TEST_NUMBERS],
+    approvedTestNumbers: Array.isArray(row.approved_test_numbers)
+      ? row.approved_test_numbers
+      : [...DEFAULT_APPROVED_TEST_NUMBERS],
     autoReplyMaxPerConversation: row.auto_reply_max_per_conversation,
     handoffAgentId: row.handoff_agent_id,
     embeddingsApiKey,
