@@ -109,9 +109,10 @@ function setupSqlMock() {
     if (sql.includes('INSERT INTO public.messages')) {
       messageInserts.push({
         conversation_id: params[0],
+        whatsapp_config_id: params[1],
         sender_type: 'agent',
-        content_type: params[2],
-        template_name: params[5],
+        content_type: params[3],
+        template_name: params[6],
       });
       return { rows: [{ id: 'msg-1' }] };
     }

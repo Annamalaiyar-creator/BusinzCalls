@@ -108,6 +108,12 @@ async function sendViaMeta(
 
   await assertConversationInAccount(input.conversationId, input.accountId);
 
+  const { rows: convCfgRows } = await query<{ whatsapp_config_id: string | null }>(
+    `SELECT whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    [input.conversationId, input.accountId]
+  );
+  const convWhatsappConfigId = convCfgRows[0]?.whatsapp_config_id ?? null;
+
   const sendTarget = resolveContactSendTarget(contact);
   if (!sendTarget) {
     throw new Error(
@@ -116,9 +122,8 @@ async function sendViaMeta(
   }
   const sanitized = sendTarget.target;
 
-  const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-    input.accountId
-  );
+  const { phoneNumberId, accessToken, whatsappConfigId } =
+    await loadAccountMetaCredentials(input.accountId, convWhatsappConfigId);
 
   const templateRow =
     input.kind === 'template'
@@ -193,11 +198,12 @@ async function sendViaMeta(
     try {
       await client.query(
         `INSERT INTO public.messages (
-           conversation_id, sender_type, content_type, content_text,
+           conversation_id, whatsapp_config_id, sender_type, content_type, content_text,
            media_url, template_name, message_id, status
-         ) VALUES ($1, 'bot', $2, $3, $4, $5, $6, 'sent')`,
+         ) VALUES ($1, $2, 'bot', $3, $4, $5, $6, $7, 'sent')`,
         [
           input.conversationId,
+          whatsappConfigId ?? null,
           content_type,
           content_text,
           templateHeaderMediaUrl(templateRow),

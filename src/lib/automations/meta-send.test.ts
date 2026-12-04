@@ -141,7 +141,7 @@ describe('engineSendTemplate — header component', () => {
           BODY_COMPONENT,
         ],
       });
-      expect(state.insertedMessageParams?.[3]).toBe(
+      expect(state.insertedMessageParams?.[4]).toBe(
         `https://cdn.example.com/header.${headerType}`
       );
     }

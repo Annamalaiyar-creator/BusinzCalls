@@ -125,6 +125,7 @@ async function sendWithPhoneRetry(
 
 async function persistBotMessage(params: {
   accountId: string;
+  whatsappConfigId?: string | null;
   conversationId: string;
   contactId: string;
   isPhone: boolean;
@@ -148,11 +149,12 @@ async function persistBotMessage(params: {
     try {
       await client.query(
         `INSERT INTO public.messages (
-           conversation_id, sender_type, content_type, content_text,
+           conversation_id, whatsapp_config_id, sender_type, content_type, content_text,
            interactive_payload, message_id, status, ai_generated
-         ) VALUES ($1, 'bot', $2, $3, $4::jsonb, $5, 'sent', $6)`,
+         ) VALUES ($1, $2, 'bot', $3, $4, $5::jsonb, $6, 'sent', $7)`,
         [
           params.conversationId,
+          params.whatsappConfigId ?? null,
           params.contentType,
           params.contentText,
           params.interactivePayload
@@ -193,7 +195,7 @@ interface SendTextEngineArgs {
 export async function engineSendText(
   args: SendTextEngineArgs
 ): Promise<{ whatsapp_message_id: string }> {
-  const { contact, sendTarget, phoneNumberId, accessToken } =
+  const { contact, sendTarget, phoneNumberId, accessToken, whatsappConfigId } =
     await resolveSendPrerequisites(
       args.accountId,
       args.conversationId,
@@ -225,6 +227,7 @@ export async function engineSendText(
 
   await persistBotMessage({
     accountId: args.accountId,
+    whatsappConfigId: whatsappConfigId ?? null,
     conversationId: args.conversationId,
     contactId: contact.id,
     isPhone: sendTarget.isPhone,
@@ -255,7 +258,7 @@ interface SendMediaEngineArgs {
 export async function engineSendMedia(
   args: SendMediaEngineArgs
 ): Promise<{ whatsapp_message_id: string }> {
-  const { contact, sendTarget, phoneNumberId, accessToken } =
+  const { contact, sendTarget, phoneNumberId, accessToken, whatsappConfigId } =
     await resolveSendPrerequisites(
       args.accountId,
       args.conversationId,
@@ -291,6 +294,7 @@ export async function engineSendMedia(
   const preview = args.caption?.trim() || `[${args.kind}]`;
   await persistBotMessage({
     accountId: args.accountId,
+    whatsappConfigId: whatsappConfigId ?? null,
     conversationId: args.conversationId,
     contactId: contact.id,
     isPhone: sendTarget.isPhone,
@@ -347,7 +351,7 @@ type SendInput =
 async function sendInteractiveViaMeta(
   input: SendInput
 ): Promise<{ whatsapp_message_id: string }> {
-  const { contact, sendTarget, phoneNumberId, accessToken } =
+  const { contact, sendTarget, phoneNumberId, accessToken, whatsappConfigId } =
     await resolveSendPrerequisites(
       input.accountId,
       input.conversationId,
@@ -403,6 +407,7 @@ async function sendInteractiveViaMeta(
 
   await persistBotMessage({
     accountId: input.accountId,
+    whatsappConfigId: whatsappConfigId ?? null,
     conversationId: input.conversationId,
     contactId: contact.id,
     isPhone: sendTarget.isPhone,

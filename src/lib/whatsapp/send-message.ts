@@ -228,6 +228,14 @@ export async function sendMessageToConversation(
   const hasValidPhone = resolvedTarget.isPhone;
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
+  if (whatsappConfigId && conv.whatsapp_config_id && whatsappConfigId !== conv.whatsapp_config_id) {
+    throw new SendMessageError(
+      'connection_mismatch',
+      'WhatsApp connection does not match this conversation.',
+      409
+    );
+  }
+
   const explicitConfigId = whatsappConfigId ?? conv.whatsapp_config_id;
   const { rows: configRows } = await query<{
     id: string;
@@ -475,13 +483,14 @@ export async function sendMessageToConversation(
     try {
       const res = await client.query<{ id: string }>(
         `INSERT INTO public.messages (
-           conversation_id, sender_type, sender_id, content_type,
+           conversation_id, whatsapp_config_id, sender_type, sender_id, content_type,
            content_text, media_url, template_name, interactive_payload,
            message_id, status, reply_to_message_id
-         ) VALUES ($1, 'agent', $2, $3, $4, $5, $6, $7::jsonb, $8, 'sent', $9)
+         ) VALUES ($1, $2, 'agent', $3, $4, $5, $6, $7, $8::jsonb, $9, 'sent', $10)
          RETURNING id`,
         [
           conversationId,
+          config.id,
           senderId ?? null,
           messageType,
           persistedText,
