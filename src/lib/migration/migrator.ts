@@ -51,6 +51,26 @@ function reencryptStrict(
   return encryptWithKey(plaintext, newKeyHex);
 }
 
+const DERIVED_ACCOUNT_ID_PARENT: Record<string, { fkCol: string; parentTable: string }> = {
+  integration_field_mappings: { fkCol: 'integration_id', parentTable: 'integrations' },
+  integration_sync_logs: { fkCol: 'integration_id', parentTable: 'integrations' },
+  integration_sync_queue: { fkCol: 'integration_id', parentTable: 'integrations' },
+  contact_tags: { fkCol: 'contact_id', parentTable: 'contacts' },
+  contact_custom_values: { fkCol: 'contact_id', parentTable: 'contacts' },
+  contact_notes: { fkCol: 'contact_id', parentTable: 'contacts' },
+  messages: { fkCol: 'conversation_id', parentTable: 'conversations' },
+  message_reactions: { fkCol: 'message_id', parentTable: 'messages' },
+  broadcast_recipients: { fkCol: 'broadcast_id', parentTable: 'broadcasts' },
+  pipeline_stages: { fkCol: 'pipeline_id', parentTable: 'pipelines' },
+  automation_steps: { fkCol: 'automation_id', parentTable: 'automations' },
+  automation_logs: { fkCol: 'automation_id', parentTable: 'automations' },
+  automation_pending_executions: { fkCol: 'automation_id', parentTable: 'automations' },
+  flow_nodes: { fkCol: 'flow_id', parentTable: 'flows' },
+  flow_runs: { fkCol: 'flow_id', parentTable: 'flows' },
+  flow_run_events: { fkCol: 'run_id', parentTable: 'flow_runs' },
+  ai_knowledge_chunks: { fkCol: 'document_id', parentTable: 'ai_knowledge_documents' },
+};
+
 function parseVectorToFloatArray(value: unknown): number[] | null {
   if (value === null || value === undefined) return null;
   if (Array.isArray(value)) return value.map(Number);
@@ -408,13 +428,22 @@ export async function migrateDatabaseAndAuth(params: {
       const sourceColSet = new Set(sourceColsRes.rows.map((r) => r.column_name));
       const targetColSet = new Set(targetColsRes.rows.map((r) => r.column_name));
 
+      const derivedAccountSpec =
+        !sourceColSet.has('account_id') &&
+        targetColSet.has('account_id') &&
+        DERIVED_ACCOUNT_ID_PARENT[spec.targetTable] &&
+        sourceColSet.has(DERIVED_ACCOUNT_ID_PARENT[spec.targetTable].fkCol)
+          ? DERIVED_ACCOUNT_ID_PARENT[spec.targetTable]
+          : null;
+
       const missingRequiredCols = targetColsRes.rows
         .filter(
           (c) =>
             c.is_generated === 'NEVER' &&
             c.is_nullable === 'NO' &&
             c.column_default === null &&
-            !sourceColSet.has(c.column_name)
+            !sourceColSet.has(c.column_name) &&
+            !(c.column_name === 'account_id' && derivedAccountSpec !== null)
         )
         .map((c) => c.column_name);
       if (missingRequiredCols.length > 0) {
@@ -427,9 +456,12 @@ export async function migrateDatabaseAndAuth(params: {
         .map((r) => r.column_name)
         .filter((c) => !targetColSet.has(c));
 
-      const copyCols = targetColsRes.rows
+      const selectCols = targetColsRes.rows
         .filter((c) => c.is_generated === 'NEVER' && sourceColSet.has(c.column_name))
         .map((c) => c.column_name);
+      const copyCols = derivedAccountSpec
+        ? [...selectCols, 'account_id']
+        : selectCols;
       const jsonCols = new Set(
         targetColsRes.rows
           .filter((c) => c.data_type === 'jsonb' || c.data_type === 'json')
@@ -437,9 +469,16 @@ export async function migrateDatabaseAndAuth(params: {
       );
 
       const srcRowsRes = await sourceClient.query<Record<string, unknown>>(
-        `SELECT ${copyCols.map((c) => `"${c}"`).join(', ')}
+        `SELECT ${selectCols.map((c) => `"${c}"`).join(', ')}
          FROM "${spec.sourceSchema}"."${spec.sourceTable}"`
       );
+      let parentAccountMap: Map<string, string> | null = null;
+      if (derivedAccountSpec) {
+        const parentRes = await targetClient.query<{ id: string; account_id: string }>(
+          `SELECT id, account_id FROM public."${derivedAccountSpec.parentTable}"`
+        );
+        parentAccountMap = new Map(parentRes.rows.map((r) => [r.id, r.account_id]));
+      }
       sourcePkSets.set(spec.targetTable, {
         pkCols,
         rows: srcRowsRes.rows,
@@ -457,6 +496,16 @@ export async function migrateDatabaseAndAuth(params: {
       for (const row of srcRowsRes.rows) {
         const rowId = pkTupleKey(row, pkCols);
         const values = copyCols.map((col) => {
+          if (col === 'account_id' && derivedAccountSpec && parentAccountMap) {
+            const parentId = String(row[derivedAccountSpec.fkCol] ?? '');
+            const derived = parentAccountMap.get(parentId);
+            if (!derived) {
+              throw new Error(
+                `Cannot derive account_id for ${spec.targetTable}[${rowId}] from ${derivedAccountSpec.parentTable}[${parentId}]`
+              );
+            }
+            return derived;
+          }
           let val = row[col];
           if (
             spec.targetTable === 'whatsapp_config' &&
