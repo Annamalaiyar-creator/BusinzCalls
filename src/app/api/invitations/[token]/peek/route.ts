@@ -30,14 +30,14 @@ export async function GET(
       role: string;
       expires_at: string;
       accepted_at: string | null;
+      redeemed_at: string | null;
       account_name: string;
     }>(
-      `SELECT i.role, i.expires_at::text AS expires_at, i.accepted_at::text AS accepted_at,
-              a.name AS account_name
-       FROM public.account_invitations i
-       INNER JOIN public.accounts a ON a.id = i.account_id
-       WHERE i.token_hash = $1
-       LIMIT 1`,
+      `SELECT role, expires_at::text AS expires_at,
+              accepted_at::text AS accepted_at,
+              redeemed_at::text AS redeemed_at,
+              account_name
+       FROM public.peek_account_invitation($1)`,
       [hashInviteToken(token)]
     );
 
@@ -45,7 +45,7 @@ export async function GET(
     if (!inv) {
       return NextResponse.json({ ok: false, reason: 'not_found' });
     }
-    if (inv.accepted_at) {
+    if (inv.accepted_at || inv.redeemed_at) {
       return NextResponse.json({ ok: false, reason: 'used' });
     }
     if (new Date(inv.expires_at).getTime() <= Date.now()) {

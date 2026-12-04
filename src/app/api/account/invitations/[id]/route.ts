@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { withTenantTransaction } from '@/lib/db/pool';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -28,10 +28,14 @@ export async function DELETE(
 
     let rowCount = 0;
     try {
-      const res = await query(
-        `DELETE FROM public.account_invitations
-         WHERE id = $1 AND account_id = $2`,
-        [id, ctx.accountId]
+      const res = await withTenantTransaction(
+        { accountId: ctx.accountId, userId: ctx.userId },
+        (client) =>
+          client.query(
+            `DELETE FROM public.account_invitations
+             WHERE id = $1 AND account_id = $2`,
+            [id, ctx.accountId]
+          )
       );
       rowCount = res.rowCount ?? 0;
     } catch (error) {

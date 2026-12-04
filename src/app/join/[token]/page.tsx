@@ -174,7 +174,7 @@ export default function JoinPage() {
     try {
       const res = await fetch(
         `/api/invitations/${encodeURIComponent(token)}/redeem`,
-        { method: 'POST' }
+        { method: 'POST', credentials: 'same-origin' }
       );
       if (!res.ok) {
         const payload = (await res.json().catch(() => ({}))) as {

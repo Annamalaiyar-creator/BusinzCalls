@@ -20,7 +20,7 @@
 import { NextResponse } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { withTenantTransaction } from '@/lib/db/pool';
 import {
   clampExpiryDays,
   generateInviteToken,
@@ -146,12 +146,16 @@ export async function GET() {
 
     let data: unknown[];
     try {
-      const res = await query(
-        `SELECT id, role, label, created_by_user_id, created_at, expires_at, accepted_at, accepted_by_user_id
-         FROM public.account_invitations
-         WHERE account_id = $1 AND accepted_at IS NULL AND expires_at > now()
-         ORDER BY created_at DESC`,
-        [ctx.accountId]
+      const res = await withTenantTransaction(
+        { accountId: ctx.accountId, userId: ctx.userId },
+        (client) =>
+          client.query(
+            `SELECT id, role, label, created_by_user_id, created_at, expires_at, accepted_at, accepted_by_user_id
+             FROM public.account_invitations
+             WHERE account_id = $1 AND accepted_at IS NULL AND redeemed_at IS NULL AND expires_at > now()
+             ORDER BY created_at DESC`,
+            [ctx.accountId]
+          )
       );
       data = res.rows;
     } catch (error) {
@@ -228,12 +232,16 @@ export async function POST(request: Request) {
 
     let data: unknown;
     try {
-      const res = await query(
-        `INSERT INTO public.account_invitations (
-           account_id, token_hash, role, created_by_user_id, invited_by, label, expires_at
-         ) VALUES ($1, $2, $3, $4, $4, $5, $6)
-         RETURNING id, role, label, expires_at, created_at`,
-        [ctx.accountId, hash, role, ctx.userId, label, expiresAt.toISOString()]
+      const res = await withTenantTransaction(
+        { accountId: ctx.accountId, userId: ctx.userId },
+        (client) =>
+          client.query(
+            `INSERT INTO public.account_invitations (
+               account_id, token_hash, role, created_by_user_id, invited_by, label, expires_at
+             ) VALUES ($1, $2, $3, $4, $4, $5, $6)
+             RETURNING id, role, label, expires_at, created_at`,
+            [ctx.accountId, hash, role, ctx.userId, label, expiresAt.toISOString()]
+          )
       );
       data = res.rows[0];
     } catch (error) {

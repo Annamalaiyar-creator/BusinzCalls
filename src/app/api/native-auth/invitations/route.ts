@@ -1,12 +1,10 @@
-import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { desc, eq } from 'drizzle-orm';
-import { getDb, schema } from '@/lib/db';
+import { withTenantTransaction } from '@/lib/db/pool';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
+import { generateInviteToken, inviteExpiresAt } from '@/lib/auth/invitations';
 import {
   getActiveNativeSession,
   hasRequiredRole,
-  hashToken,
 } from '@/lib/auth/session';
 
 export async function GET() {
@@ -18,19 +16,17 @@ export async function GET() {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
-  const db = getDb();
-  const rows = await db
-    .select({
-      id: schema.accountInvitations.id,
-      email: schema.accountInvitations.email,
-      role: schema.accountInvitations.role,
-      expiresAt: schema.accountInvitations.expiresAt,
-      acceptedAt: schema.accountInvitations.acceptedAt,
-      createdAt: schema.accountInvitations.createdAt,
-    })
-    .from(schema.accountInvitations)
-    .where(eq(schema.accountInvitations.accountId, session.accountId))
-    .orderBy(desc(schema.accountInvitations.createdAt));
+  const { rows } = await withTenantTransaction(
+    { accountId: session.accountId, userId: session.userId },
+    (client) =>
+      client.query(
+        `SELECT id, email, role, expires_at AS "expiresAt", accepted_at AS "acceptedAt", created_at AS "createdAt"
+         FROM public.account_invitations
+         WHERE account_id = $1 AND accepted_at IS NULL AND redeemed_at IS NULL AND expires_at > now()
+         ORDER BY created_at DESC`,
+        [session.accountId]
+      )
+  );
 
   return NextResponse.json({ invitations: rows });
 }
@@ -58,27 +54,20 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Valid email is required.' }, { status: 400 });
   }
 
-  const rawToken = crypto.randomBytes(24).toString('base64url');
-  const tokenHash = hashToken(rawToken);
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const { token, hash } = generateInviteToken();
+  const expiresAt = inviteExpiresAt(undefined);
 
-  const db = getDb();
-  const [created] = await db
-    .insert(schema.accountInvitations)
-    .values({
-      accountId: session.accountId,
-      email,
-      role,
-      tokenHash,
-      invitedBy: session.userId,
-      expiresAt,
-    })
-    .returning({
-      id: schema.accountInvitations.id,
-      email: schema.accountInvitations.email,
-      role: schema.accountInvitations.role,
-      expiresAt: schema.accountInvitations.expiresAt,
-    });
+  const { rows } = await withTenantTransaction(
+    { accountId: session.accountId, userId: session.userId },
+    (client) =>
+      client.query(
+        `INSERT INTO public.account_invitations (
+           account_id, email, role, token_hash, created_by_user_id, invited_by, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $5, $6)
+         RETURNING id, email, role, expires_at AS "expiresAt"`,
+        [session.accountId, email, role, hash, session.userId, expiresAt.toISOString()]
+      )
+  );
 
-  return NextResponse.json({ invitation: created, token: rawToken }, { status: 201 });
+  return NextResponse.json({ invitation: rows[0], token }, { status: 201 });
 }
