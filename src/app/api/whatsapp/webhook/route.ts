@@ -459,24 +459,29 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
       }
 
       let configRows: Array<{
+        id?: string;
         account_id: string;
         user_id: string;
         access_token: string;
         dry_run_mode: boolean;
         messaging_automation_enabled: boolean;
         mirror_inbound_media: boolean;
+        is_active?: boolean;
       }>;
       try {
         const res = await query<{
+          id?: string;
           account_id: string;
           user_id: string;
           access_token: string;
           dry_run_mode: boolean;
           messaging_automation_enabled: boolean;
           mirror_inbound_media: boolean;
+          is_active?: boolean;
         }>(
-          `SELECT account_id, user_id, access_token, dry_run_mode,
-                  messaging_automation_enabled, mirror_inbound_media
+          `SELECT id, account_id, user_id, access_token, dry_run_mode,
+                  messaging_automation_enabled, mirror_inbound_media,
+                  COALESCE(is_active, true) AS is_active
            FROM public.whatsapp_config
            WHERE phone_number_id = $1`,
           [phoneNumberId]
@@ -521,6 +526,20 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       const config = configRows[0];
 
+      if (config.is_active === false) {
+        await recordWebhookLog({
+          accountId: config.account_id,
+          phoneNumberId,
+          field: change.field || 'messages',
+          eventType: 'message',
+          isTest: false,
+          isDryRun: false,
+          status: 'ignored_disabled',
+          summary: sanitizeWebhookSummary(change.field || 'messages', value),
+        });
+        continue;
+      }
+
       if (
         config.dry_run_mode === true ||
         process.env.WHATSAPP_DRY_RUN === 'true'
@@ -552,8 +571,18 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           config.user_id,
           decryptedAccessToken,
           config.mirror_inbound_media !== false,
-          automationEnabled
+          automationEnabled,
+          config.id ?? null
         );
+      }
+
+      if (config.id) {
+        await query(
+          `UPDATE public.whatsapp_config
+           SET last_activity_at = now(), webhook_health = 'healthy'
+           WHERE id = $1`,
+          [config.id]
+        ).catch(() => {});
       }
 
       await recordWebhookLog({
@@ -737,7 +766,8 @@ async function processMessage(
   // Per-account opt-in for messaging automation (flows, automations,
   // AI auto-reply). Defaults to false in migration 066 so automatic
   // replies remain disabled until explicitly enabled.
-  automationEnabled = true
+  automationEnabled = true,
+  whatsappConfigId: string | null = null
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -762,11 +792,12 @@ async function processMessage(
   if (!contactOutcome) return;
   const contactRecord = contactOutcome.contact;
 
-  // Find or create conversation
+  // Find or create conversation scoped to this WhatsApp connection
   const convResult = await findOrCreateConversation(
     accountId,
     configOwnerUserId,
-    contactRecord.id
+    contactRecord.id,
+    whatsappConfigId
   );
   if (!convResult) return;
   const conversation = convResult.conversation;
@@ -868,15 +899,16 @@ async function processMessage(
   try {
     const res = await query<{ id: string }>(
       `INSERT INTO public.messages (
-         conversation_id, sender_type, content_type, content_text,
+         conversation_id, whatsapp_config_id, sender_type, content_type, content_text,
          media_url, media_type, message_id, status, created_at,
          reply_to_message_id, interactive_reply_id,
          error_code, error_title, error_details
-       ) VALUES ($1, 'customer', $2, $3, $4, $5, $6, 'delivered', $7, $8, $9, $10, $11, $12)
+       ) VALUES ($1, $2, 'customer', $3, $4, $5, $6, $7, 'delivered', $8, $9, $10, $11, $12, $13)
        ON CONFLICT (message_id) WHERE message_id IS NOT NULL DO NOTHING
        RETURNING id`,
       [
         conversation.id,
+        whatsappConfigId,
         contentType,
         contentText,
         mediaUrl,
@@ -1066,6 +1098,7 @@ async function processMessage(
       configOwnerUserId,
       inboundMessageId: message.id,
       contentType,
+      whatsappConfigId: whatsappConfigId ?? undefined,
     });
   }
 
@@ -1512,7 +1545,8 @@ async function findOrCreateContact(
 async function findOrCreateConversation(
   accountId: string,
   configOwnerUserId: string,
-  contactId: string
+  contactId: string,
+  whatsappConfigId: string | null = null
 ): Promise<{
   conversation: {
     id: string;
@@ -1530,13 +1564,21 @@ async function findOrCreateConversation(
   };
   let existingRows: ConvRow[];
   try {
-    const res = await query<ConvRow>(
-      `SELECT * FROM public.conversations
-       WHERE account_id = $1 AND contact_id = $2
-       ORDER BY created_at ASC
-       LIMIT 1`,
-      [accountId, contactId]
-    );
+    const res = whatsappConfigId
+      ? await query<ConvRow>(
+          `SELECT * FROM public.conversations
+           WHERE account_id = $1 AND contact_id = $2 AND whatsapp_config_id = $3
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [accountId, contactId, whatsappConfigId]
+        )
+      : await query<ConvRow>(
+          `SELECT * FROM public.conversations
+           WHERE account_id = $1 AND contact_id = $2
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [accountId, contactId]
+        );
     existingRows = res.rows;
   } catch (findError) {
     console.error('Error finding conversation:', findError);
@@ -1549,21 +1591,29 @@ async function findOrCreateConversation(
 
   try {
     const { rows } = await query<ConvRow>(
-      `INSERT INTO public.conversations (account_id, user_id, contact_id)
-       VALUES ($1, $2, $3)
+      `INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id)
+       VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [accountId, configOwnerUserId, contactId]
+      [accountId, configOwnerUserId, contactId, whatsappConfigId]
     );
     return { conversation: rows[0], created: true };
   } catch (createError) {
     if (isUniqueViolation(createError)) {
-      const { rows: raced } = await query<ConvRow>(
-        `SELECT * FROM public.conversations
-         WHERE account_id = $1 AND contact_id = $2
-         ORDER BY created_at ASC
-         LIMIT 1`,
-        [accountId, contactId]
-      );
+      const { rows: raced } = whatsappConfigId
+        ? await query<ConvRow>(
+            `SELECT * FROM public.conversations
+             WHERE account_id = $1 AND contact_id = $2 AND whatsapp_config_id = $3
+             ORDER BY created_at ASC
+             LIMIT 1`,
+            [accountId, contactId, whatsappConfigId]
+          )
+        : await query<ConvRow>(
+            `SELECT * FROM public.conversations
+             WHERE account_id = $1 AND contact_id = $2
+             ORDER BY created_at ASC
+             LIMIT 1`,
+            [accountId, contactId]
+          );
       if (raced.length > 0) {
         return { conversation: raced[0], created: false };
       }

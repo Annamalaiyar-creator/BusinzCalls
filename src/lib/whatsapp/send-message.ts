@@ -14,6 +14,10 @@ import {
 } from '@/lib/whatsapp/interactive';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import {
+  assertUserCanAccessConnection,
+  ConnectionAccessError,
+} from '@/lib/whatsapp/connections';
+import {
   phoneVariants,
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils';
@@ -59,6 +63,9 @@ export interface SendMessageParams {
   interactivePayload?: InteractiveMessagePayload | null;
   replyToMessageId?: string | null;
   senderId?: string | null;
+  whatsappConfigId?: string | null;
+  userId?: string | null;
+  role?: string | null;
 }
 
 export interface SendMessageResult {
@@ -157,6 +164,9 @@ export async function sendMessageToConversation(
     templateMessageParams,
     interactivePayload,
     replyToMessageId,
+    whatsappConfigId,
+    userId,
+    role,
   } = params;
 
   if (!conversationId) {
@@ -218,22 +228,26 @@ export async function sendMessageToConversation(
   const hasValidPhone = resolvedTarget.isPhone;
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
+  const explicitConfigId = whatsappConfigId ?? conv.whatsapp_config_id;
   const { rows: configRows } = await query<{
     id: string;
     phone_number_id: string;
     access_token: string;
+    is_active?: boolean;
   }>(
-    conv.whatsapp_config_id
-      ? `SELECT id, phone_number_id, access_token
+    explicitConfigId
+      ? `SELECT id, phone_number_id, access_token,
+                COALESCE(is_active, true) AS is_active
          FROM public.whatsapp_config
          WHERE account_id = $1 AND id = $2
          LIMIT 1`
-      : `SELECT id, phone_number_id, access_token
+      : `SELECT id, phone_number_id, access_token,
+                COALESCE(is_active, true) AS is_active
          FROM public.whatsapp_config
-         WHERE account_id = $1
+         WHERE account_id = $1 AND COALESCE(is_active, true) = true
          ORDER BY is_default DESC, created_at ASC
          LIMIT 1`,
-    conv.whatsapp_config_id ? [accountId, conv.whatsapp_config_id] : [accountId]
+    explicitConfigId ? [accountId, explicitConfigId] : [accountId]
   );
 
   const config = configRows[0];
@@ -243,6 +257,28 @@ export async function sendMessageToConversation(
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
       400
     );
+  }
+  if (config.is_active === false) {
+    throw new SendMessageError(
+      'connection_disabled',
+      'This WhatsApp connection is currently disabled.',
+      403
+    );
+  }
+  if (userId && role && role !== 'owner' && role !== 'admin') {
+    try {
+      await assertUserCanAccessConnection({
+        accountId,
+        userId,
+        role,
+        whatsappConfigId: config.id,
+      });
+    } catch (err) {
+      if (err instanceof ConnectionAccessError) {
+        throw new SendMessageError(err.code, err.message, err.status);
+      }
+      throw err;
+    }
   }
 
   const accessToken = decrypt(config.access_token);

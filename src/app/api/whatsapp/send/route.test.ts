@@ -88,6 +88,9 @@ function setupSqlMock() {
       };
       return { rows: [createdConversation] };
     }
+    if (sql.includes('FROM public.whatsapp_account_assignments')) {
+      return { rows: [{ ok: 1 }] };
+    }
     if (sql.includes('FROM public.whatsapp_config')) {
       return {
         rows: [

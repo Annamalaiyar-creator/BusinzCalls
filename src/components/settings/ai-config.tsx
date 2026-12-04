@@ -260,17 +260,37 @@ export function AiConfig() {
   const autoReplyEnabled = replyMode !== 'disabled';
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
+  const [waAccounts, setWaAccounts] = useState<
+    Array<{
+      id: string;
+      display_name: string | null;
+      display_phone_number: string | null;
+      phone_number_id: string;
+    }>
+  >([]);
+  const [selectedWaConfigId, setSelectedWaConfigId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      return sp.get('whatsapp_config_id') || 'default';
+    }
+    return 'default';
+  });
 
   const loadedAccountIdRef = useRef<string | null>(null);
 
   const currentPreset =
     PROVIDER_PRESETS.find((p) => p.id === presetId) ?? PROVIDER_PRESETS[0];
 
-  const fetchConfig = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/ai/config');
-      const data = await res.json();
+  const fetchConfig = useCallback(
+    async (waConfigId: string = selectedWaConfigId) => {
+      setLoading(true);
+      try {
+        const qs =
+          waConfigId && waConfigId !== 'default'
+            ? `?whatsapp_config_id=${encodeURIComponent(waConfigId)}`
+            : '';
+        const res = await fetch(`/api/ai/config${qs}`);
+        const data = await res.json();
       if (!res.ok) {
         toast.error(data.error ?? t('loadFailed'));
         return;
@@ -307,20 +327,32 @@ export function AiConfig() {
         const pid = presetFor(data.provider, data.base_url);
         setPresetId(pid);
         setModels(PROVIDER_PRESETS.find((p) => p.id === pid)?.models ?? []);
+      } else {
+        setConfigured(false);
+        setReplyMode('disabled');
+        setApprovedTestNumbers([]);
       }
     } catch {
       toast.error(t('loadFailed'));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [selectedWaConfigId, t]);
 
   useEffect(() => {
     if (!accountId || loadedAccountIdRef.current === accountId) return;
     loadedAccountIdRef.current = accountId;
-    void fetchConfig();
+    void fetchConfig(selectedWaConfigId);
     void fetchAccountMembers().then(setMembers);
-  }, [accountId, fetchConfig]);
+    fetch('/api/whatsapp/accounts', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.accounts)) {
+          setWaAccounts(data.accounts);
+        }
+      })
+      .catch(() => {});
+  }, [accountId, fetchConfig, selectedWaConfigId]);
 
   const handlePresetChange = (id: string) => {
     const p = PROVIDER_PRESETS.find((x) => x.id === id);
@@ -422,6 +454,10 @@ export function AiConfig() {
     approved_test_numbers: approvedTestNumbers,
     auto_reply_max_per_conversation: maxPerConversation,
     handoff_agent_id: handoffAgentId || null,
+    whatsapp_config_id:
+      selectedWaConfigId && selectedWaConfigId !== 'default'
+        ? selectedWaConfigId
+        : null,
   });
 
   const handleTest = async () => {
@@ -528,6 +564,37 @@ export function AiConfig() {
 
   return (
     <div className="space-y-4">
+      {waAccounts.length > 0 && (
+        <Card>
+          <CardContent className="flex flex-col gap-2 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <Label className="text-sm font-medium">WhatsApp Connection Scope</Label>
+              <p className="text-muted-foreground text-xs">
+                Configure workspace defaults or override AI reply mode and test numbers per WhatsApp number.
+              </p>
+            </div>
+            <select
+              value={selectedWaConfigId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedWaConfigId(next);
+                void fetchConfig(next);
+              }}
+              className="border-border bg-background text-foreground h-9 rounded-md border px-3 text-sm"
+            >
+              <option value="default">Workspace Default AI Config</option>
+              {waAccounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.display_name ||
+                    acc.display_phone_number ||
+                    acc.phone_number_id}
+                </option>
+              ))}
+            </select>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Provider picker */}
       <Card>
         <CardHeader className="pb-3">

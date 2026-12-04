@@ -195,6 +195,9 @@ export interface Conversation {
   ai_autoreply_disabled?: boolean;
   ai_reply_count?: number;
   ai_handoff_summary?: string | null;
+  whatsapp_config_id?: string | null;
+  whatsapp_account_name?: string | null;
+  whatsapp_display_phone?: string | null;
 }
 
 // ============================================================

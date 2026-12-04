@@ -22,26 +22,38 @@ import { getT } from '@/lib/i18n/translate';
 const t = getT('LibErrors');
 
 export async function loadAccountMetaCredentials(
-  accountId: string
-): Promise<{ phoneNumberId: string; accessToken: string }> {
+  accountId: string,
+  whatsappConfigId?: string | null
+): Promise<{ phoneNumberId: string; accessToken: string; whatsappConfigId?: string }> {
   const { rows } = await query<{
+    id?: string;
     phone_number_id: string;
     access_token: string;
+    is_active?: boolean;
   }>(
-    `SELECT phone_number_id, access_token
-     FROM public.whatsapp_config
-     WHERE account_id = $1
-     ORDER BY is_default DESC, created_at ASC
-     LIMIT 1`,
-    [accountId]
+    whatsappConfigId
+      ? `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+         FROM public.whatsapp_config
+         WHERE account_id = $1 AND id = $2
+         LIMIT 1`
+      : `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+         FROM public.whatsapp_config
+         WHERE account_id = $1 AND COALESCE(is_active, true) = true
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+    whatsappConfigId ? [accountId, whatsappConfigId] : [accountId]
   );
   const config = rows[0];
   if (!config) {
     throw new Error(t('send.notConfigured'));
   }
+  if (config.is_active === false) {
+    throw new Error('WhatsApp connection is disabled.');
+  }
   return {
     phoneNumberId: config.phone_number_id,
     accessToken: decrypt(config.access_token),
+    whatsappConfigId: config.id,
   };
 }
 
@@ -68,6 +80,12 @@ async function resolveSendPrerequisites(
 
   await assertConversationInAccount(conversationId, accountId);
 
+  const { rows: convCfgRows } = await query<{ whatsapp_config_id: string | null }>(
+    `SELECT whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    [conversationId, accountId]
+  );
+  const convWhatsappConfigId = convCfgRows[0]?.whatsapp_config_id ?? null;
+
   const sendTarget = resolveContactSendTarget(contact);
   if (!sendTarget) {
     throw new Error(
@@ -75,7 +93,7 @@ async function resolveSendPrerequisites(
     );
   }
 
-  const creds = await loadAccountMetaCredentials(accountId);
+  const creds = await loadAccountMetaCredentials(accountId, convWhatsappConfigId);
   return { contact, sendTarget, ...creds };
 }
 

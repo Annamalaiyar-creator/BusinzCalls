@@ -1,24 +1,36 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
+import {
+  assertUserCanAccessConnection,
+  isAdminRole,
+} from '@/lib/whatsapp/connections';
 
 export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId } = await getCurrentAccount();
+    const { accountId, userId, role } = await getCurrentAccount();
     const { id } = await context.params;
     const url = new URL(request.url);
     const before = url.searchParams.get('before');
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 100)));
 
-    const convCheck = await query(
-      `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    const convCheck = await query<{ id: string; whatsapp_config_id: string | null }>(
+      `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
       [id, accountId]
     );
     if (!convCheck.rowCount) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+    }
+    if (convCheck.rows[0].whatsapp_config_id && !isAdminRole(role)) {
+      await assertUserCanAccessConnection({
+        accountId,
+        userId,
+        role,
+        whatsappConfigId: convCheck.rows[0].whatsapp_config_id,
+      });
     }
 
     if (before) {

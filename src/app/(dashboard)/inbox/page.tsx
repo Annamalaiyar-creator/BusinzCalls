@@ -63,6 +63,30 @@ function InboxPageInner() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  const [waAccounts, setWaAccounts] = useState<
+    Array<{
+      id: string;
+      display_name: string | null;
+      display_phone_number: string | null;
+      phone_number_id: string;
+      is_default: boolean;
+    }>
+  >([]);
+  const [selectedWaAccountId, setSelectedWaAccountId] = useState<string>('all');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/whatsapp/accounts', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.accounts)) return;
+        setWaAccounts(data.accounts);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -579,6 +603,9 @@ function InboxPageInner() {
             onConversationsLoaded={handleConversationsLoaded}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get('filter'))}
+            whatsappAccounts={waAccounts}
+            selectedWaAccountId={selectedWaAccountId}
+            onWaAccountChange={setSelectedWaAccountId}
           />
         </div>
 

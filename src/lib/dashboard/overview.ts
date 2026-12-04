@@ -45,7 +45,8 @@ export {
 export async function loadOverview(
   accountId: string,
   days: OverviewRange,
-  timeZone: string
+  timeZone: string,
+  whatsappConfigId: string | null = null
 ): Promise<DashboardOverview> {
   const now = new Date();
   const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
@@ -53,7 +54,7 @@ export async function loadOverview(
     now.getTime() - days * 2 * 86_400_000
   ).toISOString();
 
-  const [acctRes, convRes, kpiRes, setupRes] = await Promise.all([
+  const [acctRes, convRes, kpiRes, setupRes, aiRes] = await Promise.all([
     query<{ reply_target_minutes: number }>(
       `SELECT reply_target_minutes FROM public.accounts WHERE id = $1 LIMIT 1`,
       [accountId]
@@ -63,13 +64,20 @@ export async function loadOverview(
       unassigned: string;
       oldest_waiting_since: string | null;
     }>(
-      `SELECT
-         COUNT(*) FILTER (WHERE status = 'open' AND unread_count > 0)::text AS waiting,
-         COUNT(*) FILTER (WHERE status = 'open' AND assigned_agent_id IS NULL)::text AS unassigned,
-         MIN(last_inbound_at) FILTER (WHERE status = 'open' AND unread_count > 0)::text AS oldest_waiting_since
-       FROM public.conversations
-       WHERE account_id = $1`,
-      [accountId]
+      whatsappConfigId
+        ? `SELECT
+             COUNT(*) FILTER (WHERE status = 'open' AND unread_count > 0)::text AS waiting,
+             COUNT(*) FILTER (WHERE status = 'open' AND assigned_agent_id IS NULL)::text AS unassigned,
+             MIN(last_inbound_at) FILTER (WHERE status = 'open' AND unread_count > 0)::text AS oldest_waiting_since
+           FROM public.conversations
+           WHERE account_id = $1 AND whatsapp_config_id = $2`
+        : `SELECT
+             COUNT(*) FILTER (WHERE status = 'open' AND unread_count > 0)::text AS waiting,
+             COUNT(*) FILTER (WHERE status = 'open' AND assigned_agent_id IS NULL)::text AS unassigned,
+             MIN(last_inbound_at) FILTER (WHERE status = 'open' AND unread_count > 0)::text AS oldest_waiting_since
+           FROM public.conversations
+           WHERE account_id = $1`,
+      whatsappConfigId ? [accountId, whatsappConfigId] : [accountId]
     ),
     query<{
       new_curr: string;
@@ -77,14 +85,24 @@ export async function loadOverview(
       res_curr: string;
       res_prev: string;
     }>(
-      `SELECT
-         COUNT(*) FILTER (WHERE created_at >= $2)::text AS new_curr,
-         COUNT(*) FILTER (WHERE created_at >= $3 AND created_at < $2)::text AS new_prev,
-         COUNT(*) FILTER (WHERE closed_at >= $2)::text AS res_curr,
-         COUNT(*) FILTER (WHERE closed_at >= $3 AND closed_at < $2)::text AS res_prev
-       FROM public.conversations
-       WHERE account_id = $1`,
-      [accountId, cutoff, prevCutoff]
+      whatsappConfigId
+        ? `SELECT
+             COUNT(*) FILTER (WHERE created_at >= $2)::text AS new_curr,
+             COUNT(*) FILTER (WHERE created_at >= $3 AND created_at < $2)::text AS new_prev,
+             COUNT(*) FILTER (WHERE closed_at >= $2)::text AS res_curr,
+             COUNT(*) FILTER (WHERE closed_at >= $3 AND closed_at < $2)::text AS res_prev
+           FROM public.conversations
+           WHERE account_id = $1 AND whatsapp_config_id = $4`
+        : `SELECT
+             COUNT(*) FILTER (WHERE created_at >= $2)::text AS new_curr,
+             COUNT(*) FILTER (WHERE created_at >= $3 AND created_at < $2)::text AS new_prev,
+             COUNT(*) FILTER (WHERE closed_at >= $2)::text AS res_curr,
+             COUNT(*) FILTER (WHERE closed_at >= $3 AND closed_at < $2)::text AS res_prev
+           FROM public.conversations
+           WHERE account_id = $1`,
+      whatsappConfigId
+        ? [accountId, cutoff, prevCutoff, whatsappConfigId]
+        : [accountId, cutoff, prevCutoff]
     ),
     query<{
       has_wa: boolean;
@@ -101,12 +119,25 @@ export async function loadOverview(
          (SELECT COUNT(*)::text FROM public.profiles WHERE account_id = $1) AS member_count`,
       [accountId]
     ),
+    query<{ ai_replies: string }>(
+      whatsappConfigId
+        ? `SELECT COUNT(*)::text AS ai_replies
+           FROM public.ai_reply_logs
+           WHERE account_id = $1 AND whatsapp_config_id = $2
+             AND reply_status = 'sent' AND created_at >= $3`
+        : `SELECT COUNT(*)::text AS ai_replies
+           FROM public.ai_reply_logs
+           WHERE account_id = $1
+             AND reply_status = 'sent' AND created_at >= $2`,
+      whatsappConfigId ? [accountId, whatsappConfigId, cutoff] : [accountId, cutoff]
+    ).catch(() => ({ rows: [{ ai_replies: '0' }] })),
   ]);
 
   const acct = acctRes.rows[0];
   const conv = convRes.rows[0];
   const kpi = kpiRes.rows[0];
   const setup = setupRes.rows[0];
+  const aiReplies = Number(aiRes.rows[0]?.ai_replies ?? 0);
 
   return {
     generatedAt: now.toISOString(),
@@ -131,7 +162,7 @@ export async function loadOverview(
       medianHuman: null,
       medianHumanPrevious: null,
       team: [],
-      ai: { replies: 0, medianMinutes: null },
+      ai: { replies: aiReplies, medianMinutes: null },
     },
     volume: { series: [], hourly: new Array(24).fill(0) },
     kpis: {

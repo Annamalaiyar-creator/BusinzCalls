@@ -19,6 +19,10 @@ interface AiThreadBannerProps {
   assignedAgentId?: string | null;
   /** The acting agent — "Take over" assigns the thread to them. */
   currentUserId?: string | null;
+  /** Current number of automatic AI replies sent in this conversation. */
+  aiReplyCount?: number;
+  /** Configured maximum automatic AI replies per conversation (default 3). */
+  maxAutoReplies?: number;
   /** Called after a successful toggle so the parent can patch its local
    *  conversation state (the realtime UPDATE also arrives, but this keeps
    *  the banner instant). */
@@ -42,6 +46,8 @@ export function AiThreadBanner({
   handoffSummary,
   assignedAgentId,
   currentUserId,
+  aiReplyCount = 0,
+  maxAutoReplies = 3,
   onChange,
 }: AiThreadBannerProps) {
   const t = useTranslations('Inbox.aiBanner');
@@ -129,6 +135,22 @@ export function AiThreadBanner({
 
   // Active, but a human already owns it → the bot won't fire; no banner.
   if (assignedAgentId) return null;
+
+  // Limit exhausted → show muted notice instead of "AI is replying automatically".
+  if (aiReplyCount >= maxAutoReplies) {
+    return (
+      <Banner tone="muted">
+        <div className="min-w-0 flex-1">
+          <p className="text-foreground font-medium">
+            AI reply limit reached — awaiting human assistance.
+          </p>
+        </div>
+        <BannerButton onClick={() => toggle(true)} busy={busy} icon={Hand}>
+          {t('takeOver')}
+        </BannerButton>
+      </Banner>
+    );
+  }
 
   // Active on this thread.
   return (

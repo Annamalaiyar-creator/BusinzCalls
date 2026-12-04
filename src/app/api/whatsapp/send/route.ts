@@ -18,7 +18,7 @@ const t = getT('Api');
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId, role } = await requireRole('agent');
 
     const limit = checkRateLimit(`send:${userId}`, RATE_LIMITS.send);
     if (!limit.success) {
@@ -39,6 +39,7 @@ export async function POST(request: Request) {
       template_message_params,
       interactive_payload,
       reply_to_message_id,
+      whatsapp_config_id,
     } = body;
 
     if ((!conversationIdInput && !contact_id) || !message_type) {
@@ -99,7 +100,8 @@ export async function POST(request: Request) {
       const resolved = await findOrCreateConversation(
         accountId,
         userId,
-        contact_id
+        contact_id,
+        typeof whatsapp_config_id === 'string' ? whatsapp_config_id : null
       );
       if (!resolved) {
         return NextResponse.json(
@@ -131,6 +133,10 @@ export async function POST(request: Request) {
         interactivePayload: interactive_payload,
         replyToMessageId: reply_to_message_id,
         senderId: userId,
+        whatsappConfigId:
+          typeof whatsapp_config_id === 'string' ? whatsapp_config_id : null,
+        userId,
+        role,
       });
 
       return NextResponse.json({
@@ -156,16 +162,25 @@ export async function POST(request: Request) {
 async function findOrCreateConversation(
   accountId: string,
   userId: string,
-  contactId: string
+  contactId: string,
+  whatsappConfigId: string | null = null
 ): Promise<string | null> {
   const findExisting = async () => {
-    const { rows } = await query<{ id: string }>(
-      `SELECT id FROM public.conversations
-       WHERE account_id = $1 AND contact_id = $2
-       ORDER BY created_at ASC
-       LIMIT 1`,
-      [accountId, contactId]
-    );
+    const { rows } = whatsappConfigId
+      ? await query<{ id: string }>(
+          `SELECT id FROM public.conversations
+           WHERE account_id = $1 AND contact_id = $2 AND whatsapp_config_id = $3
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [accountId, contactId, whatsappConfigId]
+        )
+      : await query<{ id: string }>(
+          `SELECT id FROM public.conversations
+           WHERE account_id = $1 AND contact_id = $2
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [accountId, contactId]
+        );
     return rows[0]?.id ?? null;
   };
 
@@ -174,10 +189,10 @@ async function findOrCreateConversation(
 
   try {
     const { rows } = await query<{ id: string }>(
-      `INSERT INTO public.conversations (account_id, user_id, contact_id)
-       VALUES ($1, $2, $3)
+      `INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id)
+       VALUES ($1, $2, $3, $4)
        RETURNING id`,
-      [accountId, userId, contactId]
+      [accountId, userId, contactId, whatsappConfigId]
     );
     return rows[0]?.id ?? null;
   } catch (error) {

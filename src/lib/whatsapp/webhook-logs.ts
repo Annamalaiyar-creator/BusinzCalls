@@ -5,6 +5,7 @@ const META_TEST_PHONE_IDS = new Set(['123456123', '123456789', '0']);
 export type WebhookLogStatus =
   | 'processed'
   | 'ignored_unmatched'
+  | 'ignored_disabled'
   | 'dry_run'
   | 'unhandled_field'
   | 'error';

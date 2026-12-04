@@ -36,22 +36,38 @@ function bad(message: string) {
  * whether AI is set up. The encrypted key is NEVER returned — only a
  * `has_key` flag; the settings form shows a masked placeholder.
  */
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const { accountId } = await getCurrentAccount();
+    const { searchParams } = new URL(request.url);
+    const whatsappConfigId = searchParams.get('whatsapp_config_id')?.trim() || null;
 
     let data: Record<string, unknown> | undefined;
     try {
-      const res = await query<Record<string, unknown>>(
-        `SELECT provider, model, base_url, system_prompt, is_active,
-                auto_reply_enabled, reply_mode, approved_test_numbers,
-                auto_reply_max_per_conversation,
-                handoff_agent_id, api_key, embeddings_api_key
-         FROM public.ai_configs
-         WHERE account_id = $1
-         LIMIT 1`,
-        [accountId]
-      );
+      const res = whatsappConfigId
+        ? await query<Record<string, unknown>>(
+            `SELECT provider, model, base_url, system_prompt, is_active,
+                    auto_reply_enabled, reply_mode, approved_test_numbers,
+                    auto_reply_max_per_conversation,
+                    handoff_agent_id, api_key, embeddings_api_key,
+                    whatsapp_config_id, inherit_workspace_defaults
+             FROM public.ai_configs
+             WHERE account_id = $1 AND whatsapp_config_id = $2
+             LIMIT 1`,
+            [accountId, whatsappConfigId]
+          )
+        : await query<Record<string, unknown>>(
+            `SELECT provider, model, base_url, system_prompt, is_active,
+                    auto_reply_enabled, reply_mode, approved_test_numbers,
+                    auto_reply_max_per_conversation,
+                    handoff_agent_id, api_key, embeddings_api_key,
+                    whatsapp_config_id, inherit_workspace_defaults
+             FROM public.ai_configs
+             WHERE account_id = $1
+             ORDER BY (whatsapp_config_id IS NULL) DESC, created_at ASC
+             LIMIT 1`,
+            [accountId]
+          );
       data = res.rows[0];
     } catch (error) {
       console.error('[ai/config GET] fetch error:', error);
@@ -179,6 +195,20 @@ export async function POST(request: Request) {
         : '';
     const clearEmbeddingsKey = body.embeddings_api_key === null;
 
+    const targetWhatsappConfigId =
+      typeof body.whatsapp_config_id === 'string' && body.whatsapp_config_id.trim()
+        ? body.whatsapp_config_id.trim()
+        : null;
+    if (targetWhatsappConfigId) {
+      const { rows: wcRows } = await query<{ id: string }>(
+        `SELECT id FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [targetWhatsappConfigId, accountId]
+      );
+      if (wcRows.length === 0) {
+        return bad('Invalid whatsapp_config_id for this workspace.');
+      }
+    }
+
     const { rows: existingRows } = await query<{
       id: string;
       provider: AiProvider;
@@ -186,11 +216,16 @@ export async function POST(request: Request) {
       base_url: string | null;
       api_key: string;
     }>(
-      `SELECT id, provider, model, base_url, api_key
-       FROM public.ai_configs
-       WHERE account_id = $1
-       LIMIT 1`,
-      [accountId]
+      targetWhatsappConfigId
+        ? `SELECT id, provider, model, base_url, api_key
+           FROM public.ai_configs
+           WHERE account_id = $1 AND whatsapp_config_id = $2
+           LIMIT 1`
+        : `SELECT id, provider, model, base_url, api_key
+           FROM public.ai_configs
+           WHERE account_id = $1 AND whatsapp_config_id IS NULL
+           LIMIT 1`,
+      targetWhatsappConfigId ? [accountId, targetWhatsappConfigId] : [accountId]
     );
     const existing = existingRows[0] ?? null;
 
@@ -294,6 +329,8 @@ export async function POST(request: Request) {
       auto_reply_enabled: autoReplyEnabled,
       reply_mode: replyMode,
       auto_reply_max_per_conversation: maxPer,
+      whatsapp_config_id: targetWhatsappConfigId,
+      inherit_workspace_defaults: body.inherit_workspace_defaults === true,
     };
     if (approvedTestNumbers !== undefined) {
       shared.approved_test_numbers = approvedTestNumbers;
@@ -319,12 +356,12 @@ export async function POST(request: Request) {
         values.push(v);
         setClauses.push(`${k} = $${values.length}`);
       }
-      values.push(accountId);
+      values.push(existing.id, accountId);
       try {
         await query(
           `UPDATE public.ai_configs
            SET ${setClauses.join(', ')}
-           WHERE account_id = $${values.length}`,
+           WHERE id = $${values.length - 1} AND account_id = $${values.length}`,
           values
         );
       } catch (upErr) {

@@ -9,6 +9,7 @@ export type AiReplyLogStatus =
 
 export interface AiReplyLogEntry {
   accountId: string;
+  whatsappConfigId?: string | null;
   conversationId: string;
   contactId?: string | null;
   incomingMessageId?: string | null;
@@ -43,6 +44,7 @@ function sanitizeErrorReason(reason: string | null | undefined): string | null {
  */
 export async function claimIncomingAiReplyLog(entry: {
   accountId: string;
+  whatsappConfigId?: string | null;
   conversationId: string;
   contactId?: string | null;
   incomingMessageId?: string | null;
@@ -52,13 +54,14 @@ export async function claimIncomingAiReplyLog(entry: {
   try {
     const { rows } = await query<{ id: string }>(
       `INSERT INTO public.ai_reply_logs (
-         account_id, conversation_id, contact_id, incoming_message_id,
+         account_id, whatsapp_config_id, conversation_id, contact_id, incoming_message_id,
          provider, model, reply_status
-       ) VALUES ($1, $2, $3, $4, $5, $6, 'processing')
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'processing')
        ON CONFLICT DO NOTHING
        RETURNING id`,
       [
         entry.accountId,
+        entry.whatsappConfigId ?? null,
         entry.conversationId,
         entry.contactId ?? null,
         entry.incomingMessageId ?? null,
@@ -130,13 +133,14 @@ export async function recordAiReplyLog(entry: AiReplyLogEntry): Promise<void> {
   try {
     await query(
       `INSERT INTO public.ai_reply_logs (
-         account_id, conversation_id, contact_id, incoming_message_id,
+         account_id, whatsapp_config_id, conversation_id, contact_id, incoming_message_id,
          outgoing_message_id, provider, model, response_time_ms,
          prompt_tokens, completion_tokens, total_tokens,
          reply_status, failure_reason, skipped_reason, human_takeover
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
       [
         entry.accountId,
+        entry.whatsappConfigId ?? null,
         entry.conversationId,
         entry.contactId ?? null,
         entry.incomingMessageId ?? null,

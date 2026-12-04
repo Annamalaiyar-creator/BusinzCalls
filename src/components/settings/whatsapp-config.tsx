@@ -17,6 +17,7 @@ import {
 import { useAuth } from '@/hooks/use-auth';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
+import { WhatsAppAccountsManager } from './whatsapp-accounts';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -639,6 +640,7 @@ export function WhatsAppConfig() {
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
         {/* Main config form */}
         <div className="space-y-6">
+          <WhatsAppAccountsManager />
           {/* Corrupted-token reset banner */}
           {showResetBanner && (
             <Alert className="border-amber-500/30 bg-amber-500/10">

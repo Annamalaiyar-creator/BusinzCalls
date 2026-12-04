@@ -123,16 +123,28 @@ export async function POST(request: Request) {
       );
     }
 
+    const requestedConfigId =
+      typeof body.whatsapp_config_id === 'string' && body.whatsapp_config_id.trim()
+        ? body.whatsapp_config_id.trim()
+        : null;
+
     const { rows: configs } = await query<{
+      id?: string;
       phone_number_id: string;
       access_token: string;
+      is_active?: boolean;
     }>(
-      `SELECT phone_number_id, access_token
-       FROM public.whatsapp_config
-       WHERE account_id = $1
-       ORDER BY is_default DESC, created_at ASC
-       LIMIT 1`,
-      [accountId]
+      requestedConfigId
+        ? `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+           FROM public.whatsapp_config
+           WHERE account_id = $1 AND id = $2
+           LIMIT 1`
+        : `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+           FROM public.whatsapp_config
+           WHERE account_id = $1 AND COALESCE(is_active, true) = true
+           ORDER BY is_default DESC, created_at ASC
+           LIMIT 1`,
+      requestedConfigId ? [accountId, requestedConfigId] : [accountId]
     );
     const config = configs[0];
 
@@ -142,6 +154,12 @@ export async function POST(request: Request) {
           error: t('common.whatsappNotConfiguredSetup'),
         },
         { status: 400 }
+      );
+    }
+    if (config.is_active === false) {
+      return NextResponse.json(
+        { error: 'Selected WhatsApp connection is disabled.' },
+        { status: 403 }
       );
     }
 

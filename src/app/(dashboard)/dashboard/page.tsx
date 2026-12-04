@@ -58,35 +58,66 @@ function DashboardPageInner() {
   const [activity, setActivity] = useState<ActivityItem[] | null>(null);
   const [activityLoading, setActivityLoading] = useState(true);
   const [now, setNow] = useState(() => Date.now());
+  const [waAccounts, setWaAccounts] = useState<
+    Array<{
+      id: string;
+      display_name: string | null;
+      display_phone_number: string | null;
+      phone_number_id: string;
+    }>
+  >([]);
+  const [selectedWaAccountId, setSelectedWaAccountId] = useState<string>('all');
   const requestRef = useRef(0);
   const debounceRef = useRef<number | null>(null);
 
-  const refresh = useCallback((days: OverviewRange) => {
-    const request = ++requestRef.current;
-    const tz = browserTimeZone();
-    fetch(
-      `/api/dashboard/overview?range=${encodeURIComponent(String(days))}&tz=${encodeURIComponent(tz)}`
-    )
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as DashboardOverview;
-      })
+  useEffect(() => {
+    if (!profile?.account_id) return;
+    let cancelled = false;
+    fetch('/api/whatsapp/accounts', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (request !== requestRef.current) return;
-        setOverview(data);
-        setFailed(false);
-        setNow(Date.now());
+        if (cancelled || !data || !Array.isArray(data.accounts)) return;
+        setWaAccounts(data.accounts);
       })
-      .catch((err) => {
-        if (request !== requestRef.current) return;
-        console.error('[dashboard] overview failed:', err);
-        setFailed(true);
-      });
-  }, []);
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.account_id]);
+
+  const refresh = useCallback(
+    (days: OverviewRange, waId: string = selectedWaAccountId) => {
+      const request = ++requestRef.current;
+      const tz = browserTimeZone();
+      const waParam =
+        waId && waId !== 'all'
+          ? `&whatsapp_config_id=${encodeURIComponent(waId)}`
+          : '';
+      fetch(
+        `/api/dashboard/overview?range=${encodeURIComponent(String(days))}&tz=${encodeURIComponent(tz)}${waParam}`
+      )
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return (await res.json()) as DashboardOverview;
+        })
+        .then((data) => {
+          if (request !== requestRef.current) return;
+          setOverview(data);
+          setFailed(false);
+          setNow(Date.now());
+        })
+        .catch((err) => {
+          if (request !== requestRef.current) return;
+          console.error('[dashboard] overview failed:', err);
+          setFailed(true);
+        });
+    },
+    [selectedWaAccountId]
+  );
 
   useEffect(() => {
-    refresh(range);
-  }, [range, refresh]);
+    refresh(range, selectedWaAccountId);
+  }, [range, selectedWaAccountId, refresh]);
 
   useEffect(() => {
     fetch('/api/dashboard/activity?limit=50')
@@ -163,6 +194,32 @@ function DashboardPageInner() {
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-5">
+      {waAccounts.length > 0 && (
+        <div className="flex items-center justify-end gap-2">
+          <label
+            htmlFor="dashboard-wa-filter"
+            className="text-muted-foreground text-xs font-medium"
+          >
+            WhatsApp Account
+          </label>
+          <select
+            id="dashboard-wa-filter"
+            value={selectedWaAccountId}
+            onChange={(e) => setSelectedWaAccountId(e.target.value)}
+            className="border-border bg-card text-foreground h-8 rounded-md border px-2.5 text-xs"
+          >
+            <option value="all">All WhatsApp Accounts</option>
+            {waAccounts.map((acc) => (
+              <option key={acc.id} value={acc.id}>
+                {acc.display_name ||
+                  acc.display_phone_number ||
+                  acc.phone_number_id}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       <OverviewHeader
         data={data}
         now={now}

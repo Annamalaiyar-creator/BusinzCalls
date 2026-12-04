@@ -35,6 +35,15 @@ interface ConversationListProps {
    */
   resyncToken?: number;
   initialFilter?: InboxFilter;
+  whatsappAccounts?: Array<{
+    id: string;
+    display_name: string | null;
+    display_phone_number: string | null;
+    phone_number_id: string;
+    is_default: boolean;
+  }>;
+  selectedWaAccountId?: string;
+  onWaAccountChange?: (id: string) => void;
 }
 
 const STATUS_COLORS: Record<ConversationStatus, string> = {
@@ -50,6 +59,9 @@ export function ConversationList({
   onConversationsLoaded,
   resyncToken = 0,
   initialFilter = 'all',
+  whatsappAccounts = [],
+  selectedWaAccountId = 'all',
+  onWaAccountChange,
 }: ConversationListProps) {
   const t = useTranslations('Inbox.conversationList');
 
@@ -104,7 +116,13 @@ export function ConversationList({
     let cancelled = false;
 
     (async () => {
-      const res = await fetch('/api/inbox/conversations', { cache: 'no-store' });
+      const qs =
+        selectedWaAccountId && selectedWaAccountId !== 'all'
+          ? `?whatsapp_config_id=${encodeURIComponent(selectedWaAccountId)}`
+          : '';
+      const res = await fetch(`/api/inbox/conversations${qs}`, {
+        cache: 'no-store',
+      });
       if (cancelled) return;
 
       if (!res.ok) {
@@ -124,7 +142,7 @@ export function ConversationList({
     return () => {
       cancelled = true;
     };
-  }, [resyncToken]);
+  }, [resyncToken, selectedWaAccountId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -256,6 +274,61 @@ export function ConversationList({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {whatsappAccounts.length > 0 && onWaAccountChange && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className={cn(
+                  'hover:bg-muted inline-flex h-7 max-w-[140px] items-center justify-center gap-1 rounded-md px-2 text-xs',
+                  selectedWaAccountId !== 'all'
+                    ? 'text-primary'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <span className="truncate">
+                  {selectedWaAccountId === 'all'
+                    ? 'All Numbers'
+                    : (whatsappAccounts.find((a) => a.id === selectedWaAccountId)
+                        ?.display_name ?? 'Number')}
+                </span>
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="border-border bg-popover max-h-64 w-56"
+              >
+                <DropdownMenuItem
+                  onClick={() => onWaAccountChange('all')}
+                  className={cn(
+                    'text-sm',
+                    selectedWaAccountId === 'all'
+                      ? 'text-primary'
+                      : 'text-popover-foreground'
+                  )}
+                >
+                  All WhatsApp Numbers
+                </DropdownMenuItem>
+                {whatsappAccounts.map((acc) => (
+                  <DropdownMenuItem
+                    key={acc.id}
+                    onClick={() => onWaAccountChange(acc.id)}
+                    className={cn(
+                      'text-sm',
+                      selectedWaAccountId === acc.id
+                        ? 'text-primary'
+                        : 'text-popover-foreground'
+                    )}
+                  >
+                    <span className="truncate">
+                      {acc.display_name ||
+                        acc.display_phone_number ||
+                        acc.phone_number_id}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           {tags.length > 0 && (
             <DropdownMenu>
@@ -504,6 +577,15 @@ function ConversationItem({
             />
           </div>
         </div>
+        {(conversation.whatsapp_account_name ||
+          conversation.whatsapp_display_phone) && (
+          <div className="mt-1 flex items-center gap-1">
+            <span className="bg-muted text-muted-foreground inline-flex max-w-full items-center truncate rounded px-1.5 py-0.5 text-[10px] font-medium">
+              {conversation.whatsapp_account_name ||
+                conversation.whatsapp_display_phone}
+            </span>
+          </div>
+        )}
       </div>
     </button>
   );

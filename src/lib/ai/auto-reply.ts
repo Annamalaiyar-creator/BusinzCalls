@@ -30,6 +30,7 @@ interface DispatchArgs {
   configOwnerUserId: string;
   inboundMessageId?: string;
   contentType?: string;
+  whatsappConfigId?: string;
 }
 
 const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +45,7 @@ export async function dispatchInboundToAiReply(
     configOwnerUserId,
     inboundMessageId,
     contentType = 'text',
+    whatsappConfigId,
   } = args;
 
   const startedAt = Date.now();
@@ -52,7 +54,7 @@ export async function dispatchInboundToAiReply(
   let claimId: string | null = null;
 
   try {
-    const config = await loadAiConfig(accountId);
+    const config = await loadAiConfig(accountId, { whatsappConfigId });
     if (!config) return;
 
     logProvider = config.provider;
@@ -289,7 +291,7 @@ export async function dispatchInboundToAiReply(
     claimId = claim.claimId;
 
     if (inboundMessageId) {
-      await showTypingIndicator(accountId, inboundMessageId);
+      await showTypingIndicator(accountId, inboundMessageId, whatsappConfigId);
     }
 
     const knowledge = await retrieveKnowledge(
@@ -382,7 +384,7 @@ export async function dispatchInboundToAiReply(
 
     // Pre-send recheck: re-verify replyMode, test-number eligibility, human takeover,
     // and reply limits immediately before sending.
-    const latestConfig = await loadAiConfig(accountId);
+    const latestConfig = await loadAiConfig(accountId, { whatsappConfigId });
     const latestMode = latestConfig
       ? (latestConfig.replyMode ?? (latestConfig.autoReplyEnabled ? 'live' : 'disabled'))
       : 'disabled';
@@ -508,10 +510,13 @@ async function hasNewerInbound(
 
 async function showTypingIndicator(
   accountId: string,
-  inboundMessageId: string
+  inboundMessageId: string,
+  whatsappConfigId?: string
 ): Promise<void> {
   try {
-    const creds = await loadAccountMetaCredentials(accountId);
+    const creds = whatsappConfigId
+      ? await loadAccountMetaCredentials(accountId, whatsappConfigId)
+      : await loadAccountMetaCredentials(accountId);
     if (!creds) return;
     await sendTypingIndicator({
       phoneNumberId: creds.phoneNumberId,

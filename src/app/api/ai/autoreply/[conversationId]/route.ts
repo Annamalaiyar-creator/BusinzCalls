@@ -7,6 +7,10 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { getT } from '@/lib/i18n/translate';
+import {
+  assertUserCanAccessConnection,
+  isAdminRole,
+} from '@/lib/whatsapp/connections';
 
 const t = getT('Api');
 
@@ -14,7 +18,7 @@ type Params = { params: Promise<{ conversationId: string }> };
 
 export async function POST(request: Request, { params }: Params) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId, role } = await requireRole('agent');
 
     const limit = checkRateLimit(`ai-takeover:${userId}`, RATE_LIMITS.send);
     if (!limit.success) return rateLimitResponse(limit);
@@ -30,10 +34,10 @@ export async function POST(request: Request, { params }: Params) {
     const paused = body.paused as boolean;
     const assignToMe = body.assign_to_me === true;
 
-    let convRows: Array<{ id: string }>;
+    let convRows: Array<{ id: string; whatsapp_config_id?: string | null }>;
     try {
-      const res = await query<{ id: string }>(
-        `SELECT id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
+      const res = await query<{ id: string; whatsapp_config_id?: string | null }>(
+        `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
         [conversationId, accountId]
       );
       convRows = res.rows;
@@ -49,6 +53,14 @@ export async function POST(request: Request, { params }: Params) {
         { error: t('common.conversationNotFound') },
         { status: 404 }
       );
+    }
+    if (convRows[0].whatsapp_config_id && !isAdminRole(role)) {
+      await assertUserCanAccessConnection({
+        accountId,
+        userId,
+        role,
+        whatsappConfigId: convRows[0].whatsapp_config_id,
+      });
     }
 
     try {
