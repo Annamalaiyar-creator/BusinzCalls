@@ -557,7 +557,7 @@ export function MultiAgentManager() {
       </Card>
 
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+        <DialogContent className="flex max-h-[90vh] w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:min-h-[560px] sm:max-w-4xl">
           <DialogHeader className="border-border shrink-0 border-b px-6 py-4">
             <DialogTitle className="text-base font-semibold">
               {editingId ? `Edit Agent: ${name}` : 'Create AI Agent'}
@@ -588,7 +588,7 @@ export function MultiAgentManager() {
             </div>
 
             {/* Desktop left vertical rail */}
-            <nav className="border-border bg-card-2/60 hidden w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-3 sm:flex">
+            <nav className="border-border bg-card-2/60 hidden w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-3.5 sm:flex">
               {SECTIONS.map((s) => (
                 <button
                   key={s.key}
