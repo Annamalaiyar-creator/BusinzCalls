@@ -25,6 +25,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'sessionId and event are required.' }, { status: 400 });
     }
 
+    const ALLOWED_EVENTS = new Set([
+      'FINISH',
+      'FINISH_ONLY_WABA',
+      'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
+      'CANCEL',
+      'ERROR',
+    ]);
+    if (!ALLOWED_EVENTS.has(event)) {
+      return NextResponse.json(
+        { error: 'Unsupported onboarding event.' },
+        { status: 400 }
+      );
+    }
+
     const nextStatus =
       event === 'CANCEL'
         ? 'cancelled'
@@ -32,20 +46,56 @@ export async function POST(request: Request) {
           ? 'failed'
           : 'initiated';
 
-    const updated = await withTenantTransaction({ accountId, userId }, async (client) => {
-      const { rowCount } = await client.query(
+    const outcome = await withTenantTransaction({ accountId, userId }, async (client) => {
+      const { rows: sRows } = await client.query<{
+        id: string;
+        mode: 'embedded_signup' | 'coexistence';
+        status: string;
+        expires_at: string;
+      }>(
+        `SELECT id, mode, status, expires_at::text
+         FROM public.whatsapp_onboarding_sessions
+         WHERE id = $1 AND account_id = $2 AND user_id = $3
+         FOR UPDATE`,
+        [sessionId, accountId, userId]
+      );
+      const s = sRows[0];
+      if (!s) {
+        return { status: 404 as const, error: 'Onboarding session not found.' };
+      }
+      if (['completed', 'cancelled', 'failed', 'exchanging'].includes(s.status)) {
+        return {
+          status: 409 as const,
+          error: `Onboarding session is already ${s.status}. Please start a new session.`,
+        };
+      }
+      if (new Date(s.expires_at).getTime() <= Date.now()) {
+        return { status: 410 as const, error: 'Onboarding session expired. Please restart.' };
+      }
+      if (
+        event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' &&
+        s.mode !== 'coexistence'
+      ) {
+        return {
+          status: 409 as const,
+          error: 'Coexistence event does not match the initiated onboarding mode.',
+        };
+      }
+
+      await client.query(
         `UPDATE public.whatsapp_onboarding_sessions
-         SET status = CASE WHEN status = 'completed' THEN status ELSE $3 END,
-             waba_id = COALESCE($4, waba_id),
-             phone_number_id = COALESCE($5, phone_number_id),
-             business_portfolio_id = COALESCE($6, business_portfolio_id),
-             error_message = COALESCE($7, error_message),
-             last_step = $8,
+         SET status = $4,
+             waba_id = COALESCE($5, waba_id),
+             phone_number_id = COALESCE($6, phone_number_id),
+             business_portfolio_id = COALESCE($7, business_portfolio_id),
+             error_message = COALESCE($8, error_message),
+             last_step = $9,
              updated_at = now()
-         WHERE id = $1 AND account_id = $2`,
+         WHERE id = $1 AND account_id = $2 AND user_id = $3`,
         [
           sessionId,
           accountId,
+          userId,
           nextStatus,
           typeof body?.wabaId === 'string' ? body.wabaId.trim() || null : null,
           typeof body?.phoneNumberId === 'string' ? body.phoneNumberId.trim() || null : null,
@@ -54,11 +104,11 @@ export async function POST(request: Request) {
           `event:${event.toLowerCase()}`,
         ]
       );
-      return (rowCount ?? 0) > 0;
+      return { status: 200 as const };
     });
 
-    if (!updated) {
-      return NextResponse.json({ error: 'Onboarding session not found.' }, { status: 404 });
+    if (outcome.status !== 200) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
     }
 
     return NextResponse.json({ ok: true, status: nextStatus });

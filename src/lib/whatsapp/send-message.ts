@@ -17,7 +17,7 @@ import {
   assertUserCanAccessConnection,
   ConnectionAccessError,
 } from '@/lib/whatsapp/connections';
-import { isTokenExpired } from '@/lib/whatsapp/embedded-signup';
+import { isConnectionEligibleForMessaging } from '@/lib/whatsapp/embedded-signup';
 import {
   phoneVariants,
   isRecipientNotAllowedError,
@@ -243,20 +243,26 @@ export async function sendMessageToConversation(
     phone_number_id: string;
     access_token: string;
     is_active?: boolean;
+    connection_state?: string | null;
     token_expires_at?: string | null;
   }>(
     explicitConfigId
       ? `SELECT id, phone_number_id, access_token,
                 COALESCE(is_active, true) AS is_active,
+                COALESCE(connection_state, 'connected') AS connection_state,
                 token_expires_at::text
          FROM public.whatsapp_config
          WHERE account_id = $1 AND id = $2
          LIMIT 1`
       : `SELECT id, phone_number_id, access_token,
                 COALESCE(is_active, true) AS is_active,
+                COALESCE(connection_state, 'connected') AS connection_state,
                 token_expires_at::text
          FROM public.whatsapp_config
-         WHERE account_id = $1 AND COALESCE(is_active, true) = true
+         WHERE account_id = $1
+           AND COALESCE(is_active, true) = true
+           AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
+           AND (token_expires_at IS NULL OR token_expires_at > now())
          ORDER BY is_default DESC, created_at ASC
          LIMIT 1`,
     explicitConfigId ? [accountId, explicitConfigId] : [accountId]
@@ -270,17 +276,19 @@ export async function sendMessageToConversation(
       400
     );
   }
-  if (config.is_active === false) {
+  const eligibility = isConnectionEligibleForMessaging(config);
+  if (!eligibility.eligible) {
     throw new SendMessageError(
-      'connection_disabled',
-      'This WhatsApp connection is currently disabled.',
-      403
-    );
-  }
-  if (isTokenExpired(config.token_expires_at)) {
-    throw new SendMessageError(
-      'token_expired',
-      'WhatsApp access token has expired. Please reconnect this number.',
+      eligibility.reason === 'token_expired'
+        ? 'token_expired'
+        : eligibility.reason === 'connection_disabled'
+          ? 'connection_disabled'
+          : 'connection_not_ready',
+      eligibility.reason === 'token_expired'
+        ? 'WhatsApp access token has expired. Please reconnect this number.'
+        : eligibility.reason === 'connection_disabled'
+          ? 'This WhatsApp connection is currently disabled.'
+          : `This WhatsApp connection is not ready for messaging (state: ${eligibility.reason}).`,
       403
     );
   }

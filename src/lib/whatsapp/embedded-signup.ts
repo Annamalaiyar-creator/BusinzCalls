@@ -80,6 +80,24 @@ export function isTokenExpired(tokenExpiresAt: string | null | undefined): boole
   return Number.isFinite(ms) && ms <= Date.now();
 }
 
+export function isConnectionEligibleForMessaging(conn: {
+  is_active?: boolean | null;
+  connection_state?: string | null;
+  token_expires_at?: string | null;
+}): { eligible: boolean; reason?: string } {
+  if (conn.is_active === false) {
+    return { eligible: false, reason: 'connection_disabled' };
+  }
+  const state = conn.connection_state ?? 'connected';
+  if (state !== 'connected' && state !== 'token_expiring') {
+    return { eligible: false, reason: state };
+  }
+  if (isTokenExpired(conn.token_expires_at)) {
+    return { eligible: false, reason: 'token_expired' };
+  }
+  return { eligible: true };
+}
+
 export interface MetaTokenExchangeResult {
   accessToken: string;
   tokenType: string;
@@ -138,17 +156,27 @@ export async function exchangeMetaOAuthCode(params: {
 
 export interface MetaTokenDebugInfo {
   isValid: boolean;
+  appId: string | null;
+  metaUserId: string | null;
   scopes: string[];
   wabaIds: string[];
   expiresAtIso: string | null;
 }
+
+export const REQUIRED_META_WHATSAPP_SCOPES = [
+  'whatsapp_business_management',
+  'whatsapp_business_messaging',
+] as const;
 
 export async function inspectMetaToken(params: {
   accessToken: string;
 }): Promise<MetaTokenDebugInfo> {
   const { appId, appSecret } = getMetaEmbeddedSignupConfig();
   if (!appId || !appSecret) {
-    return { isValid: true, scopes: [], wabaIds: [], expiresAtIso: null };
+    throw new MetaApiError(
+      'META_APP_ID and META_APP_SECRET are required on the server to validate Meta tokens.',
+      { httpStatus: 500 }
+    );
   }
 
   const url = new URL(`${getMetaGraphApiBase()}/debug_token`);
@@ -159,6 +187,8 @@ export async function inspectMetaToken(params: {
   const body = (await res.json().catch(() => ({}))) as {
     data?: {
       is_valid?: boolean;
+      app_id?: string | number;
+      user_id?: string | number;
       expires_at?: number;
       scopes?: string[];
       granular_scopes?: Array<{ scope?: string; target_ids?: string[] }>;
@@ -170,6 +200,36 @@ export async function inspectMetaToken(params: {
     throw new MetaApiError(
       body.error?.message || 'Failed to inspect Meta token.',
       { code: body.error?.code ?? null, httpStatus: res.status || 400 }
+    );
+  }
+
+  const tokenAppId =
+    body.data.app_id !== undefined && body.data.app_id !== null
+      ? String(body.data.app_id).trim()
+      : null;
+  if (!tokenAppId || tokenAppId !== appId) {
+    throw new MetaApiError(
+      'Meta token does not belong to the configured BusinzCalls Meta App.',
+      { httpStatus: 403 }
+    );
+  }
+
+  if (body.data.is_valid !== true) {
+    throw new MetaApiError('Meta returned an invalid or revoked access token.', {
+      httpStatus: 401,
+    });
+  }
+
+  const scopes = Array.isArray(body.data.scopes)
+    ? body.data.scopes.filter((s): s is string => typeof s === 'string')
+    : [];
+  const missingScopes = REQUIRED_META_WHATSAPP_SCOPES.filter(
+    (req) => !scopes.includes(req)
+  );
+  if (missingScopes.length > 0) {
+    throw new MetaApiError(
+      `Missing required WhatsApp permissions: ${missingScopes.join(', ')}.`,
+      { httpStatus: 403 }
     );
   }
 
@@ -185,14 +245,26 @@ export async function inspectMetaToken(params: {
     }
   }
 
+  if (wabaIds.size === 0) {
+    throw new MetaApiError(
+      'Meta token does not grant access to any WhatsApp Business Account (WABA).',
+      { httpStatus: 403 }
+    );
+  }
+
   const expiresAtIso =
     typeof body.data.expires_at === 'number' && body.data.expires_at > 0
       ? new Date(body.data.expires_at * 1000).toISOString()
       : null;
 
   return {
-    isValid: body.data.is_valid !== false,
-    scopes: body.data.scopes ?? [],
+    isValid: true,
+    appId: tokenAppId,
+    metaUserId:
+      body.data.user_id !== undefined && body.data.user_id !== null
+        ? String(body.data.user_id).trim() || null
+        : null,
+    scopes,
     wabaIds: Array.from(wabaIds),
     expiresAtIso,
   };
@@ -223,6 +295,25 @@ export async function subscribeAppToWaba(params: {
       }
     );
   }
+}
+
+export async function extractSignedRequestFromHttp(
+  request: Request
+): Promise<string> {
+  const contentType = request.headers.get('content-type') || '';
+  if (contentType.includes('application/x-www-form-urlencoded')) {
+    const form = await request.formData().catch(() => null);
+    return String(form?.get('signed_request') ?? '');
+  }
+  if (contentType.includes('application/json')) {
+    const json = (await request.json().catch(() => null)) as {
+      signed_request?: unknown;
+    } | null;
+    return typeof json?.signed_request === 'string' ? json.signed_request : '';
+  }
+  const text = await request.text().catch(() => '');
+  const params = new URLSearchParams(text);
+  return params.get('signed_request') ?? '';
 }
 
 export function verifyMetaSignedRequest<T = Record<string, unknown>>(

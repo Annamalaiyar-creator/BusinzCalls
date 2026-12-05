@@ -31,9 +31,7 @@ export default async function DataDeletionPage({
         completed_at: string | null;
       }>(
         `SELECT confirmation_code, status, created_at::text, completed_at::text
-         FROM public.meta_data_deletion_requests
-         WHERE confirmation_code = $1
-         LIMIT 1`,
+         FROM public.get_meta_data_deletion_status($1)`,
         [trimmedCode]
       );
       record = rows[0] ?? null;

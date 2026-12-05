@@ -4,7 +4,7 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 import { verifyPhoneNumber } from '@/lib/whatsapp/meta-api';
 import {
   deriveConnectionState,
-  isTokenExpired,
+  isConnectionEligibleForMessaging,
   type ConnectionState,
 } from '@/lib/whatsapp/embedded-signup';
 import type { AccountRole } from '@/lib/auth/roles';
@@ -284,6 +284,7 @@ export async function resolveConnectionForSend(params: {
       display_name: string | null;
       display_phone_number: string | null;
       is_active: boolean;
+      connection_state?: string | null;
       token_expires_at?: string | null;
     } | undefined;
 
@@ -291,6 +292,7 @@ export async function resolveConnectionForSend(params: {
       const { rows } = await c.query<typeof row & object>(
         `SELECT id, account_id, phone_number_id, waba_id, access_token,
                 display_name, display_phone_number, COALESCE(is_active, true) AS is_active,
+                COALESCE(connection_state, 'connected') AS connection_state,
                 token_expires_at::text
          FROM public.whatsapp_config
          WHERE id = $1 AND account_id = $2
@@ -305,17 +307,19 @@ export async function resolveConnectionForSend(params: {
           404
         );
       }
-      if (!row.is_active) {
+      const eligibility = isConnectionEligibleForMessaging(row);
+      if (!eligibility.eligible) {
         throw new ConnectionAccessError(
-          'connection_disabled',
-          'This WhatsApp connection is currently disabled.',
-          403
-        );
-      }
-      if (isTokenExpired(row.token_expires_at)) {
-        throw new ConnectionAccessError(
-          'token_expired',
-          'WhatsApp access token has expired. Please reconnect this number.',
+          eligibility.reason === 'token_expired'
+            ? 'token_expired'
+            : eligibility.reason === 'connection_disabled'
+              ? 'connection_disabled'
+              : 'connection_not_ready',
+          eligibility.reason === 'token_expired'
+            ? 'WhatsApp access token has expired. Please reconnect this number.'
+            : eligibility.reason === 'connection_disabled'
+              ? 'This WhatsApp connection is currently disabled.'
+              : `This WhatsApp connection is not ready for messaging (state: ${eligibility.reason}).`,
           403
         );
       }
@@ -323,9 +327,13 @@ export async function resolveConnectionForSend(params: {
       const { rows } = await c.query<typeof row & object>(
         `SELECT id, account_id, phone_number_id, waba_id, access_token,
                 display_name, display_phone_number, COALESCE(is_active, true) AS is_active,
+                COALESCE(connection_state, 'connected') AS connection_state,
                 token_expires_at::text
          FROM public.whatsapp_config
-         WHERE account_id = $1 AND COALESCE(is_active, true) = true
+         WHERE account_id = $1
+           AND COALESCE(is_active, true) = true
+           AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
+           AND (token_expires_at IS NULL OR token_expires_at > now())
          ORDER BY is_default DESC, created_at ASC
          LIMIT 1`,
         [accountId]
@@ -336,13 +344,6 @@ export async function resolveConnectionForSend(params: {
           'whatsapp_not_configured',
           'No active WhatsApp connection is configured for this workspace.',
           400
-        );
-      }
-      if (isTokenExpired(row.token_expires_at)) {
-        throw new ConnectionAccessError(
-          'token_expired',
-          'WhatsApp access token has expired. Please reconnect this number.',
-          403
         );
       }
     }

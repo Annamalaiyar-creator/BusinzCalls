@@ -6,6 +6,7 @@ import { encrypt } from '@/lib/whatsapp/encryption';
 import {
   listWabaPhoneNumbers,
   MetaApiError,
+  registerPhoneNumber,
   verifyPhoneNumber,
 } from '@/lib/whatsapp/meta-api';
 import {
@@ -36,6 +37,7 @@ export async function POST(request: Request) {
       phoneNumberId?: unknown;
       businessId?: unknown;
       historySyncConsent?: unknown;
+      pin?: unknown;
     } | null;
 
     const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
@@ -46,6 +48,14 @@ export async function POST(request: Request) {
     const clientBusinessId =
       typeof body?.businessId === 'string' ? body.businessId.trim() : null;
     const historySyncConsent = body?.historySyncConsent === true;
+    const rawPin = typeof body?.pin === 'string' ? body.pin.trim() : '';
+    if (rawPin && !/^\d{6}$/.test(rawPin)) {
+      return NextResponse.json(
+        { error: 'Two-step verification PIN must be a 6-digit number.' },
+        { status: 400 }
+      );
+    }
+    const pin = rawPin || null;
 
     if (!sessionId || !code) {
       return NextResponse.json(
@@ -80,36 +90,59 @@ export async function POST(request: Request) {
         `SELECT id, mode, status, expires_at::text, whatsapp_config_id,
                 waba_id, phone_number_id, business_portfolio_id
          FROM public.whatsapp_onboarding_sessions
-         WHERE id = $1 AND account_id = $2
+         WHERE id = $1 AND account_id = $2 AND user_id = $3
          FOR UPDATE`,
-        [sessionId, accountId]
+        [sessionId, accountId, userId]
       );
 
       const s = sRows[0];
       if (!s) {
         return { error: 'Onboarding session not found.', status: 404 as const };
       }
-      if (s.status === 'completed') {
-        return { error: 'Onboarding session already completed.', status: 409 as const };
-      }
-      if (s.status === 'exchanging') {
-        return { error: 'Onboarding completion is already in progress.', status: 409 as const };
+      if (['completed', 'cancelled', 'failed', 'exchanging', 'partial'].includes(s.status)) {
+        return {
+          error: `Onboarding session is already ${s.status}. Please start a new onboarding session.`,
+          status: 409 as const,
+        };
       }
       if (new Date(s.expires_at).getTime() <= Date.now()) {
         return { error: 'Onboarding session expired. Please restart.', status: 410 as const };
       }
 
+      let existingReconnect: {
+        id: string;
+        phone_number_id: string;
+        waba_id: string | null;
+      } | null = null;
+      if (s.whatsapp_config_id) {
+        const { rows: recRows } = await client.query<{
+          id: string;
+          phone_number_id: string;
+          waba_id: string | null;
+        }>(
+          `SELECT id, phone_number_id, waba_id
+           FROM public.whatsapp_config
+           WHERE id = $1 AND account_id = $2
+           LIMIT 1`,
+          [s.whatsapp_config_id, accountId]
+        );
+        if (recRows.length === 0) {
+          return { error: 'Selected WhatsApp connection for reconnect was not found.', status: 404 as const };
+        }
+        existingReconnect = recRows[0];
+      }
+
       await client.query(
         `UPDATE public.whatsapp_onboarding_sessions
          SET status = 'exchanging',
-             auth_code_hash = $3,
+             auth_code_hash = $4,
              last_step = 'exchanging_code',
              updated_at = now()
-         WHERE id = $1 AND account_id = $2`,
-        [sessionId, accountId, codeHash]
+         WHERE id = $1 AND account_id = $2 AND user_id = $3`,
+        [sessionId, accountId, userId, codeHash]
       );
 
-      return { status: 200 as const, session: s };
+      return { status: 200 as const, session: s, existingReconnect };
     });
 
     if (sessionLock.status !== 200) {
@@ -120,42 +153,45 @@ export async function POST(request: Request) {
     }
 
     const session = sessionLock.session;
+    const existingReconnect = sessionLock.existingReconnect;
     const isCoexistence = session.mode === 'coexistence';
 
     // 2. Server-side OAuth code exchange
     const tokenRes = await exchangeMetaOAuthCode({ code });
 
-    // 3. Verify token validity & authorized WABAs via debug_token
+    // 3. Verify token validity, app ownership, required scopes & authorized WABAs via debug_token (fail-closed)
     const tokenDebug = await inspectMetaToken({ accessToken: tokenRes.accessToken });
-    if (!tokenDebug.isValid) {
-      throw new MetaApiError('Meta returned an invalid access token.', { httpStatus: 400 });
-    }
-    if (
-      tokenDebug.scopes.length > 0 &&
-      (!tokenDebug.scopes.includes('whatsapp_business_management') ||
-        !tokenDebug.scopes.includes('whatsapp_business_messaging'))
-    ) {
+
+    if (clientWabaId && session.waba_id && clientWabaId !== session.waba_id) {
       throw new MetaApiError(
-        'Missing required WhatsApp permissions (whatsapp_business_management / whatsapp_business_messaging).',
-        { httpStatus: 403 }
+        'Submitted WABA ID does not match the onboarding session.',
+        { httpStatus: 409 }
       );
     }
 
     const resolvedWabaId =
-      clientWabaId || session.waba_id || tokenDebug.wabaIds[0] || null;
+      clientWabaId ||
+      session.waba_id ||
+      (tokenDebug.wabaIds.length === 1 ? tokenDebug.wabaIds[0] : null);
     if (!resolvedWabaId) {
       throw new MetaApiError(
-        'No authorized WhatsApp Business Account (WABA) was returned by Meta.',
+        tokenDebug.wabaIds.length > 1
+          ? 'Multiple WhatsApp Business Accounts were authorized. Please select the exact WABA to connect.'
+          : 'No authorized WhatsApp Business Account (WABA) was returned by Meta.',
         { httpStatus: 400 }
       );
     }
-    if (
-      tokenDebug.wabaIds.length > 0 &&
-      !tokenDebug.wabaIds.includes(resolvedWabaId)
-    ) {
+    if (!tokenDebug.wabaIds.includes(resolvedWabaId)) {
       throw new MetaApiError(
         'The supplied WABA ID is not authorized by the Meta token.',
         { httpStatus: 403 }
+      );
+    }
+
+    if (existingReconnect?.waba_id && existingReconnect.waba_id !== resolvedWabaId) {
+      return NextResponse.json(
+        { error: 'Reconnected WABA ID does not match the selected WhatsApp connection.' },
+        { status: 409 }
       );
     }
 
@@ -171,10 +207,32 @@ export async function POST(request: Request) {
       );
     }
 
-    const requestedPhoneId = clientPhoneId || session.phone_number_id;
-    const matchedPhone = requestedPhoneId
+    if (clientPhoneId && session.phone_number_id && clientPhoneId !== session.phone_number_id) {
+      throw new MetaApiError(
+        'Submitted Phone Number ID does not match the onboarding session.',
+        { httpStatus: 409 }
+      );
+    }
+
+    const requestedPhoneId =
+      clientPhoneId ||
+      session.phone_number_id ||
+      existingReconnect?.phone_number_id ||
+      null;
+    let matchedPhone = requestedPhoneId
       ? wabaNumbers.find((n) => n.id === requestedPhoneId)
-      : wabaNumbers[0];
+      : undefined;
+
+    if (!requestedPhoneId) {
+      if (wabaNumbers.length === 1) {
+        matchedPhone = wabaNumbers[0];
+      } else {
+        throw new MetaApiError(
+          'Multiple WhatsApp phone numbers found under this WABA. Please explicitly select the phone number to connect.',
+          { httpStatus: 400 }
+        );
+      }
+    }
 
     if (!matchedPhone) {
       throw new MetaApiError(
@@ -185,14 +243,45 @@ export async function POST(request: Request) {
 
     const resolvedPhoneId = matchedPhone.id;
 
-    // 5. Verify phone number health via Meta Graph API
+    // 5. Duplicate, ownership, and reconnect checks BEFORE any external side effects
+    if (existingReconnect && existingReconnect.phone_number_id !== resolvedPhoneId) {
+      return NextResponse.json(
+        { error: 'Reconnected phone number does not match the selected connection.' },
+        { status: 409 }
+      );
+    }
+
+    const { rows: dupRows } = await query<{ id: string; account_id: string }>(
+      `SELECT id, account_id FROM public.check_whatsapp_phone_owner($1)`,
+      [resolvedPhoneId]
+    );
+    const existingGlobal = dupRows[0];
+    if (existingGlobal && existingGlobal.account_id !== accountId) {
+      return NextResponse.json(
+        { error: 'This WhatsApp number is already connected to another workspace.' },
+        { status: 409 }
+      );
+    }
+    if (!session.whatsapp_config_id && existingGlobal) {
+      return NextResponse.json(
+        {
+          error:
+            'This WhatsApp number already exists in your workspace. Use Reconnect on that connection instead of adding a new one.',
+        },
+        { status: 409 }
+      );
+    }
+
+    // 6. Verify phone number health via Meta Graph API
     const phoneMeta = await verifyPhoneNumber({
       phoneNumberId: resolvedPhoneId,
       accessToken: tokenRes.accessToken,
     });
 
-    // 6. Subscribe WABA to BusinzCalls webhook (preserving existing Business App in Coexistence)
+    // 7. Subscribe WABA to BusinzCalls webhook + Cloud API registration when applicable
     let webhookHealth = 'unsubscribed';
+    let registrationStatus = isCoexistence ? 'coexistence_app' : 'pending';
+    let registeredNow = false;
     let lastHealthError: string | null = null;
     try {
       await subscribeAppToWaba({
@@ -204,33 +293,34 @@ export async function POST(request: Request) {
       lastHealthError = subErr instanceof Error ? subErr.message : String(subErr);
     }
 
-    // 7. Check cross-workspace duplicate protection (unless reconnecting same workspace connection)
-    const { rows: dupRows } = await query<{ id: string; account_id: string }>(
-      `SELECT id, account_id FROM public.whatsapp_config WHERE phone_number_id = $1 LIMIT 1`,
-      [resolvedPhoneId]
-    );
-    const existingGlobal = dupRows[0];
-    if (existingGlobal && existingGlobal.account_id !== accountId) {
-      return NextResponse.json(
-        { error: 'This WhatsApp number is already connected to another workspace.' },
-        { status: 409 }
-      );
-    }
-    if (
-      session.whatsapp_config_id &&
-      existingGlobal &&
-      existingGlobal.id !== session.whatsapp_config_id
-    ) {
-      return NextResponse.json(
-        { error: 'Reconnected phone number does not match the selected connection.' },
-        { status: 409 }
-      );
+    if (!isCoexistence && !lastHealthError) {
+      if (pin) {
+        try {
+          await registerPhoneNumber({
+            phoneNumberId: resolvedPhoneId,
+            accessToken: tokenRes.accessToken,
+            pin,
+          });
+          registrationStatus = 'registered';
+          registeredNow = true;
+        } catch (regErr) {
+          lastHealthError = regErr instanceof Error ? regErr.message : String(regErr);
+          registrationStatus = 'failed';
+        }
+      } else {
+        lastHealthError =
+          'Cloud API number registration requires a 6-digit two-step verification PIN before messaging can be enabled.';
+        registrationStatus = 'pending';
+      }
     }
 
     const { appId } = getMetaEmbeddedSignupConfig();
     const encryptedToken = encrypt(tokenRes.accessToken);
     const tokenExpiresAt = tokenDebug.expiresAtIso || tokenRes.expiresAtIso;
-    const connectionState = lastHealthError ? 'action_required' : 'connected';
+    const isHealthy = !lastHealthError;
+    const connectionState = isHealthy ? 'connected' : 'action_required';
+    const dbStatus = isHealthy ? 'connected' : 'disconnected';
+    const isActive = isHealthy;
     const displayName = phoneMeta.verified_name?.trim() || matchedPhone.verified_name?.trim() || null;
     const displayPhone =
       phoneMeta.display_phone_number?.trim() ||
@@ -261,7 +351,7 @@ export async function POST(request: Request) {
       );
       const wabaRefId = wabaUpsert.rows[0].id;
 
-      const targetId = session.whatsapp_config_id || existingGlobal?.id || null;
+      const targetId = session.whatsapp_config_id || null;
       let configId: string;
 
       if (targetId) {
@@ -276,18 +366,21 @@ export async function POST(request: Request) {
                meta_app_id = $9,
                quality_rating = $10,
                webhook_health = $11,
-               status = 'connected',
-               is_active = true,
-               connection_method = $12,
-               connection_state = $13,
-               is_coexistence = $14,
-               token_expires_at = $15,
-               token_type = $16,
+               status = $12,
+               is_active = $13,
+               connection_method = $14,
+               connection_state = $15,
+               is_coexistence = $16,
+               token_expires_at = $17,
+               token_type = $18,
                last_health_check_at = now(),
-               last_health_error = $17,
-               history_sync_consent = $18,
+               last_health_error = $19,
+               history_sync_consent = $20,
+               registration_status = $21,
+               registered_at = CASE WHEN $22 THEN now() ELSE registered_at END,
+               meta_user_id = COALESCE($23, meta_user_id),
                subscribed_apps_at = CASE WHEN $11 = 'healthy' THEN now() ELSE subscribed_apps_at END,
-               connected_at = COALESCE(connected_at, now()),
+               connected_at = CASE WHEN $13 THEN COALESCE(connected_at, now()) ELSE connected_at END,
                updated_at = now()
            WHERE id = $1 AND account_id = $2`,
           [
@@ -302,6 +395,8 @@ export async function POST(request: Request) {
             appId,
             qualityRating,
             webhookHealth,
+            dbStatus,
+            isActive,
             session.mode,
             connectionState,
             isCoexistence,
@@ -309,6 +404,9 @@ export async function POST(request: Request) {
             tokenRes.tokenType,
             lastHealthError,
             historySyncConsent,
+            registrationStatus,
+            registeredNow,
+            tokenDebug.metaUserId,
           ]
         );
         configId = targetId;
@@ -327,15 +425,16 @@ export async function POST(request: Request) {
              status, is_default, is_active, connected_at,
              connection_method, connection_state, is_coexistence,
              token_expires_at, token_type, last_health_check_at, last_health_error,
-             history_sync_consent, subscribed_apps_at
+             history_sync_consent, registration_status, registered_at, meta_user_id, subscribed_apps_at
            ) VALUES (
              $1, $2, $3, $4, $5,
              $6, $7, $8,
              $9, $10, $11, $12,
-             'connected', $13, true, now(),
-             $14, $15, $16,
-             $17, $18, now(), $19,
-             $20, CASE WHEN $12 = 'healthy' THEN now() ELSE NULL END
+             $13, $14, $15, CASE WHEN $15 THEN now() ELSE NULL END,
+             $16, $17, $18,
+             $19, $20, now(), $21,
+             $22, $23, CASE WHEN $24 THEN now() ELSE NULL END, $25,
+             CASE WHEN $12 = 'healthy' THEN now() ELSE NULL END
            )
            RETURNING id`,
           [
@@ -351,7 +450,9 @@ export async function POST(request: Request) {
             appId,
             qualityRating,
             webhookHealth,
+            dbStatus,
             isFirst,
+            isActive,
             session.mode,
             connectionState,
             isCoexistence,
@@ -359,6 +460,9 @@ export async function POST(request: Request) {
             tokenRes.tokenType,
             lastHealthError,
             historySyncConsent,
+            registrationStatus,
+            registeredNow,
+            tokenDebug.metaUserId,
           ]
         );
         configId = ins.rows[0].id;

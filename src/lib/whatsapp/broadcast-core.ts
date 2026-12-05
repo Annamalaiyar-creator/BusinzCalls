@@ -1,6 +1,7 @@
 import { query, withTenantTransaction } from '@/lib/db/pool';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { isConnectionEligibleForMessaging } from '@/lib/whatsapp/embedded-signup';
 import {
   parseInternationalPhone,
   phoneVariants,
@@ -84,16 +85,25 @@ export async function createBroadcast(
   const { rows: configRows } = await query<{
     phone_number_id: string;
     access_token: string;
+    is_active?: boolean;
+    connection_state?: string | null;
+    token_expires_at?: string | null;
   }>(
-    `SELECT phone_number_id, access_token
+    `SELECT phone_number_id, access_token,
+            COALESCE(is_active, true) AS is_active,
+            COALESCE(connection_state, 'connected') AS connection_state,
+            token_expires_at::text
      FROM public.whatsapp_config
      WHERE account_id = $1
+       AND COALESCE(is_active, true) = true
+       AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
+       AND (token_expires_at IS NULL OR token_expires_at > now())
      ORDER BY is_default DESC, created_at ASC
      LIMIT 1`,
     [accountId]
   );
   const config = configRows[0];
-  if (!config) {
+  if (!config || !isConnectionEligibleForMessaging(config).eligible) {
     throw new BroadcastError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',

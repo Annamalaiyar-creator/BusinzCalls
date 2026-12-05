@@ -3,6 +3,7 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { isConnectionEligibleForMessaging } from '@/lib/whatsapp/embedded-signup';
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import {
@@ -133,15 +134,26 @@ export async function POST(request: Request) {
       phone_number_id: string;
       access_token: string;
       is_active?: boolean;
+      connection_state?: string | null;
+      token_expires_at?: string | null;
     }>(
       requestedConfigId
-        ? `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+        ? `SELECT id, phone_number_id, access_token,
+                  COALESCE(is_active, true) AS is_active,
+                  COALESCE(connection_state, 'connected') AS connection_state,
+                  token_expires_at::text
            FROM public.whatsapp_config
            WHERE account_id = $1 AND id = $2
            LIMIT 1`
-        : `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active
+        : `SELECT id, phone_number_id, access_token,
+                  COALESCE(is_active, true) AS is_active,
+                  COALESCE(connection_state, 'connected') AS connection_state,
+                  token_expires_at::text
            FROM public.whatsapp_config
-           WHERE account_id = $1 AND COALESCE(is_active, true) = true
+           WHERE account_id = $1
+             AND COALESCE(is_active, true) = true
+             AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
+             AND (token_expires_at IS NULL OR token_expires_at > now())
            ORDER BY is_default DESC, created_at ASC
            LIMIT 1`,
       requestedConfigId ? [accountId, requestedConfigId] : [accountId]
@@ -156,9 +168,17 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    if (config.is_active === false) {
+    const eligibility = isConnectionEligibleForMessaging(config);
+    if (!eligibility.eligible) {
       return NextResponse.json(
-        { error: 'Selected WhatsApp connection is disabled.' },
+        {
+          error:
+            eligibility.reason === 'token_expired'
+              ? 'WhatsApp access token has expired. Please reconnect this number.'
+              : eligibility.reason === 'connection_disabled'
+                ? 'Selected WhatsApp connection is disabled.'
+                : `Selected WhatsApp connection is not ready for messaging (state: ${eligibility.reason}).`,
+        },
         { status: 403 }
       );
     }

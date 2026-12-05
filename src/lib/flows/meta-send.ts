@@ -17,7 +17,7 @@ import {
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope';
 import { checkOutboundAutomationSafety } from '@/lib/ai/reply-eligibility';
-import { isTokenExpired } from '@/lib/whatsapp/embedded-signup';
+import { isConnectionEligibleForMessaging } from '@/lib/whatsapp/embedded-signup';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('LibErrors');
@@ -31,16 +31,26 @@ export async function loadAccountMetaCredentials(
     phone_number_id: string;
     access_token: string;
     is_active?: boolean;
+    connection_state?: string | null;
     token_expires_at?: string | null;
   }>(
     whatsappConfigId
-      ? `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active, token_expires_at::text
+      ? `SELECT id, phone_number_id, access_token,
+                COALESCE(is_active, true) AS is_active,
+                COALESCE(connection_state, 'connected') AS connection_state,
+                token_expires_at::text
          FROM public.whatsapp_config
          WHERE account_id = $1 AND id = $2
          LIMIT 1`
-      : `SELECT id, phone_number_id, access_token, COALESCE(is_active, true) AS is_active, token_expires_at::text
+      : `SELECT id, phone_number_id, access_token,
+                COALESCE(is_active, true) AS is_active,
+                COALESCE(connection_state, 'connected') AS connection_state,
+                token_expires_at::text
          FROM public.whatsapp_config
-         WHERE account_id = $1 AND COALESCE(is_active, true) = true
+         WHERE account_id = $1
+           AND COALESCE(is_active, true) = true
+           AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
+           AND (token_expires_at IS NULL OR token_expires_at > now())
          ORDER BY is_default DESC, created_at ASC
          LIMIT 1`,
     whatsappConfigId ? [accountId, whatsappConfigId] : [accountId]
@@ -49,11 +59,15 @@ export async function loadAccountMetaCredentials(
   if (!config) {
     throw new Error(t('send.notConfigured'));
   }
-  if (config.is_active === false) {
-    throw new Error('WhatsApp connection is disabled.');
-  }
-  if (isTokenExpired(config.token_expires_at)) {
-    throw new Error('WhatsApp access token has expired. Please reconnect this number.');
+  const eligibility = isConnectionEligibleForMessaging(config);
+  if (!eligibility.eligible) {
+    if (eligibility.reason === 'token_expired') {
+      throw new Error('WhatsApp access token has expired. Please reconnect this number.');
+    }
+    if (eligibility.reason === 'connection_disabled') {
+      throw new Error('WhatsApp connection is disabled.');
+    }
+    throw new Error(`WhatsApp connection is not ready for messaging (state: ${eligibility.reason}).`);
   }
   return {
     phoneNumberId: config.phone_number_id,
