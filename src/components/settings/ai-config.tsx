@@ -608,51 +608,53 @@ export function AiConfig() {
       )}
 
       {/* Provider picker */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Sparkles className="text-primary h-4 w-4" /> Provider
+      <Card className="border-border/80 shadow-xs">
+        <CardHeader className="pb-4">
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <Sparkles className="text-primary h-4 w-4" /> Provider &amp; Model
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-1.5">
-            <Label>Provider</Label>
-            <Select
-              value={presetId}
-              onValueChange={(v) => {
-                if (v) handlePresetChange(v);
-              }}
-              disabled={disabled}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Select provider" />
-              </SelectTrigger>
-              <SelectContent>
-                {PROVIDER_PRESETS.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+        <CardContent className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium">Provider</Label>
+              <Select
+                value={presetId}
+                onValueChange={(v) => {
+                  if (v) handlePresetChange(v);
+                }}
+                disabled={disabled}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select provider">
+                    {PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ??
+                      presetId}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {PROVIDER_PRESETS.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <Label>Model</Label>
-                <Button
-                  variant="ghost"
-                  size="sm"
+                <Label className="text-xs font-medium">Model</Label>
+                <button
+                  type="button"
                   onClick={handleRefreshModels}
                   disabled={disabled || refreshingModels}
-                  className="h-7 px-2 text-xs"
+                  className="text-primary hover:underline inline-flex items-center gap-1 text-[11px] font-medium disabled:opacity-50"
                 >
-                  {refreshingModels ? (
-                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                  ) : null}
-                  Refresh Models
-                </Button>
+                  {refreshingModels && (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  )}
+                  Refresh models
+                </button>
               </div>
               <Select
                 value={models.includes(model) ? model : '__custom__'}
@@ -666,8 +668,10 @@ export function AiConfig() {
                 }}
                 disabled={disabled}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select a model" />
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select a model">
+                    {models.includes(model) ? model : 'Custom…'}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {models.map((m) => (
@@ -678,32 +682,44 @@ export function AiConfig() {
                   <SelectItem value="__custom__">Custom…</SelectItem>
                 </SelectContent>
               </Select>
-              {(!models.includes(model) || model === '') && (
-                <Input
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="Enter model name"
-                  disabled={disabled}
-                  className="mt-2"
-                />
-              )}
             </div>
-            {isCompatible && (
-              <div className="space-y-1.5">
-                <Label>Base URL</Label>
-                <Input
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="https://api.example.com/v1"
-                  disabled={disabled}
-                  autoComplete="off"
-                />
-              </div>
-            )}
           </div>
 
-          <div className="space-y-1.5">
-            <Label>API key</Label>
+          {(!models.includes(model) || model === '' || isCompatible) && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {(!models.includes(model) || model === '') && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Custom Model ID</Label>
+                  <Input
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="e.g. gpt-4o-mini"
+                    disabled={disabled}
+                  />
+                </div>
+              )}
+              {isCompatible && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Base URL</Label>
+                  <Input
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    disabled={disabled}
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="border-border/80 bg-card-2/50 space-y-2 rounded-lg border p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs font-medium">API key</Label>
+              <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-medium">
+                Encrypted at rest
+              </span>
+            </div>
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <Input
@@ -722,11 +738,12 @@ export function AiConfig() {
                   placeholder="sk-..."
                   disabled={disabled}
                   autoComplete="off"
+                  className="bg-background pr-9"
                 />
                 <button
                   type="button"
                   onClick={() => setShowKey((s) => !s)}
-                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
+                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
                   tabIndex={-1}
                 >
                   {showKey ? (
@@ -740,18 +757,19 @@ export function AiConfig() {
                 variant="outline"
                 onClick={handleTest}
                 disabled={disabled || testing}
+                className="bg-background"
               >
                 {testing ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
                 ) : (
-                  <CheckCircle2 className="mr-2 h-4 w-4" />
+                  <CheckCircle2 className="mr-1.5 h-4 w-4" />
                 )}
-                Test
+                Verify Key
               </Button>
             </div>
           </div>
 
-          <div className="border-border flex items-center justify-between gap-4 rounded-md border p-3">
+          <div className="border-border/80 bg-card-2/50 flex items-center justify-between gap-4 rounded-lg border px-3.5 py-3">
             <div>
               <p className="text-foreground text-sm font-medium">
                 Enable assistant
