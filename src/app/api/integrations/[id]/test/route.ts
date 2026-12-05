@@ -7,15 +7,11 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { decrypt } from '@/lib/whatsapp/encryption';
-import { isDeliverableUrl } from '@/lib/webhooks/ssrf';
 import {
   buildAuthHeaders,
   sanitizeCustomHeaders,
 } from '@/lib/integrations/auth-headers';
-import {
-  INVALID_BASE_URL_MESSAGE,
-  normalizeIntegrationBaseUrl,
-} from '@/lib/integrations/base-url';
+import { validateIntegrationTargetUrl } from '@/lib/integrations/ssrf-fetch';
 import { initializeRemoteMcp } from '@/lib/integrations/mcp-client';
 
 export async function POST(
@@ -61,9 +57,7 @@ export async function POST(
     } = { ok: false };
     try {
       if (!integration.base_url) throw new Error('base_url is required');
-      const baseUrl = normalizeIntegrationBaseUrl(integration.base_url);
-      if (!baseUrl || !(await isDeliverableUrl(baseUrl)))
-        throw new Error(INVALID_BASE_URL_MESSAGE);
+      const baseUrl = await validateIntegrationTargetUrl(integration.base_url, '');
 
       let credentials: Record<string, unknown> = {};
       const enc =

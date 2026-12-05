@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { CONNECTOR_CATALOG } from '@/lib/integrations/registry';
+import { isAllowedDevLocalCrmUrl } from '@/lib/integrations/base-url';
 import { sanitizeExternalText } from '@/lib/integrations/mcp-client';
 import { redactHeaders, validateIntegrationTargetUrl } from '@/lib/integrations/ssrf-fetch';
 import { applyResponseMapping, sanitizeValue } from '@/lib/integrations/tool-executor';
@@ -62,6 +63,33 @@ describe('Phase K — Universal Integrations Unit Tests', () => {
     await expect(validateIntegrationTargetUrl('https://169.254.169.254/latest/meta-data')).rejects.toThrow();
     await expect(validateIntegrationTargetUrl('https://10.0.0.5', '/v1')).rejects.toThrow();
     await expect(validateIntegrationTargetUrl('https://api.example.com', '//evil.com/steal')).rejects.toThrow();
+  });
+
+  it('enforces strict dev-only local CRM SSRF exception and rejects in production', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevFlag = process.env.BUSINZCALLS_DEV_ALLOW_LOCAL_CRM;
+    const prevOrigin = process.env.BUSINZCALLS_DEV_LOCAL_CRM_ORIGIN;
+    try {
+      delete process.env.BUSINZCALLS_DEV_ALLOW_LOCAL_CRM;
+      process.env.BUSINZCALLS_DEV_LOCAL_CRM_ORIGIN = 'http://127.0.0.1:5002';
+      expect(isAllowedDevLocalCrmUrl('http://127.0.0.1:5002/api/mcp', { requireApprovedPath: true })).toBe(false);
+
+      process.env.BUSINZCALLS_DEV_ALLOW_LOCAL_CRM = 'true';
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'development';
+      expect(isAllowedDevLocalCrmUrl('http://127.0.0.1:5002/api/mcp', { requireApprovedPath: true })).toBe(true);
+      expect(isAllowedDevLocalCrmUrl('http://127.0.0.1:5002/api/external/v1/products', { requireApprovedPath: true })).toBe(true);
+      expect(isAllowedDevLocalCrmUrl('http://127.0.0.1:5002/api/admin/employee-passwords', { requireApprovedPath: true })).toBe(false);
+      expect(isAllowedDevLocalCrmUrl('http://127.0.0.1:9999/api/mcp', { requireApprovedPath: true })).toBe(false);
+
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      expect(isAllowedDevLocalCrmUrl('http://127.0.0.1:5002/api/mcp', { requireApprovedPath: true })).toBe(false);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      if (prevFlag === undefined) delete process.env.BUSINZCALLS_DEV_ALLOW_LOCAL_CRM;
+      else process.env.BUSINZCALLS_DEV_ALLOW_LOCAL_CRM = prevFlag;
+      if (prevOrigin === undefined) delete process.env.BUSINZCALLS_DEV_LOCAL_CRM_ORIGIN;
+      else process.env.BUSINZCALLS_DEV_LOCAL_CRM_ORIGIN = prevOrigin;
+    }
   });
 
   it('verifies HMAC-SHA256 webhook signatures in constant time', () => {

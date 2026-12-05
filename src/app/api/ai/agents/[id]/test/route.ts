@@ -9,7 +9,7 @@ import {
 } from '@/lib/ai/agents';
 import { evaluatePermittedCrmTools } from '@/lib/ai/crm-tools';
 import { buildSystemPrompt } from '@/lib/ai/defaults';
-import { generateReply } from '@/lib/ai/generate';
+import { generateReplyWithAuthorizedTools } from '@/lib/ai/tool-runner';
 import { retrieveKnowledge } from '@/lib/ai/knowledge';
 import { AiError } from '@/lib/ai/types';
 
@@ -61,7 +61,11 @@ export async function POST(
       language: agent.language,
     });
 
-    const result = await generateReply({
+    const result = await generateReplyWithAuthorizedTools({
+      accountId,
+      agentId: agent.id,
+      conversationId: 'test-playground',
+      inboundMessageId: null,
       config: runtimeConfig,
       systemPrompt,
       messages: [{ role: 'user', content: sampleMessage }],

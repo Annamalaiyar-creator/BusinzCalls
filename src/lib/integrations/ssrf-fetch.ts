@@ -1,6 +1,7 @@
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf';
 import {
   INVALID_BASE_URL_MESSAGE,
+  isAllowedDevLocalCrmUrl,
   normalizeIntegrationBaseUrl,
 } from '@/lib/integrations/base-url';
 
@@ -51,6 +52,10 @@ export async function validateIntegrationTargetUrl(
     targetUrl = parsed.toString();
   }
 
+  if (isAllowedDevLocalCrmUrl(targetUrl, { requireApprovedPath: true })) {
+    return targetUrl;
+  }
+
   const deliverable = await isDeliverableUrl(targetUrl);
   if (!deliverable) {
     throw new Error(
@@ -68,7 +73,10 @@ export async function safeIntegrationFetch(
   options: SafeFetchOptions = {}
 ): Promise<SafeFetchResult> {
   const start = Date.now();
-  const deliverable = await isDeliverableUrl(targetUrl);
+  const devLocalAllowed = isAllowedDevLocalCrmUrl(targetUrl, {
+    requireApprovedPath: true,
+  });
+  const deliverable = devLocalAllowed ? true : await isDeliverableUrl(targetUrl);
   if (!deliverable) {
     throw new Error(
       'Destination blocked by SSRF policy (private, loopback, or metadata addresses are forbidden)'
