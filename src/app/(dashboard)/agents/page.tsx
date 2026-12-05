@@ -69,22 +69,37 @@ export default function AgentsPage() {
           className="mt-2"
         >
           <div className="[scrollbar-width:none] overflow-x-auto">
-            <TabsList>
-              <TabsTrigger value="agents">
-                <Bot className="mr-1.5 h-4 w-4" /> AI Agents
+            <TabsList className="h-auto gap-2 bg-transparent p-0">
+              <TabsTrigger
+                value="agents"
+                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-[#B7E4B0] data-active:bg-[#E7FCE3] data-active:text-[#14532D] dark:data-active:border-emerald-500/40 dark:data-active:bg-emerald-500/20 dark:data-active:text-emerald-300 rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+              >
+                <Bot className="mr-1.5 h-3.5 w-3.5" /> AI Agents
               </TabsTrigger>
-              <TabsTrigger value="playground">
-                <Sparkles className="mr-1.5 h-4 w-4" /> {t('tabPlayground')}
+              <TabsTrigger
+                value="playground"
+                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-[#B7E4B0] data-active:bg-[#E7FCE3] data-active:text-[#14532D] dark:data-active:border-emerald-500/40 dark:data-active:bg-emerald-500/20 dark:data-active:text-emerald-300 rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+              >
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" /> {t('tabPlayground')}
               </TabsTrigger>
-              <TabsTrigger value="voice">
-                <Mic className="mr-1.5 h-4 w-4" /> {t('tabVoice')}
+              <TabsTrigger
+                value="voice"
+                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-[#B7E4B0] data-active:bg-[#E7FCE3] data-active:text-[#14532D] dark:data-active:border-emerald-500/40 dark:data-active:bg-emerald-500/20 dark:data-active:text-emerald-300 rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+              >
+                <Mic className="mr-1.5 h-3.5 w-3.5" /> {t('tabVoice')}
               </TabsTrigger>
-              <TabsTrigger value="setup">
-                <Settings2 className="mr-1.5 h-4 w-4" /> {t('tabSetup')}
+              <TabsTrigger
+                value="setup"
+                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-[#B7E4B0] data-active:bg-[#E7FCE3] data-active:text-[#14532D] dark:data-active:border-emerald-500/40 dark:data-active:bg-emerald-500/20 dark:data-active:text-emerald-300 rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+              >
+                <Settings2 className="mr-1.5 h-3.5 w-3.5" /> {t('tabSetup')}
               </TabsTrigger>
               {canViewUsage && (
-                <TabsTrigger value="usage">
-                  <BarChart3 className="mr-1.5 h-4 w-4" /> {t('tabUsage')}
+                <TabsTrigger
+                  value="usage"
+                  className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-[#B7E4B0] data-active:bg-[#E7FCE3] data-active:text-[#14532D] dark:data-active:border-emerald-500/40 dark:data-active:bg-emerald-500/20 dark:data-active:text-emerald-300 rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+                >
+                  <BarChart3 className="mr-1.5 h-3.5 w-3.5" /> {t('tabUsage')}
                 </TabsTrigger>
               )}
             </TabsList>
