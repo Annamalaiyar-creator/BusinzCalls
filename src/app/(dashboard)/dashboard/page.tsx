@@ -8,8 +8,17 @@ import {
   useRef,
   useState,
 } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
+import {
+  BarChart3,
+  Bot,
+  GitBranch,
+  MessageSquare,
+  Radio,
+  Users,
+} from 'lucide-react';
 
 import { useAuth } from '@/hooks/use-auth';
 import { useRealtime } from '@/hooks/use-realtime';
@@ -248,6 +257,89 @@ function DashboardPageInner() {
           </div>
 
           <ActivityFeed items={activity} loading={activityLoading} />
+
+          {/* Reports & Analytics Shortcuts Grid */}
+          <section className="space-y-3 pt-2">
+            <div>
+              <h2 className="text-foreground text-base font-semibold">
+                Reports &amp; Insights
+              </h2>
+              <p className="text-muted-foreground text-xs">
+                Jump directly into your pipeline, inbox, campaign, and AI
+                performance views.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {[
+                {
+                  href: '/pipelines',
+                  title: 'Pipeline Overview',
+                  description:
+                    'How many deals sit in each stage and the open value riding on them.',
+                  icon: GitBranch,
+                  tint: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
+                },
+                {
+                  href: '/inbox?filter=unread',
+                  title: 'Inbox Reply Queue',
+                  description:
+                    'Unread and waiting WhatsApp conversations needing agent attention.',
+                  icon: MessageSquare,
+                  tint: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+                },
+                {
+                  href: '/broadcasts',
+                  title: 'Campaign Delivery',
+                  description:
+                    'Delivery and read performance across scheduled and sent WhatsApp broadcasts.',
+                  icon: Radio,
+                  tint: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
+                },
+                {
+                  href: '/agents',
+                  title: 'AI Agent Activity',
+                  description:
+                    'Configure multi-agent routing, reply modes, knowledge links, and logs.',
+                  icon: Bot,
+                  tint: 'bg-violet-500/10 text-violet-600 dark:text-violet-400',
+                },
+                {
+                  href: '/contacts',
+                  title: 'Contacts & Segments',
+                  description:
+                    'Browse CRM contacts, tags, custom fields, and deal associations.',
+                  icon: Users,
+                  tint: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+                },
+                {
+                  href: '/automations',
+                  title: 'Automation Runs',
+                  description:
+                    'Monitor active triggers, branch conditions, and execution history.',
+                  icon: BarChart3,
+                  tint: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
+                },
+              ].map((report) => (
+                <Link
+                  key={report.href}
+                  href={report.href}
+                  className="border-border/80 bg-card hover:border-border group rounded-xl border p-4 shadow-xs transition-all hover:shadow-sm"
+                >
+                  <div
+                    className={`inline-flex h-9 w-9 items-center justify-center rounded-lg ${report.tint}`}
+                  >
+                    <report.icon className="h-4.5 w-4.5" />
+                  </div>
+                  <h3 className="text-foreground group-hover:text-primary mt-3 text-sm font-semibold transition-colors">
+                    {report.title}
+                  </h3>
+                  <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                    {report.description}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          </section>
         </>
       )}
     </div>

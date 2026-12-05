@@ -149,20 +149,20 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           title={collapsed ? t(item.labelKey) : undefined}
           className={cn(
             // Taller on mobile so fingers can hit the row reliably (≥44px).
-            'focus-visible:ring-sidebar-ring relative flex items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors outline-none focus-visible:ring-2 lg:py-2',
-            collapsed && 'lg:justify-center lg:px-2 lg:py-2.5',
+            'focus-visible:ring-sidebar-ring relative flex items-center gap-2.5 rounded-lg px-2.5 py-2.5 text-[13px] transition-colors outline-none focus-visible:ring-2 lg:py-1.5',
+            collapsed && 'lg:justify-center lg:px-2 lg:py-2',
             isActive
-              ? 'bg-sidebar-primary text-sidebar-primary-foreground font-semibold shadow-sm'
-              : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground'
+              ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+              : 'text-sidebar-foreground/75 hover:bg-sidebar-accent/70 hover:text-sidebar-foreground'
           )}
         >
           <item.icon
             className={cn(
               'size-4 shrink-0',
-              isActive && 'text-sidebar-primary-foreground'
+              isActive ? 'text-primary' : 'text-sidebar-foreground/60'
             )}
           />
-          <span className={cn('flex-1', collapsed && 'lg:sr-only')}>
+          <span className={cn('flex-1 truncate', collapsed && 'lg:sr-only')}>
             {t(item.labelKey)}
           </span>
           {item.beta && (
@@ -177,13 +177,14 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           )}
           {showUnreadDot && (
             <span
-              role="img"
               aria-label={t('unreadConversations', { count: totalUnread })}
               className={cn(
-                'bg-sidebar-ring size-2 rounded-full',
-                collapsed && 'lg:absolute lg:top-1.5 lg:right-1.5'
+                'bg-primary text-primary-foreground flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold',
+                collapsed && 'lg:absolute lg:top-0.5 lg:right-0.5 lg:h-4 lg:min-w-4'
               )}
-            />
+            >
+              {totalUnread > 99 ? '99+' : totalUnread}
+            </span>
           )}
           {showNotificationBadge && (
             <span
@@ -191,8 +192,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                 count: unreadNotifications,
               })}
               className={cn(
-                'flex h-5 min-w-5 items-center justify-center rounded-full bg-white px-1 text-[11px] font-semibold text-[oklch(0.25_0.06_264)]',
-                collapsed && 'lg:absolute lg:top-0 lg:right-0 lg:h-4 lg:min-w-4'
+                'flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-rose-500 px-1.5 text-[10px] font-semibold text-white',
+                collapsed && 'lg:absolute lg:top-0.5 lg:right-0.5 lg:h-4 lg:min-w-4'
               )}
             >
               {unreadNotifications > 9 ? '9+' : unreadNotifications}
@@ -224,26 +225,28 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         className={cn(
           // Mobile: fixed drawer that slides in from the left.
           'fixed inset-y-0 left-0 z-40 flex h-full flex-col',
-          'bg-sidebar text-sidebar-foreground border-sidebar-border border-r lg:border-r-0',
+          'bg-sidebar text-sidebar-foreground border-sidebar-border border-r',
           'transition-transform duration-200 ease-out will-change-transform',
           open ? 'translate-x-0' : '-translate-x-full',
           // Desktop: static, always visible — reset all the mobile framing.
           'lg:static lg:z-0 lg:translate-x-0 lg:transition-none',
           'w-64',
-          collapsed ? 'lg:w-16' : 'lg:w-60'
+          collapsed ? 'lg:w-16' : 'lg:w-56'
         )}
         aria-label={t('primaryNav')}
       >
-        {/* Logo row. On mobile we put a close button here; on desktop the
-            close button is hidden since the sidebar is always-visible. */}
-        <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-4">
+        {/* Workspace / Brand row */}
+        <div className="border-sidebar-border flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5">
           <Link
             href="/dashboard"
-            className={cn('flex items-center gap-2', collapsed && 'lg:hidden')}
+            className={cn(
+              'flex min-w-0 items-center gap-2',
+              collapsed && 'lg:hidden'
+            )}
           >
             <BrandMark />
-            <span className="text-sidebar-foreground text-base font-semibold tracking-tight">
-              {t('title')}
+            <span className="text-sidebar-foreground truncate text-sm font-semibold tracking-tight">
+              {showAccountStrip && account?.name ? account.name : t('title')}
             </span>
           </Link>
           {/* Collapse toggle (desktop) */}

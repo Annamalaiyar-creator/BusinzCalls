@@ -4,15 +4,7 @@ import { useEffect, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Broadcast } from '@/types';
 import { Button } from '@/components/ui/button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { Radio, Plus, Loader2 } from 'lucide-react';
+import { Radio, Plus, Loader2, MessageCircle, FileText } from 'lucide-react';
 import { useCan } from '@/hooks/use-can';
 import { GatedButton } from '@/components/ui/gated-button';
 import { getBroadcastStatus } from '@/lib/broadcast-status';
@@ -30,32 +22,6 @@ function percent(numerator: number, denominator: number): number {
   return Math.round((numerator / denominator) * 100);
 }
 
-function RateCell({
-  value,
-  total,
-  color,
-}: {
-  value: number;
-  total: number;
-  /** Tailwind bg class for the fill, e.g. "bg-primary" */
-  color: string;
-}) {
-  const pct = percent(value, total);
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-muted-foreground w-10 text-right text-xs tabular-nums">
-        {pct}%
-      </span>
-      <div className="bg-muted h-1.5 w-20 overflow-hidden rounded-full">
-        <div
-          className={`h-1.5 rounded-full ${color}`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
 export default function BroadcastsPage() {
   const router = useRouter();
   const t = useTranslations('Broadcasts.page');
@@ -63,6 +29,7 @@ export default function BroadcastsPage() {
   const tGate = useTranslations('GatedButton');
   const canCreate = useCan('send-messages');
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -179,23 +146,50 @@ export default function BroadcastsPage() {
         </div>
       )}
 
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-foreground text-2xl font-semibold tracking-tight">
             {t('title')}
           </h1>
           <p className="text-muted-foreground mt-1 text-sm">{t('subtitle')}</p>
         </div>
-        <GatedButton
-          canAct={canCreate}
-          gateReason={tGate('reasons.createBroadcasts')}
-          onClick={() => router.push('/broadcasts/new')}
-          className="bg-primary text-primary-foreground hover:bg-primary-hover"
-        >
-          <Plus className="h-4 w-4" />
-          {t('newBroadcast')}
-        </GatedButton>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push('/settings?tab=templates')}
+          >
+            <FileText className="mr-1.5 h-3.5 w-3.5" />
+            Templates
+          </Button>
+          <GatedButton
+            canAct={canCreate}
+            gateReason={tGate('reasons.createBroadcasts')}
+            onClick={() => router.push('/broadcasts/new')}
+            className="bg-primary text-primary-foreground hover:bg-primary-hover"
+          >
+            <Plus className="h-4 w-4" />
+            {t('newBroadcast')}
+          </GatedButton>
+        </div>
       </div>
+
+      {broadcasts.length > 0 && (
+        <div className="flex items-center gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter broadcasts by status"
+            className="border-border bg-background text-foreground rounded-lg border px-3 py-1.5 text-xs font-medium focus:outline-none"
+          >
+            <option value="all">All statuses</option>
+            <option value="draft">Draft</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="sending">Sending</option>
+            <option value="completed">Completed</option>
+          </select>
+        </div>
+      )}
 
       {broadcasts.length === 0 ? (
         <div className="border-border bg-card flex h-64 flex-col items-center justify-center rounded-xl border">
@@ -217,86 +211,72 @@ export default function BroadcastsPage() {
           </GatedButton>
         </div>
       ) : (
-        <div className="border-border bg-card overflow-x-auto rounded-xl border">
-          <Table>
-            <TableHeader>
-              <TableRow className="border-border hover:bg-transparent">
-                <TableHead className="text-muted-foreground">
-                  {t('table.name')}
-                </TableHead>
-                <TableHead className="text-muted-foreground hidden md:table-cell">
-                  {t('table.template')}
-                </TableHead>
-                <TableHead className="text-muted-foreground hidden text-right sm:table-cell">
-                  {t('table.recipients')}
-                </TableHead>
-                <TableHead className="text-muted-foreground hidden lg:table-cell">
-                  {t('table.delivery')}
-                </TableHead>
-                <TableHead className="text-muted-foreground hidden lg:table-cell">
-                  {t('table.read')}
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  {t('table.status')}
-                </TableHead>
-                <TableHead className="text-muted-foreground hidden sm:table-cell">
-                  {t('table.date')}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {broadcasts.map((broadcast) => {
-                const status = getBroadcastStatus(broadcast.status);
-                return (
-                  <TableRow
-                    key={broadcast.id}
-                    className="border-border hover:bg-muted/50 cursor-pointer"
-                    onClick={() => router.push(`/broadcasts/${broadcast.id}`)}
-                  >
-                    <TableCell className="text-foreground font-medium">
-                      {broadcast.name}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground hidden md:table-cell">
-                      {broadcast.template_name}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground hidden text-right tabular-nums sm:table-cell">
-                      {broadcast.total_recipients}
-                    </TableCell>
-                    <TableCell className="hidden lg:table-cell">
-                      <RateCell
-                        value={broadcast.delivered_count}
-                        total={broadcast.total_recipients}
-                        color="bg-primary"
-                      />
-                    </TableCell>
-                    <TableCell className="hidden lg:table-cell">
-                      <RateCell
-                        value={broadcast.read_count}
-                        total={broadcast.total_recipients}
-                        color="bg-blue-500"
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${status.classes}`}
-                      >
-                        {status.pulse && (
-                          <span className="relative flex h-1.5 w-1.5">
-                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-yellow-400 opacity-75" />
-                            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-yellow-400" />
-                          </span>
-                        )}
-                        {tStatus(status.label)}
+        <div className="space-y-2.5">
+          {broadcasts
+            .filter(
+              (b) => statusFilter === 'all' || b.status === statusFilter
+            )
+            .map((broadcast) => {
+              const status = getBroadcastStatus(broadcast.status);
+              const pct = percent(
+                broadcast.delivered_count,
+                broadcast.total_recipients
+              );
+              return (
+                <button
+                  key={broadcast.id}
+                  type="button"
+                  onClick={() => router.push(`/broadcasts/${broadcast.id}`)}
+                  className="border-border/80 bg-card hover:border-border flex w-full flex-col gap-3 rounded-xl border px-4 py-3.5 text-left shadow-xs transition-all hover:shadow-sm sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-foreground truncate text-sm font-semibold">
+                        {broadcast.name}
                       </span>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground hidden sm:table-cell">
-                      {new Date(broadcast.created_at).toLocaleDateString()}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-white">
+                        <MessageCircle className="h-2.5 w-2.5" />
+                        WhatsApp
+                      </span>
+                    </div>
+                    <p className="text-muted-foreground text-xs">
+                      Created{' '}
+                      {new Date(broadcast.created_at).toLocaleDateString()} ·{' '}
+                      {broadcast.template_name}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-5">
+                    <div className="w-32 space-y-1">
+                      <div className="text-muted-foreground flex items-center justify-between text-[11px] tabular-nums">
+                        <span>
+                          {broadcast.delivered_count} /{' '}
+                          {broadcast.total_recipients} sent
+                        </span>
+                      </div>
+                      <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
+                        <div
+                          className="h-1.5 rounded-full bg-emerald-500"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <span
+                      className={`inline-flex min-w-20 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${status.classes}`}
+                    >
+                      {status.pulse && (
+                        <span className="relative flex h-1.5 w-1.5">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-yellow-400 opacity-75" />
+                          <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-yellow-400" />
+                        </span>
+                      )}
+                      {tStatus(status.label)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
         </div>
       )}
     </div>

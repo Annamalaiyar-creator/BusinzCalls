@@ -211,34 +211,35 @@ function StageColumn({
     // restore the flex-1 share-the-row behavior. The droppable ref is
     // on the inner messages region below — intentionally NOT here, so
     // a drag over the column header doesn't highlight the whole column.
-    <div className="border-border bg-card/60 flex w-[85vw] max-w-[320px] min-w-[260px] shrink-0 snap-start flex-col rounded-xl border p-4 lg:w-auto lg:max-w-none lg:flex-1 lg:shrink lg:basis-[260px] lg:snap-none">
-      {/* 3px colored top border — sits above the column's padding */}
-      <div
-        className="-mx-4 -mt-4 h-[3px] rounded-t-xl"
-        style={{ backgroundColor: stage.color }}
-      />
-      <div className="flex items-center justify-between pt-3">
-        <h3 className="text-foreground truncate text-sm font-semibold">
-          {stage.name}
-        </h3>
-        <span className="bg-muted text-muted-foreground shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium">
-          {deals.length}
+    <div className="border-border/70 bg-card-2/80 flex w-[85vw] max-w-[320px] min-w-[260px] shrink-0 snap-start flex-col rounded-xl border p-3 lg:w-auto lg:max-w-none lg:flex-1 lg:shrink lg:basis-[260px] lg:snap-none">
+      <div className="flex items-center justify-between gap-2 px-1 pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: stage.color }}
+          />
+          <h3 className="text-foreground truncate text-[13px] font-semibold">
+            {stage.name}
+          </h3>
+          <span className="text-muted-foreground shrink-0 text-xs font-medium">
+            {deals.length}
+          </span>
+        </div>
+        <span className="text-muted-foreground shrink-0 text-[11px] font-medium">
+          {formatCurrency(totalValue, currency)}
         </span>
       </div>
-      <p className="text-muted-foreground text-xs">
-        {formatCurrency(totalValue, currency)}
-      </p>
 
       <div
         ref={setNodeRef}
-        className={`mt-3 flex flex-1 flex-col gap-2 rounded-lg transition-all ${
+        className={`flex flex-1 flex-col gap-2 rounded-lg transition-all ${
           isOver
             ? 'bg-primary/5 outline-primary outline outline-2 outline-offset-2 outline-dashed'
             : ''
         }`}
       >
         {deals.length === 0 ? (
-          <div className="border-border text-muted-foreground flex flex-1 items-center justify-center rounded-lg border-2 border-dashed py-10 text-xs">
+          <div className="border-border/70 text-muted-foreground flex flex-1 items-center justify-center rounded-lg border border-dashed py-10 text-xs">
             {t('dropDealHere')}
           </div>
         ) : (
@@ -257,9 +258,9 @@ function StageColumn({
         variant="ghost"
         size="sm"
         onClick={() => onAddDeal(stage.id)}
-        className="border-border text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground mt-3 w-full justify-start border border-dashed bg-transparent"
+        className="text-muted-foreground hover:bg-muted/70 hover:text-foreground mt-2 w-full justify-start text-xs font-medium"
       >
-        <Plus className="mr-1 h-3 w-3" />
+        <Plus className="mr-1 h-3.5 w-3.5" />
         {t('addDeal')}
       </Button>
     </div>

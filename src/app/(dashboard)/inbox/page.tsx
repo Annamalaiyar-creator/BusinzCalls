@@ -12,7 +12,8 @@ import type {
 } from '@/types';
 import { useRealtime } from '@/hooks/use-realtime';
 import { ConversationList } from '@/components/inbox/conversation-list';
-import { parseInboxFilter } from '@/lib/inbox/inbox-filters';
+import { InboxSubSidebar } from '@/components/inbox/inbox-subsidebar';
+import { parseInboxFilter, type InboxFilter } from '@/lib/inbox/inbox-filters';
 import { MessageThread } from '@/components/inbox/message-thread';
 import { ContactSidebar } from '@/components/inbox/contact-sidebar';
 import { WifiOff } from 'lucide-react';
@@ -73,6 +74,9 @@ function InboxPageInner() {
     }>
   >([]);
   const [selectedWaAccountId, setSelectedWaAccountId] = useState<string>('all');
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>(() =>
+    parseInboxFilter(searchParams.get('filter'))
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -587,6 +591,15 @@ function InboxPageInner() {
       )}
 
       <div className="flex flex-1 overflow-hidden">
+        <InboxSubSidebar
+          conversations={conversations}
+          activeFilter={inboxFilter}
+          onFilterChange={setInboxFilter}
+          whatsappAccounts={waAccounts}
+          selectedWaAccountId={selectedWaAccountId}
+          onWaAccountChange={setSelectedWaAccountId}
+        />
+
         {/* Left panel: Conversation list.
             Hidden on mobile when a conversation is selected so the
             thread can occupy the full width. Always visible on lg+. */}
@@ -602,7 +615,9 @@ function InboxPageInner() {
             conversations={conversations}
             onConversationsLoaded={handleConversationsLoaded}
             resyncToken={resyncToken}
-            initialFilter={parseInboxFilter(searchParams.get('filter'))}
+            initialFilter={inboxFilter}
+            filter={inboxFilter}
+            onFilterChange={setInboxFilter}
             whatsappAccounts={waAccounts}
             selectedWaAccountId={selectedWaAccountId}
             onWaAccountChange={setSelectedWaAccountId}

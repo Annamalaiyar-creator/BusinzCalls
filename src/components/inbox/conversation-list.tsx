@@ -36,6 +36,8 @@ interface ConversationListProps {
    */
   resyncToken?: number;
   initialFilter?: InboxFilter;
+  filter?: InboxFilter;
+  onFilterChange?: (filter: InboxFilter) => void;
   whatsappAccounts?: Array<{
     id: string;
     display_name: string | null;
@@ -60,6 +62,8 @@ export function ConversationList({
   onConversationsLoaded,
   resyncToken = 0,
   initialFilter = 'all',
+  filter: controlledFilter,
+  onFilterChange,
   whatsappAccounts = [],
   selectedWaAccountId = 'all',
   onWaAccountChange,
@@ -81,7 +85,16 @@ export function ConversationList({
   );
 
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<InboxFilter>(initialFilter);
+  const [internalFilter, setInternalFilter] =
+    useState<InboxFilter>(initialFilter);
+  const filter = controlledFilter ?? internalFilter;
+  const setFilter = useCallback(
+    (next: InboxFilter) => {
+      setInternalFilter(next);
+      onFilterChange?.(next);
+    },
+    [onFilterChange]
+  );
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -231,25 +244,62 @@ export function ConversationList({
   );
 
   const activeFilter = FILTER_OPTIONS.find((o) => o.value === filter);
+  const unreadTotal = useMemo(
+    () => conversations.filter((c) => c.unread_count > 0).length,
+    [conversations]
+  );
 
   return (
     // w-full on mobile so the list occupies the whole viewport when it's
     // the single pane showing; fixed 320px on desktop where it shares the
     // row with the thread + contact sidebar.
-    <div className="border-border bg-card flex h-full w-full flex-col border-r lg:w-80">
-      {/* Search + Filter */}
-      <div className="border-border space-y-2 border-b p-3">
+    <div className="border-border bg-background flex h-full w-full flex-col border-r lg:w-80">
+      {/* Header + Search + Quick Pills */}
+      <div className="border-border space-y-2.5 border-b p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-foreground text-sm font-semibold">
+              {activeFilter?.label ?? t('filterAll')}
+            </h2>
+            {unreadTotal > 0 && (
+              <span className="text-muted-foreground text-xs">
+                {unreadTotal} unread
+              </span>
+            )}
+          </div>
+        </div>
         <div className="relative">
-          <Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
+          <Search className="text-muted-foreground absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
           <Input
             value={search}
             onChange={handleSearchChange}
             placeholder={t('searchPlaceholder')}
-            className="border-border bg-muted text-foreground placeholder-muted-foreground focus:border-primary/50 pl-9 text-sm"
+            className="border-border/70 bg-muted/70 text-foreground placeholder-muted-foreground focus:border-primary/50 h-8 pl-8 text-[13px]"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        {/* Compact pill filter tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          {(['all', 'unread', 'open', 'closed'] as const).map((pill) => {
+            const label =
+              FILTER_OPTIONS.find((o) => o.value === pill)?.label ?? pill;
+            const active = filter === pill;
+            return (
+              <button
+                key={pill}
+                type="button"
+                onClick={() => setFilter(pill)}
+                className={cn(
+                  'shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
+                  active
+                    ? 'bg-foreground text-background'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
           <DropdownMenu>
             <DropdownMenuTrigger className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs">
               {activeFilter?.label ?? t('filterAll')}
@@ -533,8 +583,8 @@ function ConversationItem({
     <button
       onClick={handleClick}
       className={cn(
-        'hover:bg-muted/50 flex w-full items-start gap-3 px-3 py-3 text-left transition-colors',
-        isActive && 'border-primary bg-muted/70 border-l-2'
+        'border-border/40 hover:bg-muted/50 flex w-full items-start gap-2.5 border-b px-3 py-2.5 text-left transition-colors',
+        isActive && 'border-l-primary bg-primary/5 border-l-2'
       )}
     >
       {/* Avatar */}

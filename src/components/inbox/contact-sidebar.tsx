@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/hooks/use-auth';
 import { canSendMessages } from '@/lib/auth/roles';
@@ -16,6 +17,7 @@ import {
   StickyNote,
   Plus,
   X,
+  ExternalLink,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -160,28 +162,35 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const initials = displayName.charAt(0).toUpperCase();
 
   return (
-    <div className="border-border bg-card flex h-full w-70 flex-col border-l">
+    <div className="border-border bg-background flex h-full w-72 flex-col border-l">
       <ScrollArea className="flex-1">
         <div className="p-4">
           {/* Contact Info */}
           <div className="flex flex-col items-center text-center">
-            <div className="bg-muted text-foreground flex h-16 w-16 items-center justify-center rounded-full text-lg font-semibold">
+            <div className="bg-muted text-foreground flex h-14 w-14 items-center justify-center rounded-full text-lg font-semibold">
               {contact.avatar_url ? (
                 <img
                   src={contact.avatar_url}
                   alt={displayName}
-                  className="h-16 w-16 rounded-full object-cover"
+                  className="h-14 w-14 rounded-full object-cover"
                 />
               ) : (
                 initials
               )}
             </div>
-            <h3 className="text-foreground mt-3 text-sm font-semibold">
+            <h3 className="text-foreground mt-2.5 text-sm font-semibold">
               {displayName}
             </h3>
             {contact.company && (
               <p className="text-muted-foreground text-xs">{contact.company}</p>
             )}
+            <Link
+              href={`/contacts?search=${encodeURIComponent(contact.phone || displayName)}`}
+              className="border-border bg-background text-foreground hover:bg-muted mt-2.5 inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open contact
+            </Link>
           </div>
 
           {/* Phone */}

@@ -804,11 +804,11 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
       {/* Top bar. At sub-sm widths the "Active" label is hidden and the
           switch moves to the right of the save button, so the name input
           gets maximum width. */}
-      <header className="border-border bg-card/80 flex flex-shrink-0 items-center gap-2 border-b px-3 py-3 sm:gap-3 sm:px-4">
+      <header className="border-border bg-background flex h-14 flex-shrink-0 items-center gap-2 border-b px-3 sm:gap-3 sm:px-4">
         <button
           type="button"
           onClick={() => router.push('/automations')}
-          className="text-muted-foreground hover:bg-muted hover:text-foreground flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md transition-colors"
+          className="text-muted-foreground hover:bg-muted hover:text-foreground flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md transition-colors"
           aria-label={t('backToAutomations')}
         >
           <ArrowLeft className="h-4 w-4" />
@@ -817,10 +817,25 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
           value={state.name}
           onChange={(e) => patchTop('name', e.target.value)}
           placeholder={t('untitled')}
-          className="text-foreground placeholder:text-muted-foreground focus:bg-muted min-w-0 flex-1 rounded-md bg-transparent px-2 py-1 text-sm font-semibold focus:outline-none sm:text-base"
+          className="text-foreground placeholder:text-muted-foreground focus:bg-muted min-w-0 flex-1 rounded-md bg-transparent px-2 py-1 text-sm font-semibold focus:outline-none sm:text-[15px]"
         />
+        <span
+          className={cn(
+            'hidden items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium sm:inline-flex',
+            state.is_active
+              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+              : 'bg-muted text-muted-foreground'
+          )}
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              state.is_active ? 'bg-emerald-500' : 'bg-muted-foreground'
+            )}
+          />
+          {state.is_active ? 'Live' : 'Paused'}
+        </span>
         <div className="text-muted-foreground flex items-center gap-2 text-xs">
-          <span className="hidden sm:inline">{t('active')}</span>
           <Switch
             checked={state.is_active}
             onCheckedChange={(v) => patchTop('is_active', !!v)}
@@ -828,6 +843,7 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
           />
         </div>
         <Button
+          size="sm"
           onClick={save}
           disabled={saving}
           className="bg-primary text-primary-foreground hover:bg-primary-hover"
@@ -889,7 +905,7 @@ function TriggerCard({
     // Card width: full on mobile, fixed 320px on sm+. The canvas wrapper
     // (max-w-2xl + px-4) keeps this tidy on tablet/desktop.
     <div className="z-10 w-full max-w-[320px] sm:w-80">
-      <div className="border-border bg-card rounded-lg border border-l-4 border-l-blue-500 shadow-lg">
+      <div className="border-border/80 bg-card rounded-xl border shadow-xs">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -1219,8 +1235,8 @@ function StepRenderer({
       <div className={cn('z-10 flex min-w-0 flex-col', width)}>
         <div
           className={cn(
-            'border-border bg-card rounded-lg border border-l-4 shadow-lg',
-            meta.border
+            'border-border/80 bg-card rounded-xl border shadow-xs',
+            expanded && 'ring-primary/20 ring-2'
           )}
         >
           <button

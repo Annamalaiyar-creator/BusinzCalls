@@ -47,25 +47,28 @@ export function Header({ onOpenSidebar }: HeaderProps) {
     'U';
 
   return (
-    <header className="border-border flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 lg:px-6">
+    <header className="border-border bg-background flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4 lg:px-5">
       <div className="flex min-w-0 items-center gap-2">
         {/* Hamburger — mobile only. 44×44 hit target per Apple HIG. */}
         <button
           type="button"
           onClick={onOpenSidebar}
           aria-label={t('openMenu')}
-          className="text-muted-foreground hover:bg-muted hover:text-foreground flex h-10 w-10 items-center justify-center rounded-md transition-colors lg:hidden"
+          className="text-muted-foreground hover:bg-muted hover:text-foreground flex h-9 w-9 items-center justify-center rounded-md transition-colors lg:hidden"
         >
           <Menu className="h-5 w-5" />
         </button>
-        <div className="flex min-w-0 items-center gap-2 text-sm">
+        <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
           {group && (
             <>
               <span className="text-muted-foreground hidden sm:inline">
                 {tNav(group.labelKey)}
               </span>
-              <span aria-hidden className="text-border hidden sm:inline">
-                /
+              <span
+                aria-hidden
+                className="text-muted-foreground/50 hidden sm:inline"
+              >
+                ›
               </span>
             </>
           )}

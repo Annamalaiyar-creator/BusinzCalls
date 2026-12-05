@@ -400,10 +400,10 @@ export function MessageBubble({
     <div className={cn('flex flex-col', isAgent ? 'items-end' : 'items-start')}>
       <div
         className={cn(
-          'relative rounded-2xl px-3 py-2',
+          'relative rounded-2xl px-3.5 py-2',
           isAgent
-            ? 'bg-primary text-primary-foreground rounded-br-md'
-            : 'bg-muted text-foreground rounded-bl-md'
+            ? 'bg-primary text-primary-foreground rounded-br-sm shadow-xs'
+            : 'border-border/80 bg-card text-foreground rounded-bl-sm border shadow-xs'
         )}
       >
         {reply && (
