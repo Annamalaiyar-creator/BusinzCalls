@@ -310,6 +310,38 @@ describe.skipIf(!hasLocalPostgres())(
       const s2 = await processNormalizedInboundEvents([inboundEvent]);
       expect(s2.processedMessages).toBe(0);
       expect(s2.dedupedMessages).toBe(1);
+
+      // Disabling mock_qr blocks loadAccountMetaCredentials for mock_qr without affecting VRM meta_cloud
+      const disableMock = await patchProvider(
+        new Request('http://localhost/api/whatsapp/providers', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ provider_key: 'mock_qr', is_enabled: false }),
+        })
+      );
+      expect(disableMock.status).toBe(200);
+
+      const { loadAccountMetaCredentials } = await import('@/lib/flows/meta-send');
+      await expect(
+        loadAccountMetaCredentials(accountId, simData.id)
+      ).rejects.toThrow(/disabled for this workspace/);
+
+      const vrmCreds = await loadAccountMetaCredentials(accountId, vrmConfigId);
+      expect(vrmCreds.providerKey).toBe('meta_cloud');
+
+      // Universal provider webhook blocks mock_qr in production
+      const { POST: providerWebhookPost } = await import(
+        '@/app/api/whatsapp/providers/[provider]/webhook/route'
+      );
+      vi.stubEnv('NODE_ENV', 'production');
+      const prodWh = await providerWebhookPost(
+        new Request('http://localhost/api/whatsapp/providers/mock_qr/webhook', {
+          method: 'POST',
+          body: '{}',
+        }),
+        { params: Promise.resolve({ provider: 'mock_qr' }) }
+      );
+      expect(prodWh.status).toBe(403);
     });
   }
 );

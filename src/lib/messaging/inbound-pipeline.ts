@@ -8,7 +8,11 @@ import { dispatchWebhookEvent } from '@/lib/webhooks/deliver';
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine';
 import { dispatchInboundToFlows } from '@/lib/flows/engine';
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply';
-import { ensureProvidersRegistered, getRegisteredProviderAdapter } from './index';
+import {
+  ensureProvidersRegistered,
+  getRegisteredProviderAdapter,
+  isProviderEnabledForWorkspace,
+} from './index';
 import type {
   NormalizedDeliveryStatusEvent,
   NormalizedInboundEvent,
@@ -248,7 +252,12 @@ async function handleNormalizedMessage(
 
   ensureProvidersRegistered();
   const adapter = getRegisteredProviderAdapter(conn.provider_key);
-  if (adapter?.capabilities.supportsAiAutoReply) {
+  const providerEnabled = await isProviderEnabledForWorkspace({
+    accountId: conn.account_id,
+    userId: conn.user_id,
+    providerKey: conn.provider_key,
+  }).catch(() => false);
+  if (providerEnabled && adapter?.capabilities.supportsAiAutoReply) {
     await dispatchInboundToAiReply({
       accountId: conn.account_id,
       conversationId,

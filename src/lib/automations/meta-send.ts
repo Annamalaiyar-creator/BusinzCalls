@@ -1,5 +1,9 @@
+import {
+  assertProviderCapability,
+  ensureProvidersRegistered,
+  requireProviderAdapter,
+} from '@/lib/messaging';
 import { query, withTenantTransaction } from '@/lib/db/pool';
-import { sendTextMessage, sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive';
 import {
   engineSendInteractiveButtons,
@@ -122,8 +126,20 @@ async function sendViaMeta(
   }
   const sanitized = sendTarget.target;
 
-  const { phoneNumberId, accessToken, whatsappConfigId } =
-    await loadAccountMetaCredentials(input.accountId, convWhatsappConfigId);
+  const creds = await loadAccountMetaCredentials(input.accountId, convWhatsappConfigId);
+  const { whatsappConfigId } = creds;
+  const providerKey = creds.providerKey ?? 'meta_cloud';
+  const adapterCtx = creds.adapterCtx ?? {
+    accountId: input.accountId,
+    whatsappConfigId: whatsappConfigId ?? '',
+    providerKey,
+    connectionMethod: 'manual' as const,
+    phoneNumberId: creds.phoneNumberId,
+    wabaId: null,
+    accessToken: creds.accessToken,
+    displayPhoneNumber: null,
+    displayName: null,
+  };
 
   const templateRow =
     input.kind === 'template'
@@ -136,26 +152,26 @@ async function sendViaMeta(
         ).row
       : null;
 
+  ensureProvidersRegistered();
+  const adapter = requireProviderAdapter(providerKey);
+
   const attempt = async (phone: string): Promise<string> => {
     if (input.kind === 'template') {
-      const r = await sendTemplateMessage({
-        phoneNumberId,
-        accessToken,
+      assertProviderCapability(adapter, 'supportsCloudTemplates');
+      const r = await adapter.sendTemplate!(adapterCtx, {
         to: phone,
         templateName: input.templateName,
-        language: input.language,
+        language: input.language || 'en_US',
         template: templateRow ?? undefined,
         params: input.params,
       });
-      return r.messageId;
+      return r.externalMessageId;
     }
-    const r = await sendTextMessage({
-      phoneNumberId,
-      accessToken,
+    const r = await adapter.sendText(adapterCtx, {
       to: phone,
       text: input.text,
     });
-    return r.messageId;
+    return r.externalMessageId;
   };
 
   const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized];

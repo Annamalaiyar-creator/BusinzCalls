@@ -1,5 +1,14 @@
 import { query, withTenantTransaction } from '@/lib/db/pool';
-import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
+import {
+  assertProviderCapability,
+  ensureProvidersRegistered,
+  isProviderEnabledForWorkspace,
+  ProviderCapabilityError,
+  requireProviderAdapter,
+  type MessagingConnectionContext,
+  type ProviderKey,
+  type UniversalConnectionMethod,
+} from '@/lib/messaging';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { isConnectionEligibleForMessaging } from '@/lib/whatsapp/embedded-signup';
 import {
@@ -83,22 +92,28 @@ export async function createBroadcast(
   }
 
   const { rows: configRows } = await query<{
+    id?: string;
     phone_number_id: string;
+    waba_id?: string | null;
     access_token: string;
     is_active?: boolean;
     connection_state?: string | null;
     token_expires_at?: string | null;
+    provider_key?: string | null;
+    connection_method?: string | null;
   }>(
-    `SELECT phone_number_id, access_token,
-            COALESCE(is_active, true) AS is_active,
-            COALESCE(connection_state, 'connected') AS connection_state,
-            token_expires_at::text
-     FROM public.whatsapp_config
-     WHERE account_id = $1
-       AND COALESCE(is_active, true) = true
-       AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
-       AND (token_expires_at IS NULL OR token_expires_at > now())
-     ORDER BY is_default DESC, created_at ASC
+    `SELECT wc.id, wc.phone_number_id, wc.waba_id, wc.access_token,
+            COALESCE(wc.is_active, true) AS is_active,
+            COALESCE(wc.connection_state, 'connected') AS connection_state,
+            wc.token_expires_at::text,
+            COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
+            COALESCE(to_jsonb(wc)->>'connection_method', 'manual') AS connection_method
+     FROM public.whatsapp_config wc
+     WHERE wc.account_id = $1
+       AND COALESCE(wc.is_active, true) = true
+       AND COALESCE(wc.connection_state, 'connected') IN ('connected', 'token_expiring')
+       AND (wc.token_expires_at IS NULL OR wc.token_expires_at > now())
+     ORDER BY wc.is_default DESC, wc.created_at ASC
      LIMIT 1`,
     [accountId]
   );
@@ -109,6 +124,32 @@ export async function createBroadcast(
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
       400
     );
+  }
+  const providerKey = (config.provider_key ?? 'meta_cloud') as ProviderKey;
+  if (config.provider_key !== undefined) {
+    const providerEnabled = await isProviderEnabledForWorkspace({
+      accountId,
+      userId: auditUserId,
+      providerKey,
+    });
+    if (!providerEnabled) {
+      throw new BroadcastError(
+        'provider_disabled',
+        `Messaging provider "${providerKey}" is currently disabled for this workspace.`,
+        403
+      );
+    }
+  }
+  ensureProvidersRegistered();
+  const adapter = requireProviderAdapter(providerKey);
+  try {
+    assertProviderCapability(adapter, 'supportsBroadcasts');
+    assertProviderCapability(adapter, 'supportsCloudTemplates');
+  } catch (err) {
+    if (err instanceof ProviderCapabilityError) {
+      throw new BroadcastError(err.code, err.message, err.status);
+    }
+    throw err;
   }
   const accessToken = decrypt(config.access_token);
 
@@ -228,6 +269,20 @@ export async function createBroadcast(
 }
 
 export async function deliverBroadcast(plan: BroadcastPlan): Promise<void> {
+  ensureProvidersRegistered();
+  const adapter = requireProviderAdapter('meta_cloud');
+  const adapterCtx: MessagingConnectionContext = {
+    accountId: '',
+    whatsappConfigId: '',
+    providerKey: 'meta_cloud',
+    connectionMethod: 'manual' as UniversalConnectionMethod,
+    phoneNumberId: plan.phoneNumberId,
+    wabaId: null,
+    accessToken: plan.accessToken,
+    displayPhoneNumber: null,
+    displayName: null,
+  };
+
   for (const recipient of plan.planned) {
     const variants = phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
@@ -235,16 +290,14 @@ export async function deliverBroadcast(plan: BroadcastPlan): Promise<void> {
 
     for (const variant of variants) {
       try {
-        const result = await sendTemplateMessage({
-          phoneNumberId: plan.phoneNumberId,
-          accessToken: plan.accessToken,
+        const result = await adapter.sendTemplate!(adapterCtx, {
           to: variant,
           templateName: plan.templateName,
           language: plan.templateLanguage,
           template: plan.templateRow ?? undefined,
           params: recipient.params,
         });
-        sentMessageId = result.messageId;
+        sentMessageId = result.externalMessageId;
         lastError = null;
         break;
       } catch (error) {

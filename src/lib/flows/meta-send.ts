@@ -1,13 +1,18 @@
 import { query, withTenantTransaction } from '@/lib/db/pool';
 import {
-  sendInteractiveButtons,
-  sendInteractiveList,
-  sendMediaMessage,
-  sendTextMessage,
   type InteractiveButton,
   type InteractiveListSection,
   type MediaKind,
 } from '@/lib/whatsapp/meta-api';
+import {
+  assertProviderCapability,
+  ensureProvidersRegistered,
+  isProviderEnabledForWorkspace,
+  requireProviderAdapter,
+  type MessagingConnectionContext,
+  type ProviderKey,
+  type UniversalConnectionMethod,
+} from '@/lib/messaging';
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
@@ -25,33 +30,49 @@ const t = getT('LibErrors');
 export async function loadAccountMetaCredentials(
   accountId: string,
   whatsappConfigId?: string | null
-): Promise<{ phoneNumberId: string; accessToken: string; whatsappConfigId?: string }> {
+): Promise<{
+  phoneNumberId: string;
+  accessToken: string;
+  whatsappConfigId?: string;
+  providerKey: ProviderKey;
+  adapterCtx: MessagingConnectionContext;
+}> {
   const { rows } = await query<{
     id?: string;
     phone_number_id: string;
+    waba_id?: string | null;
     access_token: string;
     is_active?: boolean;
     connection_state?: string | null;
     token_expires_at?: string | null;
+    provider_key?: string | null;
+    connection_method?: string | null;
+    external_session_ref?: string | null;
   }>(
     whatsappConfigId
-      ? `SELECT id, phone_number_id, access_token,
-                COALESCE(is_active, true) AS is_active,
-                COALESCE(connection_state, 'connected') AS connection_state,
-                token_expires_at::text
-         FROM public.whatsapp_config
-         WHERE account_id = $1 AND id = $2
+      ? `SELECT wc.id, wc.phone_number_id, wc.waba_id, wc.access_token,
+                COALESCE(wc.is_active, true) AS is_active,
+                COALESCE(wc.connection_state, 'connected') AS connection_state,
+                wc.token_expires_at::text,
+                COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
+                COALESCE(to_jsonb(wc)->>'connection_method', 'manual') AS connection_method,
+                to_jsonb(wc)->>'external_session_ref' AS external_session_ref
+         FROM public.whatsapp_config wc
+         WHERE wc.account_id = $1 AND wc.id = $2
          LIMIT 1`
-      : `SELECT id, phone_number_id, access_token,
-                COALESCE(is_active, true) AS is_active,
-                COALESCE(connection_state, 'connected') AS connection_state,
-                token_expires_at::text
-         FROM public.whatsapp_config
-         WHERE account_id = $1
-           AND COALESCE(is_active, true) = true
-           AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
-           AND (token_expires_at IS NULL OR token_expires_at > now())
-         ORDER BY is_default DESC, created_at ASC
+      : `SELECT wc.id, wc.phone_number_id, wc.waba_id, wc.access_token,
+                COALESCE(wc.is_active, true) AS is_active,
+                COALESCE(wc.connection_state, 'connected') AS connection_state,
+                wc.token_expires_at::text,
+                COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
+                COALESCE(to_jsonb(wc)->>'connection_method', 'manual') AS connection_method,
+                to_jsonb(wc)->>'external_session_ref' AS external_session_ref
+         FROM public.whatsapp_config wc
+         WHERE wc.account_id = $1
+           AND COALESCE(wc.is_active, true) = true
+           AND COALESCE(wc.connection_state, 'connected') IN ('connected', 'token_expiring')
+           AND (wc.token_expires_at IS NULL OR wc.token_expires_at > now())
+         ORDER BY wc.is_default DESC, wc.created_at ASC
          LIMIT 1`,
     whatsappConfigId ? [accountId, whatsappConfigId] : [accountId]
   );
@@ -69,10 +90,32 @@ export async function loadAccountMetaCredentials(
     }
     throw new Error(`WhatsApp connection is not ready for messaging (state: ${eligibility.reason}).`);
   }
+  const providerKey = (config.provider_key ?? 'meta_cloud') as ProviderKey;
+  const providerEnabled = await isProviderEnabledForWorkspace({
+    accountId,
+    providerKey,
+  });
+  if (!providerEnabled) {
+    throw new Error(`Messaging provider "${providerKey}" is currently disabled for this workspace.`);
+  }
+  const decryptedToken = decrypt(config.access_token);
   return {
     phoneNumberId: config.phone_number_id,
-    accessToken: decrypt(config.access_token),
+    accessToken: decryptedToken,
     whatsappConfigId: config.id,
+    providerKey,
+    adapterCtx: {
+      accountId,
+      whatsappConfigId: config.id ?? '',
+      providerKey,
+      connectionMethod: (config.connection_method ?? 'manual') as UniversalConnectionMethod,
+      phoneNumberId: config.phone_number_id,
+      wabaId: config.waba_id ?? null,
+      accessToken: decryptedToken,
+      displayPhoneNumber: null,
+      displayName: null,
+      externalSessionRef: config.external_session_ref ?? null,
+    },
   };
 }
 
@@ -214,7 +257,7 @@ interface SendTextEngineArgs {
 export async function engineSendText(
   args: SendTextEngineArgs
 ): Promise<{ whatsapp_message_id: string }> {
-  const { contact, sendTarget, phoneNumberId, accessToken, whatsappConfigId } =
+  const { contact, sendTarget, whatsappConfigId, providerKey, adapterCtx } =
     await resolveSendPrerequisites(
       args.accountId,
       args.conversationId,
@@ -231,16 +274,17 @@ export async function engineSendText(
     }
   }
 
+  ensureProvidersRegistered();
+  const adapter = requireProviderAdapter(providerKey);
+
   const { waMessageId, workingPhone } = await sendWithPhoneRetry(
     sendTarget,
     async (phone) => {
-      const r = await sendTextMessage({
-        phoneNumberId,
-        accessToken,
+      const r = await adapter.sendText(adapterCtx, {
         to: phone,
         text: args.text,
       });
-      return r.messageId;
+      return r.externalMessageId;
     }
   );
 
@@ -277,7 +321,7 @@ interface SendMediaEngineArgs {
 export async function engineSendMedia(
   args: SendMediaEngineArgs
 ): Promise<{ whatsapp_message_id: string }> {
-  const { contact, sendTarget, phoneNumberId, accessToken, whatsappConfigId } =
+  const { contact, sendTarget, whatsappConfigId, providerKey, adapterCtx } =
     await resolveSendPrerequisites(
       args.accountId,
       args.conversationId,
@@ -294,19 +338,21 @@ export async function engineSendMedia(
     }
   }
 
+  ensureProvidersRegistered();
+  const adapter = requireProviderAdapter(providerKey);
+  assertProviderCapability(adapter, 'supportsMediaSend');
+
   const { waMessageId, workingPhone } = await sendWithPhoneRetry(
     sendTarget,
     async (phone) => {
-      const r = await sendMediaMessage({
-        phoneNumberId,
-        accessToken,
+      const r = await adapter.sendMedia!(adapterCtx, {
         to: phone,
         kind: args.kind,
-        link: args.link,
+        mediaUrl: args.link,
         caption: args.caption,
         filename: args.filename,
       });
-      return r.messageId;
+      return r.externalMessageId;
     }
   );
 
@@ -370,41 +416,16 @@ type SendInput =
 async function sendInteractiveViaMeta(
   input: SendInput
 ): Promise<{ whatsapp_message_id: string }> {
-  const { contact, sendTarget, phoneNumberId, accessToken, whatsappConfigId } =
+  const { contact, sendTarget, whatsappConfigId, providerKey, adapterCtx } =
     await resolveSendPrerequisites(
       input.accountId,
       input.conversationId,
       input.contactId
     );
 
-  const { waMessageId, workingPhone } = await sendWithPhoneRetry(
-    sendTarget,
-    async (phone) => {
-      if (input.kind === 'buttons') {
-        const r = await sendInteractiveButtons({
-          phoneNumberId,
-          accessToken,
-          to: phone,
-          bodyText: input.bodyText,
-          buttons: input.buttons,
-          headerText: input.headerText,
-          footerText: input.footerText,
-        });
-        return r.messageId;
-      }
-      const r = await sendInteractiveList({
-        phoneNumberId,
-        accessToken,
-        to: phone,
-        bodyText: input.bodyText,
-        buttonLabel: input.buttonLabel,
-        sections: input.sections,
-        headerText: input.headerText,
-        footerText: input.footerText,
-      });
-      return r.messageId;
-    }
-  );
+  ensureProvidersRegistered();
+  const adapter = requireProviderAdapter(providerKey);
+  assertProviderCapability(adapter, 'supportsInteractiveMessages');
 
   const interactivePayload: InteractiveMessagePayload =
     input.kind === 'buttons'
@@ -418,11 +439,24 @@ async function sendInteractiveViaMeta(
       : {
           kind: 'list',
           body: input.bodyText,
+          button_label: input.buttonLabel,
           header: input.headerText,
           footer: input.footerText,
-          button_label: input.buttonLabel,
           sections: input.sections,
         };
+
+  const { waMessageId, workingPhone } = await sendWithPhoneRetry(
+    sendTarget,
+    async (phone) => {
+      const r = await adapter.sendInteractive!(adapterCtx, {
+        to: phone,
+        payload: interactivePayload as unknown as Record<string, unknown>,
+      });
+      return r.externalMessageId;
+    }
+  );
+
+  const preview = input.bodyText;
 
   await persistBotMessage({
     accountId: input.accountId,

@@ -3,6 +3,7 @@ import { type MediaKind } from '@/lib/whatsapp/meta-api';
 import {
   assertProviderCapability,
   ensureProvidersRegistered,
+  isProviderEnabledForWorkspace,
   requireProviderAdapter,
   type MessagingConnectionContext,
   type ProviderKey,
@@ -382,6 +383,18 @@ export async function sendMessageToConversation(
 
   ensureProvidersRegistered();
   const providerKey = (config.provider_key ?? 'meta_cloud') as ProviderKey;
+  const providerEnabled = await isProviderEnabledForWorkspace({
+    accountId,
+    userId,
+    providerKey,
+  });
+  if (!providerEnabled) {
+    throw new SendMessageError(
+      'provider_disabled',
+      `Messaging provider "${providerKey}" is currently disabled for this workspace.`,
+      403
+    );
+  }
   const adapter = requireProviderAdapter(providerKey);
   const adapterCtx: MessagingConnectionContext = {
     accountId,

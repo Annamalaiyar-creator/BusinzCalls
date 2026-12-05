@@ -96,23 +96,33 @@ export async function isProviderEnabledForWorkspace(params: {
   }
 
   const run = async (c: PoolClient) => {
-    const { rows } = await c.query<{
-      account_id: string | null;
-      is_enabled: boolean;
-    }>(
-      `SELECT account_id, is_enabled
-       FROM public.provider_feature_flags
-       WHERE provider_key = $1
-         AND (account_id = $2 OR account_id IS NULL)
-       ORDER BY account_id NULLS LAST
-       LIMIT 2`,
-      [providerKey, accountId]
-    );
-    const workspaceRow = rows.find((r) => r.account_id === accountId);
-    if (workspaceRow) return workspaceRow.is_enabled;
-    const systemRow = rows.find((r) => r.account_id === null);
-    if (systemRow) return systemRow.is_enabled;
-    return BUILTIN_DEFAULTS[providerKey] ?? false;
+    try {
+      const res = await c.query<{
+        account_id: string | null;
+        is_enabled: boolean;
+      }>(
+        `SELECT account_id, is_enabled
+         FROM public.provider_feature_flags
+         WHERE provider_key = $1
+           AND (account_id = $2 OR account_id IS NULL)
+         ORDER BY account_id NULLS LAST
+         LIMIT 2`,
+        [providerKey, accountId]
+      );
+      const rows = res?.rows ?? [];
+      const workspaceRow = rows.find((r) => r.account_id === accountId);
+      if (workspaceRow) return workspaceRow.is_enabled;
+      const systemRow = rows.find((r) => r.account_id === null);
+      if (systemRow) return systemRow.is_enabled;
+      return BUILTIN_DEFAULTS[providerKey] ?? false;
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      // Pre-0011 databases do not have provider_feature_flags yet.
+      if (code === '42P01') {
+        return BUILTIN_DEFAULTS[providerKey] ?? false;
+      }
+      throw err;
+    }
   };
 
   if (client) return run(client);
