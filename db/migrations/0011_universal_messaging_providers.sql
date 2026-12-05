@@ -142,6 +142,43 @@ BEGIN
   END IF;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.lookup_whatsapp_config_for_webhook(
+  p_provider_key TEXT,
+  p_external_id TEXT
+)
+RETURNS TABLE (
+  id UUID,
+  account_id UUID,
+  user_id UUID,
+  provider_key TEXT,
+  waba_id TEXT,
+  access_token TEXT,
+  is_active BOOLEAN,
+  connection_state TEXT
+)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT
+    wc.id,
+    wc.account_id,
+    wc.user_id,
+    wc.provider_key,
+    wc.waba_id,
+    wc.access_token,
+    COALESCE(wc.is_active, true) AS is_active,
+    COALESCE(wc.connection_state, 'connected') AS connection_state
+  FROM public.whatsapp_config wc
+  WHERE (p_provider_key IS NULL OR wc.provider_key = btrim(p_provider_key))
+    AND (wc.phone_number_id = btrim(p_external_id) OR wc.display_phone_number = btrim(p_external_id))
+  ORDER BY COALESCE(wc.is_active, true) DESC, wc.updated_at DESC
+  LIMIT 1;
+$$;
+
+REVOKE ALL ON FUNCTION public.lookup_whatsapp_config_for_webhook(TEXT, TEXT) FROM PUBLIC;
+
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_app') THEN
@@ -149,6 +186,8 @@ BEGIN
       public.provider_feature_flags,
       public.messaging_qr_sessions
     TO businzcalls_app;
+
+    GRANT EXECUTE ON FUNCTION public.lookup_whatsapp_config_for_webhook(TEXT, TEXT) TO businzcalls_app;
   END IF;
 END $$;
 

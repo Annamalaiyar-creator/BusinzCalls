@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { query } from '@/lib/db/pool';
+import { decrypt } from '@/lib/whatsapp/encryption';
 import type {
   MessagingConnectionContext,
   MessagingProviderAdapter,
@@ -64,6 +66,21 @@ async function twilioPostMessage(
     throw new Error(json.message || `Twilio API error (${res.status})`);
   }
   return json.sid;
+}
+
+function resolveTwilioWebhookUrl(request: Request): string {
+  const parsed = new URL(request.url);
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const forwardedProto =
+    request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
+  if (forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}${parsed.pathname}${parsed.search}`;
+  }
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, '');
+  if (siteUrl && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
+    return `${siteUrl}${parsed.pathname}${parsed.search}`;
+  }
+  return request.url;
 }
 
 export function computeTwilioSignature(
@@ -202,10 +219,6 @@ export const twilioAdapter: MessagingProviderAdapter = {
     request: Request,
     rawBody: string
   ): Promise<{ valid: boolean; reason?: string }> {
-    const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
-    if (!authToken) {
-      return { valid: false, reason: 'TWILIO_AUTH_TOKEN is not configured.' };
-    }
     const signature = request.headers.get('x-twilio-signature');
     if (!signature) {
       return { valid: false, reason: 'missing_twilio_signature' };
@@ -216,7 +229,44 @@ export const twilioAdapter: MessagingProviderAdapter = {
     for (const [k, v] of search.entries()) {
       params[k] = v;
     }
-    const expected = computeTwilioSignature(request.url, params, authToken);
+
+    const accountSid = params.AccountSid?.trim() || '';
+    const toAddr = params.To?.trim() || '';
+    const fromAddr = params.From?.trim() || '';
+    const senderKey =
+      params.MessageStatus || params.SmsStatus ? fromAddr || toAddr : toAddr;
+
+    // Resolve per-connection Twilio auth token & verify sender ownership when possible
+    let authToken = process.env.TWILIO_AUTH_TOKEN?.trim() || '';
+    if (senderKey) {
+      try {
+        const { rows } = await query<{
+          waba_id: string | null;
+          access_token: string;
+        }>(
+          `SELECT waba_id, access_token
+           FROM public.lookup_whatsapp_config_for_webhook('bsp_twilio', $1)`,
+          [formatTwilioWhatsAppAddress(senderKey)]
+        );
+        const cfg = rows[0];
+        if (cfg) {
+          if (accountSid && cfg.waba_id && cfg.waba_id !== accountSid) {
+            return { valid: false, reason: 'twilio_account_sid_mismatch' };
+          }
+          const decrypted = decrypt(cfg.access_token);
+          if (decrypted) authToken = decrypted;
+        }
+      } catch {
+        // Fallback to TWILIO_AUTH_TOKEN in unit-test environments without DB
+      }
+    }
+
+    if (!authToken) {
+      return { valid: false, reason: 'TWILIO_AUTH_TOKEN is not configured.' };
+    }
+
+    const expectedUrl = resolveTwilioWebhookUrl(request);
+    const expected = computeTwilioSignature(expectedUrl, params, authToken);
     const a = Buffer.from(expected, 'utf8');
     const b = Buffer.from(signature, 'utf8');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {

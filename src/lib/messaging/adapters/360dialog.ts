@@ -253,6 +253,23 @@ export const dialog360Adapter: MessagingProviderAdapter = {
       return { valid: true };
     }
 
+    // 360dialog also supports custom headers configured via POST /v1/configs/webhook
+    const customToken = process.env.D360_WEBHOOK_HEADER_TOKEN?.trim();
+    if (customToken) {
+      const authHeader = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim() || '';
+      const secretHeader = request.headers.get('x-webhook-secret')?.trim() || '';
+      const presented = secretHeader || authHeader;
+      if (!presented) {
+        return { valid: false, reason: 'missing_360dialog_header_token' };
+      }
+      const a = crypto.createHash('sha256').update(customToken).digest();
+      const b = crypto.createHash('sha256').update(presented).digest();
+      if (!crypto.timingSafeEqual(a, b)) {
+        return { valid: false, reason: 'invalid_360dialog_header_token' };
+      }
+      return { valid: true };
+    }
+
     const metaSig = request.headers.get('x-hub-signature-256');
     if (metaSig) {
       const res = verifyMetaWebhookSignatureWithDetails(rawBody, metaSig);
@@ -262,7 +279,10 @@ export const dialog360Adapter: MessagingProviderAdapter = {
       };
     }
 
-    return { valid: false, reason: 'D360_WEBHOOK_SECRET is not configured.' };
+    return {
+      valid: false,
+      reason: 'D360_WEBHOOK_SECRET or D360_WEBHOOK_HEADER_TOKEN is not configured.',
+    };
   },
 
   async parseWebhookEvents(rawBody: string): Promise<NormalizedInboundEvent[]> {

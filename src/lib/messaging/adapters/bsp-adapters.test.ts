@@ -151,4 +151,47 @@ describe('Phase I3 360dialog & Twilio Adapters', () => {
       status: 'delivered',
     });
   });
+
+  it('verifies 360dialog custom webhook header token and Twilio forwarded HTTPS URL behind reverse proxy', async () => {
+    vi.stubEnv('D360_WEBHOOK_HEADER_TOKEN', 'secret_hdr_123');
+    const okHdr = await dialog360Adapter.verifyWebhook!(
+      new Request('https://calls.businz.com/api/whatsapp/providers/bsp_360dialog/webhook', {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret_hdr_123' },
+        body: '{}',
+      }),
+      '{}'
+    );
+    expect(okHdr.valid).toBe(true);
+
+    const badHdr = await dialog360Adapter.verifyWebhook!(
+      new Request('https://calls.businz.com/api/whatsapp/providers/bsp_360dialog/webhook', {
+        method: 'POST',
+        headers: { authorization: 'Bearer wrong' },
+        body: '{}',
+      }),
+      '{}'
+    );
+    expect(badHdr.valid).toBe(false);
+
+    vi.stubEnv('TWILIO_AUTH_TOKEN', 'tw_auth_secret');
+    const publicUrl = 'https://calls.businz.com/api/whatsapp/providers/bsp_twilio/webhook';
+    const formObj = { MessageSid: 'SM_1', From: 'whatsapp:+919999999999', To: 'whatsapp:+14155238886', Body: 'Hi' };
+    const rawBody = new URLSearchParams(formObj).toString();
+    const sig = computeTwilioSignature(publicUrl, formObj, 'tw_auth_secret');
+
+    const proxyOk = await twilioAdapter.verifyWebhook!(
+      new Request('http://127.0.0.1:3000/api/whatsapp/providers/bsp_twilio/webhook', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'calls.businz.com',
+          'x-twilio-signature': sig,
+        },
+        body: rawBody,
+      }),
+      rawBody
+    );
+    expect(proxyOk.valid).toBe(true);
+  });
 });

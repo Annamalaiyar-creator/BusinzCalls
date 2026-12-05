@@ -27,10 +27,32 @@ export interface InboundProcessSummary {
 }
 
 async function resolveConnectionForInbound(event: {
+  providerKey?: string;
   accountId?: string;
   whatsappConfigId?: string;
   externalConnectionId: string;
 }) {
+  if (event.whatsappConfigId && event.accountId) {
+    const { rows } = await query<{
+      id: string;
+      account_id: string;
+      user_id: string;
+      provider_key: string;
+      is_active: boolean;
+      connection_state: string;
+    }>(
+      `SELECT wc.id, wc.account_id, wc.user_id,
+              COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
+              COALESCE(wc.is_active, true) AS is_active,
+              COALESCE(wc.connection_state, 'connected') AS connection_state
+       FROM public.whatsapp_config wc
+       WHERE wc.id = $1 AND wc.account_id = $2
+       LIMIT 1`,
+      [event.whatsappConfigId, event.accountId]
+    );
+    return rows[0] ?? null;
+  }
+
   const { rows } = await query<{
     id: string;
     account_id: string;
@@ -39,24 +61,9 @@ async function resolveConnectionForInbound(event: {
     is_active: boolean;
     connection_state: string;
   }>(
-    event.whatsappConfigId && event.accountId
-      ? `SELECT wc.id, wc.account_id, wc.user_id,
-                COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
-                COALESCE(wc.is_active, true) AS is_active,
-                COALESCE(wc.connection_state, 'connected') AS connection_state
-         FROM public.whatsapp_config wc
-         WHERE wc.id = $1 AND wc.account_id = $2
-         LIMIT 1`
-      : `SELECT wc.id, wc.account_id, wc.user_id,
-                COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
-                COALESCE(wc.is_active, true) AS is_active,
-                COALESCE(wc.connection_state, 'connected') AS connection_state
-         FROM public.whatsapp_config wc
-         WHERE wc.phone_number_id = $1
-         LIMIT 1`,
-    event.whatsappConfigId && event.accountId
-      ? [event.whatsappConfigId, event.accountId]
-      : [event.externalConnectionId]
+    `SELECT id, account_id, user_id, provider_key, is_active, connection_state
+     FROM public.lookup_whatsapp_config_for_webhook($1, $2)`,
+    [event.providerKey ?? null, event.externalConnectionId]
   );
   return rows[0] ?? null;
 }

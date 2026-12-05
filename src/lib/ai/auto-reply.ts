@@ -590,7 +590,7 @@ async function showTypingIndicator(
     const creds = whatsappConfigId
       ? await loadAccountMetaCredentials(accountId, whatsappConfigId)
       : await loadAccountMetaCredentials(accountId);
-    if (!creds) return;
+    if (!creds || (creds.providerKey && creds.providerKey !== 'meta_cloud')) return;
     await sendTypingIndicator({
       phoneNumberId: creds.phoneNumberId,
       accessToken: creds.accessToken,
