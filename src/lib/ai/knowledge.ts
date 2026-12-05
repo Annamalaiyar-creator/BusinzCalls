@@ -60,13 +60,25 @@ export async function retrieveKnowledge(
   accountId: string,
   config: Pick<AiConfig, 'embeddingsApiKey'>,
   queryText: string,
-  k = 5
+  k = 5,
+  opts?: { agentId?: string | null }
 ): Promise<string[]> {
   const q = queryText.trim();
   if (!q || k <= 0) return [];
+  const agentId = opts?.agentId ?? null;
+
+  const runDb = async <T extends { id: string; content: string } | { cnt: string }>(
+    sql: string,
+    params: unknown[]
+  ) => {
+    if (agentId) {
+      return withTenantTransaction({ accountId }, (c) => c.query<T>(sql, params));
+    }
+    return query<T>(sql, params);
+  };
 
   try {
-    const countRes = await query<{ cnt: string }>(
+    const countRes = await runDb<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt FROM public.ai_knowledge_chunks WHERE account_id = $1`,
       [accountId]
     );
@@ -81,14 +93,33 @@ export async function retrieveKnowledge(
     try {
       const [queryEmbedding] = await embedTexts(config.embeddingsApiKey, [q]);
       if (queryEmbedding) {
-        const { rows } = await query<MatchRow>(
-          `SELECT id, content
-           FROM public.ai_knowledge_chunks
-           WHERE account_id = $1 AND embedding IS NOT NULL
-           ORDER BY public.cosine_similarity(embedding, $2::double precision[]) DESC
-           LIMIT $3`,
-          [accountId, queryEmbedding, k]
-        );
+        const { rows } = agentId
+          ? await runDb<MatchRow>(
+              `SELECT c.id, c.content
+               FROM public.ai_knowledge_chunks c
+               JOIN public.ai_knowledge_documents d ON d.id = c.document_id AND d.account_id = c.account_id
+               WHERE c.account_id = $1
+                 AND c.embedding IS NOT NULL
+                 AND COALESCE(d.is_approved, true) = true
+                 AND (
+                   COALESCE(d.is_shared, true) = true
+                   OR EXISTS (
+                     SELECT 1 FROM public.ai_agent_knowledge_links l
+                     WHERE l.account_id = $1 AND l.agent_id = $4 AND l.document_id = d.id
+                   )
+                 )
+               ORDER BY public.cosine_similarity(c.embedding, $2::double precision[]) DESC
+               LIMIT $3`,
+              [accountId, queryEmbedding, k, agentId]
+            )
+          : await runDb<MatchRow>(
+              `SELECT id, content
+               FROM public.ai_knowledge_chunks
+               WHERE account_id = $1 AND embedding IS NOT NULL
+               ORDER BY public.cosine_similarity(embedding, $2::double precision[]) DESC
+               LIMIT $3`,
+              [accountId, queryEmbedding, k]
+            );
         for (const row of rows) picked.set(row.id, row.content);
       }
     } catch (err) {
@@ -101,15 +132,34 @@ export async function retrieveKnowledge(
 
   if (picked.size < k) {
     try {
-      const { rows } = await query<MatchRow>(
-        `SELECT id, content
-         FROM public.ai_knowledge_chunks
-         WHERE account_id = $1
-           AND fts @@ plainto_tsquery('simple', $2)
-         ORDER BY ts_rank(fts, plainto_tsquery('simple', $2)) DESC
-         LIMIT $3`,
-        [accountId, q, k]
-      );
+      const { rows } = agentId
+        ? await runDb<MatchRow>(
+            `SELECT c.id, c.content
+             FROM public.ai_knowledge_chunks c
+             JOIN public.ai_knowledge_documents d ON d.id = c.document_id AND d.account_id = c.account_id
+             WHERE c.account_id = $1
+               AND c.fts @@ plainto_tsquery('simple', $2)
+               AND COALESCE(d.is_approved, true) = true
+               AND (
+                 COALESCE(d.is_shared, true) = true
+                 OR EXISTS (
+                   SELECT 1 FROM public.ai_agent_knowledge_links l
+                   WHERE l.account_id = $1 AND l.agent_id = $4 AND l.document_id = d.id
+                 )
+               )
+             ORDER BY ts_rank(c.fts, plainto_tsquery('simple', $2)) DESC
+             LIMIT $3`,
+            [accountId, q, k, agentId]
+          )
+        : await runDb<MatchRow>(
+            `SELECT id, content
+             FROM public.ai_knowledge_chunks
+             WHERE account_id = $1
+               AND fts @@ plainto_tsquery('simple', $2)
+             ORDER BY ts_rank(fts, plainto_tsquery('simple', $2)) DESC
+             LIMIT $3`,
+            [accountId, q, k]
+          );
       for (const row of rows) {
         if (picked.size >= k) break;
         if (!picked.has(row.id)) picked.set(row.id, row.content);

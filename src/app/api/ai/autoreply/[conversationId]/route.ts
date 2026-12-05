@@ -79,6 +79,23 @@ export async function POST(request: Request, { params }: Params) {
            WHERE id = $1 AND account_id = $2`,
           [conversationId, accountId]
         );
+        await client.query(
+          `UPDATE public.conversations SET ai_handover_reason = NULL WHERE id = $1 AND account_id = $2`,
+          [conversationId, accountId]
+        ).catch(() => {});
+      }
+
+      if (typeof body.ai_agent_id === 'string' && body.ai_agent_id.trim()) {
+        await client.query(
+          `UPDATE public.conversations
+           SET ai_agent_id = $3
+           WHERE id = $1 AND account_id = $2
+             AND EXISTS (
+               SELECT 1 FROM public.ai_agents a
+               WHERE a.id = $3 AND a.account_id = $2 AND a.archived_at IS NULL
+             )`,
+          [conversationId, accountId, body.ai_agent_id.trim()]
+        );
       }
       return 'OK' as const;
     });

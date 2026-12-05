@@ -205,3 +205,52 @@ export async function recordAiReplyLog(entry: AiReplyLogEntry): Promise<void> {
     );
   }
 }
+
+/**
+ * Best-effort enrichment of `ai_reply_logs` with Phase J multi-agent metadata.
+ * Gracefully no-ops on pre-0012 databases where columns do not exist yet.
+ */
+export async function annotateAiReplyLogMetadata(params: {
+  accountId: string;
+  claimId: string | null;
+  agentId?: string | null;
+  assignedEmployeeId?: string | null;
+  routingReason?: string | null;
+  replyMode?: string | null;
+  handoverReason?: string | null;
+  estimatedCostUsd?: number | null;
+}): Promise<void> {
+  if (!params.claimId || !params.accountId) return;
+  try {
+    await withTenantTransaction({ accountId: params.accountId }, async (client) => {
+      await client.query(
+        `UPDATE public.ai_reply_logs
+         SET agent_id = COALESCE($3, agent_id),
+             assigned_employee_id = COALESCE($4, assigned_employee_id),
+             routing_reason = COALESCE($5, routing_reason),
+             reply_mode = COALESCE($6, reply_mode),
+             handover_reason = COALESCE($7, handover_reason),
+             estimated_cost_usd = COALESCE($8, estimated_cost_usd)
+         WHERE id = $1 AND account_id = $2`,
+        [
+          params.claimId,
+          params.accountId,
+          params.agentId ?? null,
+          params.assignedEmployeeId ?? null,
+          params.routingReason ?? null,
+          params.replyMode ?? null,
+          params.handoverReason ?? null,
+          params.estimatedCostUsd ?? null,
+        ]
+      );
+    });
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code !== '42703') {
+      console.warn(
+        '[ai reply logs] metadata annotation failed:',
+        sanitizeErrorReason(err instanceof Error ? err.message : String(err))
+      );
+    }
+  }
+}

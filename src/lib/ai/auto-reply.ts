@@ -12,10 +12,19 @@ import {
   isApprovedTestNumber,
 } from './reply-eligibility';
 import {
+  annotateAiReplyLogMetadata,
   claimIncomingAiReplyLog,
   finalizeAiReplyLog,
   recordAiReplyLog,
 } from './reply-logs';
+import {
+  agentToRuntimeAiConfig,
+  detectHandoverTrigger,
+  isWithinWorkingHours,
+  resolveAiAgentForInbound,
+  type DecryptedAiAgent,
+  type RoutingReason,
+} from './agents';
 import {
   engineSendText,
   loadAccountMetaCredentials,
@@ -54,11 +63,28 @@ export async function dispatchInboundToAiReply(
   let claimId: string | null = null;
   let metaSendAttempted = false;
   let effectiveWhatsappConfigId: string | null = whatsappConfigId ?? null;
+  let resolvedAgent: DecryptedAiAgent | null = null;
+  let routingReason: RoutingReason | null = null;
 
   try {
-    const config = await loadAiConfig(accountId, {
-      whatsappConfigId: effectiveWhatsappConfigId ?? undefined,
-    });
+    // Load conversation first only if multi-agent routing might apply;
+    // gracefully fall back to loadAiConfig when 0012 is not present or no agent exists.
+    const multiAgent = await resolveAiAgentForInbound({
+      accountId,
+      conversationId,
+      whatsappConfigId: effectiveWhatsappConfigId,
+    }).catch(() => null);
+
+    if (multiAgent) {
+      resolvedAgent = multiAgent.agent;
+      routingReason = multiAgent.routingReason;
+    }
+
+    const config = resolvedAgent
+      ? agentToRuntimeAiConfig(resolvedAgent)
+      : await loadAiConfig(accountId, {
+          whatsappConfigId: effectiveWhatsappConfigId ?? undefined,
+        });
     if (!config) {
       await recordAiReplyLog({
         accountId,
@@ -344,6 +370,70 @@ export async function dispatchInboundToAiReply(
     }
     claimId = claim.claimId;
 
+    if (resolvedAgent) {
+      void annotateAiReplyLogMetadata({
+        accountId,
+        claimId,
+        agentId: resolvedAgent.id,
+        assignedEmployeeId: conv.assigned_agent_id,
+        routingReason,
+        replyMode: resolvedAgent.reply_mode,
+      });
+
+      if (!isWithinWorkingHours(resolvedAgent.working_hours)) {
+        await finalizeAiReplyLog(claimId, {
+          accountId,
+          whatsappConfigId: effectiveWhatsappConfigId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          replyStatus: 'skipped',
+          skippedReason: 'outside_working_hours',
+        });
+        return;
+      }
+
+      const latestInbound = latestUserMessage(messages);
+      const handoverCheck = detectHandoverTrigger(
+        latestInbound,
+        resolvedAgent.handover_rules
+      );
+      if (handoverCheck.triggered) {
+        const summary = buildHandoffSummary({
+          messages,
+          replyCount: conv.ai_reply_count ?? 0,
+        });
+        await query(
+          `UPDATE public.conversations
+           SET ai_autoreply_disabled = true,
+               ai_handoff_summary = $2,
+               ai_handover_reason = $4
+           WHERE id = $1 AND account_id = $3`,
+          [conversationId, summary, accountId, handoverCheck.reason]
+        ).catch(() => {});
+        await finalizeAiReplyLog(claimId, {
+          accountId,
+          whatsappConfigId: effectiveWhatsappConfigId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          replyStatus: 'handoff',
+          skippedReason: handoverCheck.reason,
+          humanTakeover: true,
+        });
+        void annotateAiReplyLogMetadata({
+          accountId,
+          claimId,
+          handoverReason: handoverCheck.reason,
+        });
+        return;
+      }
+    }
+
     if (inboundMessageId) {
       await showTypingIndicator(
         accountId,
@@ -355,13 +445,16 @@ export async function dispatchInboundToAiReply(
     const knowledge = await retrieveKnowledge(
       accountId,
       config,
-      latestUserMessage(messages)
+      latestUserMessage(messages),
+      5,
+      resolvedAgent ? { agentId: resolvedAgent.id } : undefined
     );
 
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',
       knowledge,
+      language: resolvedAgent?.language ?? null,
     });
 
     const { text, handoff, usage } = await generateReply({

@@ -1,0 +1,958 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import {
+  Archive,
+  Bot,
+  Copy,
+  Edit3,
+  Loader2,
+  Play,
+  Plus,
+  Power,
+  ShieldCheck,
+} from 'lucide-react';
+import { useAuth } from '@/hooks/use-auth';
+import { canEditSettings } from '@/lib/auth/roles';
+import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
+import { formatWhatsAppConnectionLabel } from '@/lib/whatsapp/connection-label';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { Switch } from '@/components/ui/switch';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import type { AiProvider } from '@/lib/ai/types';
+import type { MultiAgentReplyMode, SafeAiAgent } from '@/lib/ai/agents';
+import type { CrmToolDefinition } from '@/lib/ai/crm-tools';
+import type { AccountMember } from '@/types';
+
+interface WaAccountSummary {
+  id: string;
+  display_name: string | null;
+  display_phone_number: string | null;
+  phone_number_id: string;
+}
+
+interface KnowledgeDocSummary {
+  id: string;
+  title: string;
+  category?: string;
+  is_shared?: boolean;
+}
+
+interface AgentMetric {
+  agent_id: string | null;
+  total_events: string;
+  sent_count: string;
+  handoff_count: string;
+  total_tokens: string;
+}
+
+const PROVIDER_PRESETS: Array<{
+  id: string;
+  label: string;
+  provider: AiProvider;
+  baseUrl: string | null;
+  defaultModel: string;
+}> = [
+  { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: null, defaultModel: 'gpt-5.4-mini' },
+  { id: 'anthropic', label: 'Anthropic', provider: 'anthropic', baseUrl: null, defaultModel: 'claude-haiku-4-5-20251001' },
+  { id: 'groq', label: 'Groq', provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'llama-3.3-70b-versatile' },
+  { id: 'gemini', label: 'Google Gemini', provider: 'openai_compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash' },
+  { id: 'openrouter', label: 'OpenRouter', provider: 'openai_compatible', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openai/gpt-4o-mini' },
+  { id: 'mistral', label: 'Mistral', provider: 'openai_compatible', baseUrl: 'https://api.mistral.ai/v1', defaultModel: 'mistral-small-latest' },
+  { id: 'ollama', label: 'Ollama', provider: 'openai_compatible', baseUrl: 'http://localhost:11434/v1', defaultModel: 'llama3.2' },
+  { id: 'custom', label: 'Custom OpenAI-Compatible', provider: 'openai_compatible', baseUrl: '', defaultModel: 'model-id' },
+];
+
+type EditorSection =
+  | 'general'
+  | 'model'
+  | 'instructions'
+  | 'knowledge'
+  | 'assignments'
+  | 'automation'
+  | 'integrations'
+  | 'test';
+
+const SECTIONS: Array<{ key: EditorSection; label: string }> = [
+  { key: 'general', label: '1. General' },
+  { key: 'model', label: '2. AI Model' },
+  { key: 'instructions', label: '3. Instructions' },
+  { key: 'knowledge', label: '4. Knowledge Base' },
+  { key: 'assignments', label: '5. Assignments' },
+  { key: 'automation', label: '6. Automation & Handover' },
+  { key: 'integrations', label: '7. Integrations' },
+  { key: 'test', label: '8. Test Agent' },
+];
+
+export function MultiAgentManager() {
+  const { accountRole } = useAuth();
+  const isAdmin = accountRole ? canEditSettings(accountRole) : false;
+
+  const [agents, setAgents] = useState<SafeAiAgent[]>([]);
+  const [metrics, setMetrics] = useState<AgentMetric[]>([]);
+  const [crmTools, setCrmTools] = useState<CrmToolDefinition[]>([]);
+  const [waAccounts, setWaAccounts] = useState<WaAccountSummary[]>([]);
+  const [members, setMembers] = useState<AccountMember[]>([]);
+  const [docs, setDocs] = useState<KnowledgeDocSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [section, setSection] = useState<EditorSection>('general');
+  const [saving, setSaving] = useState(false);
+
+  // Form state
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [department, setDepartment] = useState('');
+  const [isActive, setIsActive] = useState(true);
+  const [isDefault, setIsDefault] = useState(false);
+
+  const [presetId, setPresetId] = useState('openai');
+  const [provider, setProvider] = useState<AiProvider>('openai');
+  const [model, setModel] = useState('gpt-5.4-mini');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [temperature, setTemperature] = useState(0.4);
+  const [maxTokens, setMaxTokens] = useState(500);
+  const [contextMsgs, setContextMsgs] = useState(12);
+
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [language, setLanguage] = useState('auto');
+
+  const [selectedDocs, setSelectedDocs] = useState<string[]>([]);
+  const [assignedWaIds, setAssignedWaIds] = useState<string[]>([]);
+  const [assignedEmployeeIds, setAssignedEmployeeIds] = useState<string[]>([]);
+  const [assignedDept, setAssignedDept] = useState('');
+
+  const [replyMode, setReplyMode] = useState<MultiAgentReplyMode>('disabled');
+  const [testNumbersRaw, setTestNumbersRaw] = useState('');
+  const [workingHoursEnabled, setWorkingHoursEnabled] = useState(false);
+  const [handoverKeywordsRaw, setHandoverKeywordsRaw] = useState(
+    'human, agent, complaint, dispute, refund'
+  );
+  const [handoffAgentId, setHandoffAgentId] = useState<string>('none');
+  const [crmFlags, setCrmFlags] = useState<Record<string, boolean>>({});
+
+  // Safe test playground inside editor
+  const [testMsg, setTestMsg] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    reply: string;
+    handoff: boolean;
+    referencedKnowledge: string[];
+    responseTimeMs: number;
+    usage: { totalTokens: number } | null;
+  } | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [agRes, waRes, memList, kbRes] = await Promise.all([
+        fetch('/api/ai/agents'),
+        fetch('/api/whatsapp/accounts'),
+        fetchAccountMembers(),
+        fetch('/api/ai/knowledge'),
+      ]);
+      const agJson = await agRes.json().catch(() => ({}));
+      if (agRes.ok) {
+        setAgents(Array.isArray(agJson.agents) ? agJson.agents : []);
+        setMetrics(Array.isArray(agJson.metrics) ? agJson.metrics : []);
+        setCrmTools(Array.isArray(agJson.crmTools) ? agJson.crmTools : []);
+      }
+      const waJson = await waRes.json().catch(() => ({}));
+      if (waRes.ok && Array.isArray(waJson.accounts)) {
+        setWaAccounts(waJson.accounts);
+      }
+      setMembers(memList);
+      const kbJson = await kbRes.json().catch(() => ({}));
+      if (kbRes.ok && Array.isArray(kbJson.documents)) {
+        setDocs(kbJson.documents);
+      }
+    } catch {
+      toast.error('Failed to load AI agents');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const openCreate = () => {
+    setEditingId(null);
+    setSection('general');
+    setName('');
+    setDescription('');
+    setDepartment('');
+    setIsActive(true);
+    setIsDefault(false);
+    setPresetId('openai');
+    setProvider('openai');
+    setModel('gpt-5.4-mini');
+    setBaseUrl('');
+    setApiKey('');
+    setTemperature(0.4);
+    setMaxTokens(500);
+    setContextMsgs(12);
+    setSystemPrompt('');
+    setLanguage('auto');
+    setSelectedDocs([]);
+    setAssignedWaIds([]);
+    setAssignedEmployeeIds([]);
+    setAssignedDept('');
+    setReplyMode('disabled');
+    setTestNumbersRaw('');
+    setWorkingHoursEnabled(false);
+    setHandoverKeywordsRaw('human, agent, complaint, dispute, refund');
+    setHandoffAgentId('none');
+    setCrmFlags({});
+    setTestResult(null);
+    setEditorOpen(true);
+  };
+
+  const openEdit = (ag: SafeAiAgent, startSection: EditorSection = 'general') => {
+    setEditingId(ag.id);
+    setSection(startSection);
+    setName(ag.name);
+    setDescription(ag.description ?? '');
+    setDepartment(ag.department ?? '');
+    setIsActive(ag.is_active);
+    setIsDefault(ag.is_default);
+    const matchedPreset =
+      PROVIDER_PRESETS.find(
+        (p) => p.provider === ag.provider && (p.baseUrl ?? '') === (ag.base_url ?? '')
+      ) || PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
+    setPresetId(matchedPreset.id);
+    setProvider(ag.provider);
+    setModel(ag.model);
+    setBaseUrl(ag.base_url ?? '');
+    setApiKey(ag.has_api_key ? '••••••••••••••••' : '');
+    setTemperature(ag.temperature);
+    setMaxTokens(ag.max_tokens);
+    setContextMsgs(ag.context_window_messages);
+    setSystemPrompt(ag.system_prompt ?? '');
+    setLanguage(ag.language || 'auto');
+    setSelectedDocs(ag.knowledge_document_ids ?? []);
+    setAssignedWaIds(
+      (ag.assignments ?? [])
+        .filter((a) => a.scope_type === 'whatsapp_config')
+        .map((a) => a.scope_id)
+    );
+    setAssignedEmployeeIds(
+      (ag.assignments ?? [])
+        .filter((a) => a.scope_type === 'employee')
+        .map((a) => a.scope_id)
+    );
+    const deptAssign = (ag.assignments ?? []).find((a) => a.scope_type === 'department');
+    setAssignedDept(deptAssign?.scope_id ?? '');
+    setReplyMode(ag.reply_mode);
+    setTestNumbersRaw((ag.approved_test_numbers ?? []).join(', '));
+    setWorkingHoursEnabled(Boolean(ag.working_hours?.enabled));
+    setHandoverKeywordsRaw(
+      (ag.handover_rules?.keywords ?? ['human', 'agent', 'complaint']).join(', ')
+    );
+    setHandoffAgentId(ag.handoff_agent_id ?? 'none');
+    setCrmFlags(ag.crm_tools_enabled ?? {});
+    setTestResult(null);
+    setEditorOpen(true);
+  };
+
+  const handlePresetChange = (id: string) => {
+    setPresetId(id);
+    const p = PROVIDER_PRESETS.find((x) => x.id === id);
+    if (p) {
+      setProvider(p.provider);
+      setBaseUrl(p.baseUrl ?? '');
+      setModel(p.defaultModel);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!name.trim() || !model.trim()) {
+      toast.error('Agent name and model are required.');
+      return;
+    }
+    if (!editingId && !apiKey.trim()) {
+      toast.error('API key is required for a new agent.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const assignments: Array<{ scope_type: string; scope_id: string }> = [];
+      for (const wid of assignedWaIds) {
+        assignments.push({ scope_type: 'whatsapp_config', scope_id: wid });
+      }
+      for (const eid of assignedEmployeeIds) {
+        assignments.push({ scope_type: 'employee', scope_id: eid });
+      }
+      if (assignedDept.trim()) {
+        assignments.push({ scope_type: 'department', scope_id: assignedDept.trim() });
+      }
+      if (isDefault) {
+        assignments.push({ scope_type: 'workspace', scope_id: 'default' });
+      }
+
+      const payload = {
+        name: name.trim(),
+        description: description.trim() || null,
+        department: department.trim() || null,
+        provider,
+        model: model.trim(),
+        base_url: provider === 'openai_compatible' ? baseUrl.trim() || null : null,
+        api_key: apiKey,
+        system_prompt: systemPrompt || null,
+        language,
+        temperature,
+        max_tokens: maxTokens,
+        context_window_messages: contextMsgs,
+        reply_mode: replyMode,
+        approved_test_numbers: testNumbersRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        working_hours: { enabled: workingHoursEnabled },
+        handover_rules: {
+          keywords: handoverKeywordsRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          auto_pause_on_takeover: true,
+        },
+        handoff_agent_id: handoffAgentId === 'none' ? null : handoffAgentId,
+        crm_tools_enabled: crmFlags,
+        knowledge_document_ids: selectedDocs,
+        assignments,
+        is_active: isActive,
+        is_default: isDefault,
+      };
+
+      const res = await fetch(
+        editingId ? `/api/ai/agents/${editingId}` : '/api/ai/agents',
+        {
+          method: editingId ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json.error || 'Failed to save AI agent');
+        return;
+      }
+      toast.success(editingId ? 'AI agent updated' : 'AI agent created');
+      setEditorOpen(false);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDuplicate = async (id: string) => {
+    const res = await fetch(`/api/ai/agents/${id}/duplicate`, { method: 'POST' });
+    if (!res.ok) {
+      toast.error('Failed to duplicate agent');
+      return;
+    }
+    toast.success('Agent duplicated (disabled by default)');
+    await load();
+  };
+
+  const handleToggleActive = async (ag: SafeAiAgent) => {
+    const res = await fetch(`/api/ai/agents/${ag.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: !ag.is_active }),
+    });
+    if (!res.ok) {
+      toast.error('Failed to update status');
+      return;
+    }
+    await load();
+  };
+
+  const handleArchive = async (ag: SafeAiAgent) => {
+    const res = await fetch(`/api/ai/agents/${ag.id}`, { method: 'DELETE' });
+    if (!res.ok) {
+      toast.error('Failed to archive agent');
+      return;
+    }
+    toast.success('Agent archived (historical audit logs preserved)');
+    await load();
+  };
+
+  const handleRunTest = async () => {
+    if (!editingId || !testMsg.trim()) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch(`/api/ai/agents/${editingId}/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: testMsg.trim() }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json.error || 'Simulation failed');
+        return;
+      }
+      setTestResult(json);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-4">
+          <div>
+            <CardTitle className="text-base">AI Agents</CardTitle>
+            <p className="text-muted-foreground mt-0.5 text-xs">
+              Configure independent AI agents per WhatsApp number, employee, or department.
+            </p>
+          </div>
+          {isAdmin && (
+            <Button type="button" size="sm" onClick={openCreate}>
+              <Plus className="mr-1.5 h-3.5 w-3.5" />
+              Create Agent
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent>
+          {loading ? (
+            <div className="text-muted-foreground flex items-center gap-2 py-4 text-sm">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading AI agents...
+            </div>
+          ) : agents.length === 0 ? (
+            <p className="text-muted-foreground text-sm">
+              No AI agents configured yet. Create an agent to assign per number, employee, or
+              department.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {agents.map((ag) => {
+                const waAssigns = (ag.assignments ?? []).filter(
+                  (a) => a.scope_type === 'whatsapp_config'
+                ).length;
+                const empAssigns = (ag.assignments ?? []).filter(
+                  (a) => a.scope_type === 'employee'
+                ).length;
+                const metric = metrics.find((m) => m.agent_id === ag.id);
+                return (
+                  <div
+                    key={ag.id}
+                    className="border-border flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Bot className="text-primary h-4 w-4" />
+                        <span className="text-sm font-semibold">{ag.name}</span>
+                        {ag.is_default && (
+                          <span className="bg-primary/10 text-primary rounded px-1.5 py-0.5 text-[11px] font-medium">
+                            Workspace Default
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                            ag.is_active
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                              : 'bg-muted text-muted-foreground'
+                          }`}
+                        >
+                          {ag.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                        <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[11px]">
+                          Mode: {ag.reply_mode}
+                        </span>
+                      </div>
+                      <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                        <span>Dept: {ag.department || 'General'}</span>
+                        <span>
+                          Model: {ag.provider} / {ag.model}
+                        </span>
+                        <span>Numbers: {waAssigns}</span>
+                        <span>Employees: {empAssigns}</span>
+                        {metric && (
+                          <span>
+                            Replies: {metric.sent_count} · Handovers: {metric.handoff_count}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openEdit(ag, 'test')}
+                      >
+                        <Play className="mr-1 h-3 w-3" /> Test
+                      </Button>
+                      {isAdmin && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openEdit(ag, 'general')}
+                          >
+                            <Edit3 className="mr-1 h-3 w-3" /> Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleDuplicate(ag.id)}
+                          >
+                            <Copy className="mr-1 h-3 w-3" /> Duplicate
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleToggleActive(ag)}
+                          >
+                            <Power className="mr-1 h-3 w-3" />
+                            {ag.is_active ? 'Disable' : 'Enable'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleArchive(ag)}
+                          >
+                            <Archive className="mr-1 h-3 w-3" /> Archive
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{editingId ? `Edit Agent: ${name}` : 'Create AI Agent'}</DialogTitle>
+            <DialogDescription>
+              Configure model, instructions, knowledge, assignments, handover rules, and test
+              safely.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-wrap gap-1 border-b pb-2">
+            {SECTIONS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => setSection(s.key)}
+                className={`rounded px-2.5 py-1 text-xs font-medium ${
+                  section === s.key
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-muted text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-3 py-2 text-sm">
+            {section === 'general' && (
+              <>
+                <div className="space-y-1">
+                  <Label>Agent Name</Label>
+                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Sales Assistant" />
+                </div>
+                <div className="space-y-1">
+                  <Label>Description</Label>
+                  <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Handles product inquiries and quotations" />
+                </div>
+                <div className="space-y-1">
+                  <Label>Department</Label>
+                  <Input value={department} onChange={(e) => setDepartment(e.target.value)} placeholder="Sales / Support" />
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <Label>Active</Label>
+                  <Switch checked={isActive} onCheckedChange={setIsActive} />
+                </div>
+                <div className="flex items-center justify-between">
+                  <Label>Workspace Default Agent</Label>
+                  <Switch checked={isDefault} onCheckedChange={setIsDefault} />
+                </div>
+              </>
+            )}
+
+            {section === 'model' && (
+              <>
+                <div className="space-y-1">
+                  <Label>AI Provider</Label>
+                  <Select value={presetId} onValueChange={(v) => v && handlePresetChange(v)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {PROVIDER_PRESETS.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Model</Label>
+                  <Input value={model} onChange={(e) => setModel(e.target.value)} />
+                </div>
+                {provider === 'openai_compatible' && (
+                  <div className="space-y-1">
+                    <Label>Base URL</Label>
+                    <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <Label>API Key (stored encrypted; never shown again)</Label>
+                  <Input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="sk-..."
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <Label>Temperature</Label>
+                    <Input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="2"
+                      value={temperature}
+                      onChange={(e) => setTemperature(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Max Tokens</Label>
+                    <Input
+                      type="number"
+                      min="50"
+                      max="4096"
+                      value={maxTokens}
+                      onChange={(e) => setMaxTokens(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Context Turns</Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="50"
+                      value={contextMsgs}
+                      onChange={(e) => setContextMsgs(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {section === 'instructions' && (
+              <>
+                <div className="space-y-1">
+                  <Label>Language Setting</Label>
+                  <Input
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value)}
+                    placeholder="auto, English, Tamil"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>System Prompt</Label>
+                  <Textarea
+                    rows={6}
+                    value={systemPrompt}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
+                    placeholder="Describe tone, company rules, and when to hand off..."
+                  />
+                </div>
+              </>
+            )}
+
+            {section === 'knowledge' && (
+              <div className="space-y-2">
+                <p className="text-muted-foreground text-xs">
+                  Select agent-specific knowledge documents. Shared workspace documents remain
+                  accessible unless marked private.
+                </p>
+                {docs.length === 0 ? (
+                  <p className="text-muted-foreground text-xs">No knowledge documents uploaded.</p>
+                ) : (
+                  <div className="max-h-52 space-y-1.5 overflow-y-auto">
+                    {docs.map((d) => (
+                      <label
+                        key={d.id}
+                        className="border-border flex cursor-pointer items-center gap-2 rounded border px-3 py-2 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedDocs.includes(d.id)}
+                          onChange={() =>
+                            setSelectedDocs((prev) =>
+                              prev.includes(d.id)
+                                ? prev.filter((x) => x !== d.id)
+                                : [...prev, d.id]
+                            )
+                          }
+                        />
+                        <span>{d.title}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {section === 'assignments' && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <Label>Assigned WhatsApp Numbers</Label>
+                  <div className="max-h-32 space-y-1 overflow-y-auto">
+                    {waAccounts.map((w) => (
+                      <label
+                        key={w.id}
+                        className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={assignedWaIds.includes(w.id)}
+                          onChange={() =>
+                            setAssignedWaIds((prev) =>
+                              prev.includes(w.id)
+                                ? prev.filter((x) => x !== w.id)
+                                : [...prev, w.id]
+                            )
+                          }
+                        />
+                        <span>{formatWhatsAppConnectionLabel(w)}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label>Assigned Employees</Label>
+                  <div className="max-h-32 space-y-1 overflow-y-auto">
+                    {members.map((m) => (
+                      <label
+                        key={m.user_id}
+                        className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={assignedEmployeeIds.includes(m.user_id)}
+                          onChange={() =>
+                            setAssignedEmployeeIds((prev) =>
+                              prev.includes(m.user_id)
+                                ? prev.filter((x) => x !== m.user_id)
+                                : [...prev, m.user_id]
+                            )
+                          }
+                        />
+                        <span>{memberLabel(m)}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label>Assigned Department</Label>
+                  <Input
+                    value={assignedDept}
+                    onChange={(e) => setAssignedDept(e.target.value)}
+                    placeholder="e.g. sales"
+                  />
+                </div>
+              </div>
+            )}
+
+            {section === 'automation' && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <Label>Reply Mode</Label>
+                  <Select
+                    value={replyMode}
+                    onValueChange={(v) => setReplyMode(v as MultiAgentReplyMode)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="disabled">Disabled (No AI response)</SelectItem>
+                      <SelectItem value="test">Test (Approved numbers only)</SelectItem>
+                      <SelectItem value="draft">Draft Only (Requires employee approval)</SelectItem>
+                      <SelectItem value="live">Auto Reply (Live eligible messages)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {replyMode === 'test' && (
+                  <div className="space-y-1">
+                    <Label>Approved Test Numbers (comma-separated E.164)</Label>
+                    <Input
+                      value={testNumbersRaw}
+                      onChange={(e) => setTestNumbersRaw(e.target.value)}
+                      placeholder="+919876543210"
+                    />
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <Label>Enforce Working Hours</Label>
+                  <Switch
+                    checked={workingHoursEnabled}
+                    onCheckedChange={setWorkingHoursEnabled}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Human Handover Keywords</Label>
+                  <Input
+                    value={handoverKeywordsRaw}
+                    onChange={(e) => setHandoverKeywordsRaw(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Fallback Human Agent</Label>
+                  <Select value={handoffAgentId} onValueChange={(v) => v && setHandoffAgentId(v)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">Unassigned queue</SelectItem>
+                      {members.map((m) => (
+                        <SelectItem key={m.user_id} value={m.user_id}>
+                          {memberLabel(m)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+
+            {section === 'integrations' && (
+              <div className="space-y-2">
+                <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  CRM write actions remain disabled until a real CRM connector is authorized.
+                </p>
+                <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                  {crmTools.map((tool) => (
+                    <label
+                      key={tool.key}
+                      className="border-border flex cursor-pointer items-start gap-2 rounded border px-3 py-2 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={crmFlags[tool.key] === true}
+                        onChange={() =>
+                          setCrmFlags((prev) => ({
+                            ...prev,
+                            [tool.key]: !prev[tool.key],
+                          }))
+                        }
+                      />
+                      <div>
+                        <div className="font-medium">
+                          {tool.label} ({tool.access})
+                        </div>
+                        <div className="text-muted-foreground text-[11px]">
+                          {tool.description}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {section === 'test' && (
+              <div className="space-y-3">
+                <p className="text-muted-foreground text-xs">
+                  Simulation only — testing never sends WhatsApp messages or modifies CRM data.
+                </p>
+                {!editingId ? (
+                  <p className="text-xs text-amber-600">
+                    Save this agent first to run a live provider simulation.
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex gap-2">
+                      <Input
+                        value={testMsg}
+                        onChange={(e) => setTestMsg(e.target.value)}
+                        placeholder="Enter a sample customer message..."
+                      />
+                      <Button type="button" disabled={testing} onClick={handleRunTest}>
+                        {testing && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        Simulate
+                      </Button>
+                    </div>
+                    {testResult && (
+                      <div className="border-border bg-muted/30 space-y-2 rounded border p-3 text-xs">
+                        <div>
+                          <strong>Simulated Reply:</strong> {testResult.reply || '(Handover triggered)'}
+                        </div>
+                        <div>
+                          <strong>Handover:</strong> {testResult.handoff ? 'Yes' : 'No'} ·{' '}
+                          <strong>Knowledge chunks:</strong> {testResult.referencedKnowledge.length} ·{' '}
+                          <strong>Time:</strong> {testResult.responseTimeMs}ms
+                          {testResult.usage && ` · Tokens: ${testResult.usage.totalTokens}`}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
+              Close
+            </Button>
+            {isAdmin && (
+              <Button type="button" disabled={saving} onClick={handleSave}>
+                {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                Save Agent
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

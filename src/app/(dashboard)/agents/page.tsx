@@ -8,10 +8,11 @@ import { AiPlayground } from '@/components/agents/ai-playground';
 import { VoiceTest } from '@/components/agents/voice-test';
 import { AiUsageCard } from '@/components/agents/ai-usage';
 import { AiConfig } from '@/components/settings/ai-config';
+import { MultiAgentManager } from '@/components/agents/multi-agent-manager';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 
-type Tab = 'playground' | 'voice' | 'setup' | 'usage';
+type Tab = 'agents' | 'playground' | 'voice' | 'setup' | 'usage';
 
 export default function AgentsPage() {
   const t = useTranslations('Agents');
@@ -69,6 +70,9 @@ export default function AgentsPage() {
         >
           <div className="[scrollbar-width:none] overflow-x-auto">
             <TabsList>
+              <TabsTrigger value="agents">
+                <Bot className="mr-1.5 h-4 w-4" /> AI Agents
+              </TabsTrigger>
               <TabsTrigger value="playground">
                 <Sparkles className="mr-1.5 h-4 w-4" /> {t('tabPlayground')}
               </TabsTrigger>
@@ -85,6 +89,10 @@ export default function AgentsPage() {
               )}
             </TabsList>
           </div>
+
+          <TabsContent value="agents" className="mt-4">
+            <MultiAgentManager />
+          </TabsContent>
 
           <TabsContent value="playground" className="mt-4">
             <AiPlayground onGoToSetup={() => setTab('setup')} />
