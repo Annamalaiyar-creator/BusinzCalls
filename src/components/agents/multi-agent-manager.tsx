@@ -557,56 +557,107 @@ export function MultiAgentManager() {
       </Card>
 
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{editingId ? `Edit Agent: ${name}` : 'Create AI Agent'}</DialogTitle>
-            <DialogDescription>
+        <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+          <DialogHeader className="border-border shrink-0 border-b px-6 py-4">
+            <DialogTitle className="text-base font-semibold">
+              {editingId ? `Edit Agent: ${name}` : 'Create AI Agent'}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
               Configure model, instructions, knowledge, assignments, handover rules, and test
               safely.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-wrap gap-1 border-b pb-2">
-            {SECTIONS.map((s) => (
-              <button
-                key={s.key}
-                type="button"
-                onClick={() => setSection(s.key)}
-                className={`rounded px-2.5 py-1 text-xs font-medium ${
-                  section === s.key
-                    ? 'bg-primary text-primary-foreground'
-                    : 'bg-muted text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
+          <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+            {/* Mobile horizontal section pills */}
+            <div className="border-border flex shrink-0 gap-1.5 overflow-x-auto border-b px-4 py-2.5 sm:hidden">
+              {SECTIONS.map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setSection(s.key)}
+                  className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    section === s.key
+                      ? 'border-primary/30 bg-primary-soft text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
 
-          <div className="space-y-3 py-2 text-sm">
+            {/* Desktop left vertical rail */}
+            <nav className="border-border bg-card-2/60 hidden w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-3 sm:flex">
+              {SECTIONS.map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setSection(s.key)}
+                  className={`flex w-full items-center rounded-lg px-3 py-2 text-left text-[13px] transition-colors ${
+                    section === s.key
+                      ? 'bg-primary-soft text-primary font-medium'
+                      : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </nav>
+
+            {/* Right content area */}
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6 text-sm">
             {section === 'general' && (
-              <>
-                <div className="space-y-1">
-                  <Label>Agent Name</Label>
-                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Sales Assistant" />
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Agent Name</Label>
+                    <Input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Sales Assistant"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Department</Label>
+                    <Input
+                      value={department}
+                      onChange={(e) => setDepartment(e.target.value)}
+                      placeholder="Sales / Support"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <Label>Description</Label>
-                  <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Handles product inquiries and quotations" />
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Description</Label>
+                  <Input
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Handles product inquiries and quotations"
+                  />
                 </div>
-                <div className="space-y-1">
-                  <Label>Department</Label>
-                  <Input value={department} onChange={(e) => setDepartment(e.target.value)} placeholder="Sales / Support" />
+                <div className="border-border/80 bg-card-2/50 divide-border/70 divide-y rounded-lg border">
+                  <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                    <div>
+                      <p className="text-foreground text-xs font-medium">Active</p>
+                      <p className="text-muted-foreground text-[11px]">
+                        Allow this agent to handle assigned inbound conversations.
+                      </p>
+                    </div>
+                    <Switch checked={isActive} onCheckedChange={setIsActive} />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                    <div>
+                      <p className="text-foreground text-xs font-medium">
+                        Workspace Default Agent
+                      </p>
+                      <p className="text-muted-foreground text-[11px]">
+                        Fallback when no number, department, or employee override matches.
+                      </p>
+                    </div>
+                    <Switch checked={isDefault} onCheckedChange={setIsDefault} />
+                  </div>
                 </div>
-                <div className="flex items-center justify-between pt-1">
-                  <Label>Active</Label>
-                  <Switch checked={isActive} onCheckedChange={setIsActive} />
-                </div>
-                <div className="flex items-center justify-between">
-                  <Label>Workspace Default Agent</Label>
-                  <Switch checked={isDefault} onCheckedChange={setIsDefault} />
-                </div>
-              </>
+              </div>
             )}
 
             {section === 'model' && (
@@ -976,9 +1027,10 @@ export function MultiAgentManager() {
                 )}
               </div>
             )}
+            </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="border-border bg-card-2/50 shrink-0 border-t px-6 py-3.5">
             <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
               Close
             </Button>
