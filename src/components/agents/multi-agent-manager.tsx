@@ -888,14 +888,22 @@ export function MultiAgentManager() {
 
               {section === 'automation' && (
                 <div className="space-y-3">
-                  <div className="space-y-1">
-                    <Label>Reply Mode</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Reply Mode</Label>
                     <Select
                       value={replyMode}
                       onValueChange={(v) => setReplyMode(v as MultiAgentReplyMode)}
                     >
-                      <SelectTrigger>
-                        <SelectValue />
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {replyMode === 'disabled'
+                            ? 'Disabled (No AI response)'
+                            : replyMode === 'test'
+                              ? 'Test (Approved numbers only)'
+                              : replyMode === 'draft'
+                                ? 'Draft Only (Requires employee approval)'
+                                : 'Auto Reply (Live eligible messages)'}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="disabled">Disabled (No AI response)</SelectItem>
@@ -929,11 +937,18 @@ export function MultiAgentManager() {
                       onChange={(e) => setHandoverKeywordsRaw(e.target.value)}
                     />
                   </div>
-                  <div className="space-y-1">
-                    <Label>Fallback Human Agent</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Fallback Human Agent</Label>
                     <Select value={handoffAgentId} onValueChange={(v) => v && setHandoffAgentId(v)}>
-                      <SelectTrigger>
-                        <SelectValue />
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {handoffAgentId === 'none'
+                            ? 'Unassigned queue'
+                            : (() => {
+                                const m = members.find((x) => x.user_id === handoffAgentId);
+                                return m ? memberLabel(m) : handoffAgentId;
+                              })()}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="none">Unassigned queue</SelectItem>
