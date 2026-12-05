@@ -616,8 +616,8 @@ export function VoiceTest() {
                       {t('naturalVoice', { name: v.name, lang: v.lang })}
                     </option>
                   ))}
-                {choices.map((v) => (
-                  <option key={v.voiceURI} value={v.voiceURI}>
+                {choices.map((v, idx) => (
+                  <option key={`${v.voiceURI}-${v.lang}-${idx}`} value={v.voiceURI}>
                     {v.localService
                       ? `${v.name} · ${v.lang}`
                       : t('onlineVoice', { name: v.name })}
