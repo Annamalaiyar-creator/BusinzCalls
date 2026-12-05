@@ -38,9 +38,12 @@ describe('buildAuthHeaders', () => {
     ).toEqual({ 'X-A': 'b' });
   });
 
-  it('refuses missing credentials and OAuth', () => {
+  it('supports OAuth2 access tokens and refuses missing credentials', () => {
     expect(() => buildAuthHeaders('bearer', {})).toThrow(/missing/);
-    expect(() => buildAuthHeaders('oauth2', {})).toThrow(/not supported/);
+    expect(() => buildAuthHeaders('oauth2', {})).toThrow(/missing/);
+    expect(buildAuthHeaders('oauth2', { access_token: 'oa-tok' })).toEqual({
+      Authorization: 'Bearer oa-tok',
+    });
   });
 
   it('ignores custom headers for other auth types', () => {

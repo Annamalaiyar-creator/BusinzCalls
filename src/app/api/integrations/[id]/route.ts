@@ -11,6 +11,7 @@ import {
   INVALID_BASE_URL_MESSAGE,
   normalizeIntegrationBaseUrl,
 } from '@/lib/integrations/base-url';
+import { sanitizeCustomHeaders } from '@/lib/integrations/auth-headers';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
@@ -81,6 +82,25 @@ export async function PUT(
     let nextAuthType = existing.auth_type;
 
     if (typeof body.name === 'string') addUpdate('name', body.name.trim());
+    if (typeof body.is_enabled === 'boolean') {
+      addUpdate('is_enabled', body.is_enabled);
+      if (!body.is_enabled) addUpdate('status', 'paused');
+    }
+    if (body.revoke === true) {
+      addUpdate('is_enabled', false);
+      addUpdate('status', 'disconnected');
+      addUpdate('credentials', null);
+      addUpdate('encrypted_credentials', '');
+      setClauses.push('revoked_at = now()');
+    }
+    if (typeof body.timeout_ms === 'number' && body.timeout_ms >= 500 && body.timeout_ms <= 30000) {
+      addUpdate('timeout_ms', Math.round(body.timeout_ms));
+    }
+    if (body.custom_headers && typeof body.custom_headers === 'object') {
+      addUpdate('custom_headers', JSON.stringify(sanitizeCustomHeaders(body.custom_headers)), '::jsonb');
+    }
+    if (typeof body.app_type === 'string') addUpdate('app_type', body.app_type.trim());
+    if (typeof body.mcp_transport === 'string') addUpdate('mcp_transport', body.mcp_transport.trim());
     if (typeof body.base_url === 'string') {
       const raw = body.base_url.trim();
       const normalized = raw ? normalizeIntegrationBaseUrl(raw) : null;

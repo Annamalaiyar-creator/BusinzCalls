@@ -8,11 +8,15 @@ import {
 } from '@/lib/rate-limit';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf';
-import { buildAuthHeaders } from '@/lib/integrations/auth-headers';
+import {
+  buildAuthHeaders,
+  sanitizeCustomHeaders,
+} from '@/lib/integrations/auth-headers';
 import {
   INVALID_BASE_URL_MESSAGE,
   normalizeIntegrationBaseUrl,
 } from '@/lib/integrations/base-url';
+import { initializeRemoteMcp } from '@/lib/integrations/mcp-client';
 
 export async function POST(
   _request: Request,
@@ -33,8 +37,12 @@ export async function POST(
       auth_type: string;
       credentials: string | null;
       encrypted_credentials: string | null;
+      connection_method?: string;
+      custom_headers?: Record<string, unknown> | null;
+      timeout_ms?: number;
     }>(
-      `SELECT id, base_url, auth_type, credentials, encrypted_credentials
+      `SELECT id, base_url, auth_type, credentials, encrypted_credentials,
+              connection_method, custom_headers, timeout_ms
        FROM public.integrations
        WHERE id = $1 AND account_id = $2
        LIMIT 1`,
@@ -45,9 +53,12 @@ export async function POST(
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
     const start = Date.now();
-    let result: { ok: boolean; status?: number; error?: string } = {
-      ok: false,
-    };
+    let result: {
+      ok: boolean;
+      status?: number;
+      error?: string;
+      capabilities?: Record<string, unknown>;
+    } = { ok: false };
     try {
       if (!integration.base_url) throw new Error('base_url is required');
       const baseUrl = normalizeIntegrationBaseUrl(integration.base_url);
@@ -67,18 +78,33 @@ export async function POST(
         }
       }
 
-      const res = await fetch(`${baseUrl}/`, {
-        method: 'GET',
-        headers: buildAuthHeaders(integration.auth_type, credentials),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(10000),
-      });
-      await res.body?.cancel();
-      result = {
-        ok: res.ok,
-        status: res.status,
-        error: res.ok ? undefined : `HTTP ${res.status}`,
+      const mergedHeaders = {
+        ...sanitizeCustomHeaders(integration.custom_headers),
+        ...buildAuthHeaders(integration.auth_type, credentials),
       };
+      const timeoutMs = integration.timeout_ms ?? 10_000;
+
+      if (integration.connection_method === 'mcp_server') {
+        const init = await initializeRemoteMcp({
+          serverUrl: baseUrl,
+          headers: mergedHeaders,
+          timeoutMs,
+        });
+        result = { ok: true, status: 200, capabilities: init.capabilities };
+      } else {
+        const res = await fetch(`${baseUrl}/`, {
+          method: 'GET',
+          headers: mergedHeaders,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        await res.body?.cancel();
+        result = {
+          ok: res.ok,
+          status: res.status,
+          error: res.ok ? undefined : `HTTP ${res.status}`,
+        };
+      }
     } catch (err) {
       result = {
         ok: false,
@@ -90,13 +116,19 @@ export async function POST(
     try {
       await query(
         `UPDATE public.integrations
-         SET status = $1, last_tested_at = now(), last_test_result = $2::jsonb, updated_at = now()
+         SET status = $1,
+             last_tested_at = now(),
+             last_connected_at = CASE WHEN $1 = 'connected' THEN now() ELSE last_connected_at END,
+             last_test_result = $2::jsonb,
+             mcp_capabilities = COALESCE($5::jsonb, mcp_capabilities),
+             updated_at = now()
          WHERE id = $3 AND account_id = $4`,
         [
           result.ok ? 'connected' : 'error',
-          JSON.stringify({ ...result, responseTime: elapsed }),
+          JSON.stringify({ ok: result.ok, status: result.status, error: result.error, responseTime: elapsed }),
           id,
           accountId,
+          result.capabilities ? JSON.stringify(result.capabilities) : null,
         ]
       );
     } catch (updateError) {

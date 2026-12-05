@@ -3,6 +3,7 @@ import { loadAiConfig } from './config';
 import { buildConversationContext } from './context';
 import { retrieveKnowledge } from './knowledge';
 import { generateReply } from './generate';
+import { generateReplyWithAuthorizedTools } from './tool-runner';
 import { buildSystemPrompt } from './defaults';
 import { buildHandoffSummary } from './handoff';
 import { logAiUsage } from './usage';
@@ -457,11 +458,21 @@ export async function dispatchInboundToAiReply(
       language: resolvedAgent?.language ?? null,
     });
 
-    const { text, handoff, usage } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
-    });
+    const { text, handoff, usage } = resolvedAgent
+      ? await generateReplyWithAuthorizedTools({
+          accountId,
+          agentId: resolvedAgent.id,
+          conversationId,
+          inboundMessageId: inboundMessageId ?? null,
+          config,
+          systemPrompt,
+          messages,
+        })
+      : await generateReply({
+          config,
+          systemPrompt,
+          messages,
+        });
 
     void logAiUsage({
       accountId,
@@ -469,7 +480,7 @@ export async function dispatchInboundToAiReply(
       mode: 'auto_reply',
       provider: config.provider,
       model: config.model,
-      usage,
+      usage: usage ?? null,
     });
 
     const responseTimeMs = Date.now() - startedAt;

@@ -1,3 +1,13 @@
+const FORBIDDEN_HEADER_NAMES = new Set([
+  'host',
+  'content-length',
+  'connection',
+  'transfer-encoding',
+  'upgrade',
+  'proxy-authorization',
+  'cookie',
+]);
+
 /** Build request headers for an integration from its decrypted credentials. */
 export function buildAuthHeaders(
   authType: string,
@@ -15,7 +25,12 @@ export function buildAuthHeaders(
       if (str('token')) return { Authorization: `Bearer ${str('token')}` };
       break;
     case 'api_key':
-      if (str('api_key')) return { 'X-API-Key': str('api_key') };
+      if (str('api_key')) {
+        const headerName = str('header_name').trim() || 'X-API-Key';
+        if (!FORBIDDEN_HEADER_NAMES.has(headerName.toLowerCase())) {
+          return { [headerName]: str('api_key') };
+        }
+      }
       break;
     case 'basic':
       if (str('username') && str('password')) {
@@ -25,18 +40,47 @@ export function buildAuthHeaders(
         };
       }
       break;
+    case 'oauth2':
+    case 'oauth2_client_credentials': {
+      const accessToken = str('access_token') || str('token');
+      if (accessToken) {
+        return { Authorization: `Bearer ${accessToken}` };
+      }
+      break;
+    }
     case 'custom_header': {
       const raw = credentials.headers;
       if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
         const entries = Object.entries(raw).filter(
-          (e): e is [string, string] => typeof e[1] === 'string'
+          (e): e is [string, string] =>
+            typeof e[1] === 'string' &&
+            !FORBIDDEN_HEADER_NAMES.has(e[0].toLowerCase())
         );
         if (entries.length > 0) return Object.fromEntries(entries);
       }
       break;
     }
-    case 'oauth2':
-      throw new Error('OAuth 2.0 is not supported yet');
   }
   throw new Error('Credentials are missing for this auth type');
+}
+
+export function sanitizeCustomHeaders(
+  headers: Record<string, unknown> | null | undefined
+): Record<string, string> {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const key = k.trim();
+    if (
+      key &&
+      typeof v === 'string' &&
+      !FORBIDDEN_HEADER_NAMES.has(key.toLowerCase()) &&
+      !key.toLowerCase().includes('authorization')
+    ) {
+      out[key] = v;
+    }
+  }
+  return out;
 }

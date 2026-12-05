@@ -304,7 +304,7 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
       voiceDisabledCount: 1,
       dryRunEnabledCount: 1,
     });
-    expect(first.schemaAudit.migrationsTracked).toHaveLength(12);
+    expect(first.schemaAudit.migrationsTracked).toHaveLength(13);
     expect(first.schemaAudit.unmappedSourceTables).toEqual([]);
 
     // Admin activation & login verification
