@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Bot, Mic, Sparkles, Settings2, BarChart3 } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { AiPlayground } from '@/components/agents/ai-playground';
 import { VoiceTest } from '@/components/agents/voice-test';
@@ -67,34 +67,34 @@ export default function AgentsPage() {
             <TabsList className="h-auto gap-2 bg-transparent p-0">
               <TabsTrigger
                 value="agents"
-                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-primary/30 data-active:bg-primary-soft data-active:text-primary rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
               >
-                <Bot className="mr-1.5 h-3.5 w-3.5" /> AI Agents
+                AI Agents
               </TabsTrigger>
               <TabsTrigger
                 value="playground"
-                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-primary/30 data-active:bg-primary-soft data-active:text-primary rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
               >
-                <Sparkles className="mr-1.5 h-3.5 w-3.5" /> {t('tabPlayground')}
+                {t('tabPlayground')}
               </TabsTrigger>
               <TabsTrigger
                 value="voice"
-                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-primary/30 data-active:bg-primary-soft data-active:text-primary rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
               >
-                <Mic className="mr-1.5 h-3.5 w-3.5" /> {t('tabVoice')}
+                {t('tabVoice')}
               </TabsTrigger>
               <TabsTrigger
                 value="setup"
-                className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-primary/30 data-active:bg-primary-soft data-active:text-primary rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
               >
-                <Settings2 className="mr-1.5 h-3.5 w-3.5" /> {t('tabSetup')}
+                {t('tabSetup')}
               </TabsTrigger>
               {canViewUsage && (
                 <TabsTrigger
                   value="usage"
-                  className="border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground data-active:border-primary/30 data-active:bg-primary-soft data-active:text-primary rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-colors"
+                  className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
                 >
-                  <BarChart3 className="mr-1.5 h-3.5 w-3.5" /> {t('tabUsage')}
+                  {t('tabUsage')}
                 </TabsTrigger>
               )}
             </TabsList>
