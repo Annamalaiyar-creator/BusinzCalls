@@ -8,9 +8,16 @@
 // ============================================================
 
 export const WEBHOOK_EVENTS = [
-  'message.received', // an inbound WhatsApp message landed
-  'message.status_updated', // a sent message advanced (sent/delivered/read)
+  'message.received', // an inbound message landed
+  'message.status_updated', // a sent message advanced (sent/delivered/read/failed)
   'conversation.created', // a new conversation was opened for a contact
+  'conversation.closed', // a conversation was closed
+  'contact.created', // a new customer contact was created
+  'lead.created', // a new lead / deal was created
+  'lead.updated', // an existing lead / deal was updated
+  'quotation.requested', // a customer requested a quotation
+  'customer.followup', // a customer follow-up was scheduled or triggered
+  'ai.escalated', // AI escalated conversation to a human agent
 ] as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
@@ -21,6 +28,13 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Record<WebhookEvent, string> = {
   'message.status_updated':
     'A message you sent changed delivery status (sent/delivered/read/failed)',
   'conversation.created': 'A new conversation was opened',
+  'conversation.closed': 'A conversation was closed',
+  'contact.created': 'A new customer contact was created',
+  'lead.created': 'A new sales lead was created',
+  'lead.updated': 'An existing sales lead was updated',
+  'quotation.requested': 'A customer requested a quotation',
+  'customer.followup': 'A customer follow-up was triggered',
+  'ai.escalated': 'The AI assistant escalated a conversation to a human agent',
 };
 
 /** Type-narrow an unknown value into a valid `WebhookEvent`. */

@@ -7,9 +7,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
+  HelpCircle,
   Loader2,
   Plus,
   Power,
+  QrCode,
   RefreshCw,
   Settings2,
   ShieldAlert,
@@ -99,7 +102,26 @@ const METHOD_LABEL: Record<string, string> = {
   coexistence: 'WhatsApp Business App (Coexistence)',
   embedded_signup: 'Official Embedded Signup',
   manual: 'Manual API',
+  mock_qr: 'Mock QR (Dev/Test)',
+  bsp: 'Authorized Solution Provider',
+  whatsapp_web_manual: 'WhatsApp Web (Manual)',
 };
+
+interface ProviderFlagSummary {
+  provider_key: string;
+  is_enabled: boolean;
+  source: string;
+}
+
+interface QrSessionState {
+  sessionId: string;
+  providerKey: string;
+  qrPayload: string;
+  expiresAt: string;
+  status: string;
+  phoneNumber?: string;
+  error?: string;
+}
 
 function isValidMetaOrigin(origin: string): boolean {
   try {
@@ -150,14 +172,22 @@ function loadFacebookSdk(appId: string): Promise<NonNullable<Window['FB']>> {
 export function WhatsAppAccountsManager() {
   const { accountRole } = useAuth();
   const isAdmin = accountRole ? canEditSettings(accountRole) : false;
+  const isOwner = accountRole === 'owner';
 
   const [accounts, setAccounts] = useState<WhatsAppAccountItem[]>([]);
   const [members, setMembers] = useState<AccountMember[]>([]);
+  const [providerFlags, setProviderFlags] = useState<ProviderFlagSummary[]>([]);
+  const [togglingProvider, setTogglingProvider] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [diagId, setDiagId] = useState<string | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
+  const [assistedOpen, setAssistedOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrSession, setQrSession] = useState<QrSessionState | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrSecondsLeft, setQrSecondsLeft] = useState(0);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [onboardingMode, setOnboardingMode] = useState<'coexistence' | 'embedded_signup' | null>(null);
   const [historySyncConsent, setHistorySyncConsent] = useState(false);
@@ -183,13 +213,20 @@ export function WhatsAppAccountsManager() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [accRes, memList] = await Promise.all([
+      const [accRes, memList, provRes] = await Promise.all([
         fetch('/api/whatsapp/accounts'),
         fetchAccountMembers(),
+        isAdmin ? fetch('/api/whatsapp/providers') : Promise.resolve(null),
       ]);
       const json = await accRes.json().catch(() => ({}));
       if (accRes.ok && Array.isArray(json.accounts)) {
         setAccounts(json.accounts);
+      }
+      if (provRes && provRes.ok) {
+        const pJson = await provRes.json().catch(() => ({}));
+        if (Array.isArray(pJson.flags)) {
+          setProviderFlags(pJson.flags);
+        }
       }
       setMembers(memList);
     } catch {
@@ -197,11 +234,120 @@ export function WhatsAppAccountsManager() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!qrSession || qrSession.status !== 'pending_qr') {
+      setQrSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const diff = Math.max(
+        0,
+        Math.floor((new Date(qrSession.expiresAt).getTime() - Date.now()) / 1000)
+      );
+      setQrSecondsLeft(diff);
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [qrSession]);
+
+  const startQrSession = async (providerKey: string) => {
+    setQrLoading(true);
+    try {
+      const res = await fetch('/api/whatsapp/providers/qr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider_key: providerKey }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setQrSession({
+          sessionId: '',
+          providerKey,
+          qrPayload: '',
+          expiresAt: new Date().toISOString(),
+          status: 'failed',
+          error: json.error || 'Failed to generate QR code.',
+        });
+        return;
+      }
+      setQrSession({
+        sessionId: json.sessionId,
+        providerKey: json.providerKey,
+        qrPayload: json.qrPayload,
+        expiresAt: json.expiresAt,
+        status: json.status,
+      });
+      setQrOpen(true);
+      setAddOpen(false);
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const simulateQrScan = async () => {
+    if (!qrSession?.sessionId) return;
+    setQrLoading(true);
+    try {
+      const res = await fetch('/api/whatsapp/providers/qr', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: qrSession.sessionId,
+          action: 'simulate_scan',
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setQrSession((prev) =>
+          prev ? { ...prev, status: 'failed', error: json.error || 'Pairing failed.' } : prev
+        );
+        return;
+      }
+      setQrSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'connected',
+              phoneNumber: json.phoneNumber,
+              error: undefined,
+            }
+          : prev
+      );
+      toast.success('Mock QR connection paired');
+      await load();
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const handleToggleProviderFlag = async (providerKey: string, nextEnabled: boolean) => {
+    setTogglingProvider(providerKey);
+    try {
+      const res = await fetch('/api/whatsapp/providers', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider_key: providerKey, is_enabled: nextEnabled }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json.error || 'Failed to update provider setting');
+        return;
+      }
+      if (Array.isArray(json.flags)) {
+        setProviderFlags(json.flags);
+      }
+      toast.success(`Provider ${providerKey} ${nextEnabled ? 'enabled' : 'disabled'}.`);
+    } finally {
+      setTogglingProvider(null);
+    }
+  };
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -843,7 +989,195 @@ export function WhatsAppAccountsManager() {
           </form>
               )}
             </div>
+
+            {/* Option 4: Official WhatsApp Web (Manual Launch) */}
+            {providerFlags.find((f) => f.provider_key === 'whatsapp_web_manual')?.is_enabled !==
+              false && (
+              <div className="border-border space-y-2 rounded-lg border p-3.5">
+                <div className="flex items-center gap-2">
+                  <ExternalLink className="text-foreground h-4 w-4" />
+                  <span className="text-sm font-semibold">
+                    Option 4 — Official WhatsApp Web (Manual Launch)
+                  </span>
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  Open official WhatsApp Web in a new browser tab for manual messaging.
+                </p>
+                <p className="text-muted-foreground text-[11px]">
+                  Limitation: Official WhatsApp Web is manual-only and does not support automated
+                  inbox synchronization, broadcasts, or AI auto-replies in BusinzCalls.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    window.open('https://web.whatsapp.com', '_blank', 'noopener,noreferrer');
+                  }}
+                >
+                  <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                  Open Official WhatsApp Web
+                </Button>
+              </div>
+            )}
+
+            {/* Option 5: Assisted Personal WhatsApp Onboarding */}
+            {providerFlags.find((f) => f.provider_key === 'assisted_onboarding')?.is_enabled !==
+              false && (
+              <div className="border-border space-y-2 rounded-lg border p-3.5">
+                <div className="flex items-center gap-2">
+                  <HelpCircle className="text-foreground h-4 w-4" />
+                  <span className="text-sm font-semibold">
+                    Option 5 — Using Personal WhatsApp?
+                  </span>
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  Step-by-step guided onboarding to safely transition a personal WhatsApp number to
+                  WhatsApp Business App Coexistence or Cloud API without losing chat backups.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    setAddOpen(false);
+                    setAssistedOpen(true);
+                  }}
+                >
+                  View Assisted Onboarding Guide
+                </Button>
+              </div>
+            )}
+
+            {/* Option 6: QR-Based Provider Connection (only when enabled & authorized) */}
+            {providerFlags.some((f) => f.provider_key === 'mock_qr' && f.is_enabled) && (
+              <div className="border-border space-y-2 rounded-lg border p-3.5">
+                <div className="flex items-center gap-2">
+                  <QrCode className="text-foreground h-4 w-4" />
+                  <span className="text-sm font-semibold">
+                    Option 6 — QR-Based Provider (Isolated Dev/Test)
+                  </span>
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  Pair an authorized QR messaging provider or isolated development mock QR session.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={qrLoading}
+                  onClick={() => startQrSession('mock_qr')}
+                >
+                  {qrLoading && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Generate Pairing QR Code
+                </Button>
+              </div>
+            )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* QR Connection Modal */}
+      <Dialog open={qrOpen} onOpenChange={setQrOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>QR Messaging Connection</DialogTitle>
+            <DialogDescription>
+              Provider: {qrSession?.providerKey || 'mock_qr'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            {qrSession?.error && (
+              <div className="border-destructive/40 bg-destructive/10 text-destructive rounded border p-2.5 text-xs">
+                {qrSession.error}
+              </div>
+            )}
+            <div className="border-border bg-muted/30 flex flex-col items-center gap-2 rounded-lg border p-4 text-center">
+              <QrCode className="text-foreground h-16 w-16" />
+              <div className="text-xs font-medium">
+                Status: {qrSession?.status || 'pending_qr'}
+                {qrSession?.status === 'pending_qr' && ` (${qrSecondsLeft}s remaining)`}
+              </div>
+              {qrSession?.phoneNumber && (
+                <div className="text-xs text-emerald-600 dark:text-emerald-400">
+                  Connected Number: {qrSession.phoneNumber}
+                </div>
+              )}
+              {qrSession?.qrPayload && qrSession.status === 'pending_qr' && (
+                <code className="text-muted-foreground max-w-full break-all text-[10px]">
+                  {qrSession.qrPayload}
+                </code>
+              )}
+            </div>
+            <p className="text-muted-foreground text-[11px]">
+              Restrictions: QR pairing is strictly gated to authorized providers and isolated
+              non-production mock testing. Unofficial WhatsApp Web scraping is not enabled.
+            </p>
+          </div>
+          <DialogFooter className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={qrLoading}
+              onClick={() => startQrSession(qrSession?.providerKey || 'mock_qr')}
+            >
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              Refresh QR
+            </Button>
+            {qrSession?.status === 'pending_qr' && qrSession.providerKey === 'mock_qr' && (
+              <Button type="button" disabled={qrLoading} onClick={simulateQrScan}>
+                {qrLoading && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                Simulate Scan (Dev/Test)
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Assisted Personal WhatsApp Onboarding Guide */}
+      <Dialog open={assistedOpen} onOpenChange={setAssistedOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Assisted Personal WhatsApp Onboarding</DialogTitle>
+            <DialogDescription>
+              Follow these official steps to move from personal WhatsApp without losing chats.
+            </DialogDescription>
+          </DialogHeader>
+          <ol className="list-decimal space-y-2 pl-5 text-xs leading-relaxed">
+            <li>
+              <strong>Back up your chats:</strong> Open WhatsApp → Settings → Chats → Chat backup
+              and complete a Google Drive / iCloud backup.
+            </li>
+            <li>
+              <strong>Install WhatsApp Business App (Recommended for existing numbers):</strong>{' '}
+              Install the official WhatsApp Business App on the same phone and verify your number
+              to migrate your existing chat history automatically.
+            </li>
+            <li>
+              <strong>Connect via Coexistence:</strong> Once active on WhatsApp Business App, return
+              to <em>Add WhatsApp Account → Option 1 (Connect WhatsApp Business App)</em> to link
+              your number to BusinzCalls while keeping mobile app access.
+            </li>
+            <li>
+              <strong>Alternative — New Dedicated Number:</strong> If you prefer keeping your
+              personal number separate, register a dedicated business SIM with{' '}
+              <em>Option 2 (Connect a new WhatsApp number)</em>.
+            </li>
+          </ol>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setAssistedOpen(false)}>
+              Close
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setAssistedOpen(false);
+                setAddOpen(true);
+              }}
+            >
+              Back to Add Account
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -920,6 +1254,51 @@ export function WhatsAppAccountsManager() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {isOwner && providerFlags.length > 0 && (
+        <div className="border-border border-t px-6 py-4">
+          <div className="mb-2">
+            <h3 className="text-sm font-semibold">Owner Provider Management</h3>
+            <p className="text-muted-foreground text-xs">
+              Enable or disable messaging providers for this workspace without affecting other
+              active connections.
+            </p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {providerFlags.map((pf) => (
+              <div
+                key={pf.provider_key}
+                className="border-border flex items-center justify-between rounded-md border px-3 py-2 text-xs"
+              >
+                <div>
+                  <div className="font-medium">{pf.provider_key}</div>
+                  <div className="text-muted-foreground text-[11px]">
+                    {pf.source === 'env_blocked'
+                      ? 'Disabled in production environment'
+                      : pf.is_enabled
+                        ? 'Enabled'
+                        : 'Disabled'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={pf.is_enabled ? 'outline' : 'default'}
+                  disabled={
+                    togglingProvider === pf.provider_key || pf.source === 'env_blocked'
+                  }
+                  onClick={() => handleToggleProviderFlag(pf.provider_key, !pf.is_enabled)}
+                >
+                  {togglingProvider === pf.provider_key && (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  )}
+                  {pf.is_enabled ? 'Disable' : 'Enable'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

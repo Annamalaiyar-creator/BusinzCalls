@@ -1,12 +1,13 @@
 import { query, withTenantTransaction } from '@/lib/db/pool';
+import { type MediaKind } from '@/lib/whatsapp/meta-api';
 import {
-  sendTextMessage,
-  sendTemplateMessage,
-  sendMediaMessage,
-  sendInteractiveButtons,
-  sendInteractiveList,
-  type MediaKind,
-} from '@/lib/whatsapp/meta-api';
+  assertProviderCapability,
+  ensureProvidersRegistered,
+  requireProviderAdapter,
+  type MessagingConnectionContext,
+  type ProviderKey,
+  type UniversalConnectionMethod,
+} from '@/lib/messaging';
 import {
   validateInteractivePayload,
   interactivePayloadPreviewText,
@@ -241,29 +242,39 @@ export async function sendMessageToConversation(
   const { rows: configRows } = await query<{
     id: string;
     phone_number_id: string;
+    waba_id?: string | null;
     access_token: string;
     is_active?: boolean;
     connection_state?: string | null;
     token_expires_at?: string | null;
+    provider_key?: string | null;
+    connection_method?: string | null;
+    external_session_ref?: string | null;
   }>(
     explicitConfigId
-      ? `SELECT id, phone_number_id, access_token,
-                COALESCE(is_active, true) AS is_active,
-                COALESCE(connection_state, 'connected') AS connection_state,
-                token_expires_at::text
-         FROM public.whatsapp_config
-         WHERE account_id = $1 AND id = $2
+      ? `SELECT wc.id, wc.phone_number_id, wc.waba_id, wc.access_token,
+                COALESCE(wc.is_active, true) AS is_active,
+                COALESCE(wc.connection_state, 'connected') AS connection_state,
+                wc.token_expires_at::text,
+                COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
+                COALESCE(to_jsonb(wc)->>'connection_method', 'manual') AS connection_method,
+                to_jsonb(wc)->>'external_session_ref' AS external_session_ref
+         FROM public.whatsapp_config wc
+         WHERE wc.account_id = $1 AND wc.id = $2
          LIMIT 1`
-      : `SELECT id, phone_number_id, access_token,
-                COALESCE(is_active, true) AS is_active,
-                COALESCE(connection_state, 'connected') AS connection_state,
-                token_expires_at::text
-         FROM public.whatsapp_config
-         WHERE account_id = $1
-           AND COALESCE(is_active, true) = true
-           AND COALESCE(connection_state, 'connected') IN ('connected', 'token_expiring')
-           AND (token_expires_at IS NULL OR token_expires_at > now())
-         ORDER BY is_default DESC, created_at ASC
+      : `SELECT wc.id, wc.phone_number_id, wc.waba_id, wc.access_token,
+                COALESCE(wc.is_active, true) AS is_active,
+                COALESCE(wc.connection_state, 'connected') AS connection_state,
+                wc.token_expires_at::text,
+                COALESCE(to_jsonb(wc)->>'provider_key', 'meta_cloud') AS provider_key,
+                COALESCE(to_jsonb(wc)->>'connection_method', 'manual') AS connection_method,
+                to_jsonb(wc)->>'external_session_ref' AS external_session_ref
+         FROM public.whatsapp_config wc
+         WHERE wc.account_id = $1
+           AND COALESCE(wc.is_active, true) = true
+           AND COALESCE(wc.connection_state, 'connected') IN ('connected', 'token_expiring')
+           AND (wc.token_expires_at IS NULL OR wc.token_expires_at > now())
+         ORDER BY wc.is_default DESC, wc.created_at ASC
          LIMIT 1`,
     explicitConfigId ? [accountId, explicitConfigId] : [accountId]
   );
@@ -369,70 +380,63 @@ export async function sendMessageToConversation(
     sendLanguage = resolved.language;
   }
 
+  ensureProvidersRegistered();
+  const providerKey = (config.provider_key ?? 'meta_cloud') as ProviderKey;
+  const adapter = requireProviderAdapter(providerKey);
+  const adapterCtx: MessagingConnectionContext = {
+    accountId,
+    whatsappConfigId: config.id,
+    providerKey,
+    connectionMethod: (config.connection_method ?? 'manual') as UniversalConnectionMethod,
+    phoneNumberId: config.phone_number_id,
+    wabaId: config.waba_id ?? null,
+    accessToken,
+    displayPhoneNumber: null,
+    displayName: null,
+    externalSessionRef: config.external_session_ref ?? null,
+  };
+
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
-      const result = await sendTemplateMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      assertProviderCapability(adapter, 'supportsCloudTemplates');
+      const result = await adapter.sendTemplate!(adapterCtx, {
         to: phone,
         templateName: templateName!,
         language: sendLanguage,
         template: templateRow ?? undefined,
         messageParams: templateMessageParams ?? undefined,
         params: templateParams || [],
-        contextMessageId,
+        replyToMessageId: contextMessageId ?? null,
       });
-      return result.messageId;
+      return result.externalMessageId;
     }
     if (isMediaKind) {
-      const result = await sendMediaMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      assertProviderCapability(adapter, 'supportsMediaSend');
+      const result = await adapter.sendMedia!(adapterCtx, {
         to: phone,
         kind: messageType as MediaKind,
-        link: mediaUrl!,
+        mediaUrl: mediaUrl!,
         caption: contentText || undefined,
         filename: filename || undefined,
-        contextMessageId,
+        replyToMessageId: contextMessageId ?? null,
       });
-      return result.messageId;
+      return result.externalMessageId;
     }
     if (messageType === 'interactive') {
-      const p = interactivePayload!;
-      if (p.kind === 'buttons') {
-        const result = await sendInteractiveButtons({
-          phoneNumberId: config.phone_number_id,
-          accessToken,
-          to: phone,
-          bodyText: p.body,
-          headerText: p.header || undefined,
-          footerText: p.footer || undefined,
-          buttons: p.buttons,
-          contextMessageId,
-        });
-        return result.messageId;
-      }
-      const result = await sendInteractiveList({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      assertProviderCapability(adapter, 'supportsInteractiveMessages');
+      const result = await adapter.sendInteractive!(adapterCtx, {
         to: phone,
-        bodyText: p.body,
-        buttonLabel: p.button_label,
-        headerText: p.header || undefined,
-        footerText: p.footer || undefined,
-        sections: p.sections,
-        contextMessageId,
+        payload: interactivePayload! as unknown as Record<string, unknown>,
+        replyToMessageId: contextMessageId ?? null,
       });
-      return result.messageId;
+      return result.externalMessageId;
     }
-    const result = await sendTextMessage({
-      phoneNumberId: config.phone_number_id,
-      accessToken,
+    const result = await adapter.sendText(adapterCtx, {
       to: phone,
       text: contentText!,
-      contextMessageId,
+      replyToMessageId: contextMessageId ?? null,
     });
-    return result.messageId;
+    return result.externalMessageId;
   };
 
   let waMessageId = '';
