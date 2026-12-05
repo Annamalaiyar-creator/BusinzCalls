@@ -104,6 +104,8 @@ const METHOD_LABEL: Record<string, string> = {
   manual: 'Manual API',
   mock_qr: 'Mock QR (Dev/Test)',
   bsp: 'Authorized Solution Provider',
+  bsp_360dialog: '360dialog Cloud API',
+  bsp_twilio: 'Twilio WhatsApp API',
   whatsapp_web_manual: 'WhatsApp Web (Manual)',
 };
 
@@ -188,6 +190,12 @@ export function WhatsAppAccountsManager() {
   const [qrSession, setQrSession] = useState<QrSessionState | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrSecondsLeft, setQrSecondsLeft] = useState(0);
+  const [bspOpen, setBspOpen] = useState<'bsp_360dialog' | 'bsp_twilio' | null>(null);
+  const [bspDisplayName, setBspDisplayName] = useState('');
+  const [bspPhoneId, setBspPhoneId] = useState('');
+  const [bspAccountSid, setBspAccountSid] = useState('');
+  const [bspToken, setBspToken] = useState('');
+  const [bspSaving, setBspSaving] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [onboardingMode, setOnboardingMode] = useState<'coexistence' | 'embedded_signup' | null>(null);
   const [historySyncConsent, setHistorySyncConsent] = useState(false);
@@ -346,6 +354,39 @@ export function WhatsAppAccountsManager() {
       toast.success(`Provider ${providerKey} ${nextEnabled ? 'enabled' : 'disabled'}.`);
     } finally {
       setTogglingProvider(null);
+    }
+  };
+
+  const handleConnectBsp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bspOpen) return;
+    setBspSaving(true);
+    try {
+      const res = await fetch('/api/whatsapp/providers/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider_key: bspOpen,
+          display_name: bspDisplayName,
+          phone_number_id: bspPhoneId,
+          account_sid: bspAccountSid || undefined,
+          access_token: bspToken,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json.error || 'Failed to connect provider');
+        return;
+      }
+      toast.success('WhatsApp provider connected');
+      setBspOpen(null);
+      setBspDisplayName('');
+      setBspPhoneId('');
+      setBspAccountSid('');
+      setBspToken('');
+      await load();
+    } finally {
+      setBspSaving(false);
     }
   };
 
@@ -1049,7 +1090,59 @@ export function WhatsAppAccountsManager() {
               </div>
             )}
 
-            {/* Option 6: QR-Based Provider Connection (only when enabled & authorized) */}
+            {/* Option 6: Optional Official BSPs (360dialog / Twilio) when enabled */}
+            {providerFlags.some(
+              (f) =>
+                (f.provider_key === 'bsp_360dialog' || f.provider_key === 'bsp_twilio') &&
+                f.is_enabled
+            ) && (
+              <div className="border-border space-y-2 rounded-lg border p-3.5">
+                <div className="flex items-center gap-2">
+                  <Settings2 className="text-foreground h-4 w-4" />
+                  <span className="text-sm font-semibold">
+                    Optional Official Providers (360dialog / Twilio)
+                  </span>
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  Connect an optional authorized BSP with its own API credentials and pricing.
+                  Direct Meta remains the primary default.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {providerFlags.some(
+                    (f) => f.provider_key === 'bsp_360dialog' && f.is_enabled
+                  ) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setAddOpen(false);
+                        setBspOpen('bsp_360dialog');
+                      }}
+                    >
+                      Connect 360dialog
+                    </Button>
+                  )}
+                  {providerFlags.some(
+                    (f) => f.provider_key === 'bsp_twilio' && f.is_enabled
+                  ) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setAddOpen(false);
+                        setBspOpen('bsp_twilio');
+                      }}
+                    >
+                      Connect Twilio WhatsApp
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Option 7: QR-Based Provider Connection (only when enabled & authorized) */}
             {providerFlags.some((f) => f.provider_key === 'mock_qr' && f.is_enabled) && (
               <div className="border-border space-y-2 rounded-lg border p-3.5">
                 <div className="flex items-center gap-2">
@@ -1074,6 +1167,76 @@ export function WhatsAppAccountsManager() {
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Optional BSP Connect Modal (360dialog / Twilio) */}
+      <Dialog open={!!bspOpen} onOpenChange={(o) => !o && setBspOpen(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Connect {bspOpen === 'bsp_360dialog' ? '360dialog' : 'Twilio WhatsApp'}
+            </DialogTitle>
+            <DialogDescription>
+              Credentials are verified live and encrypted at rest. Direct Meta remains default.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConnectBsp} className="space-y-3">
+            <div className="space-y-1">
+              <Label>Display Name</Label>
+              <Input
+                value={bspDisplayName}
+                onChange={(e) => setBspDisplayName(e.target.value)}
+                placeholder="e.g. Support Line"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>
+                {bspOpen === 'bsp_twilio'
+                  ? 'Twilio WhatsApp Sender (E.164 or whatsapp:+...)'
+                  : 'WhatsApp Phone Number / Channel ID'}
+              </Label>
+              <Input
+                value={bspPhoneId}
+                onChange={(e) => setBspPhoneId(e.target.value)}
+                placeholder={bspOpen === 'bsp_twilio' ? '+14155238886' : '+919876543210'}
+                required
+              />
+            </div>
+            {bspOpen === 'bsp_twilio' && (
+              <div className="space-y-1">
+                <Label>Twilio Account SID</Label>
+                <Input
+                  value={bspAccountSid}
+                  onChange={(e) => setBspAccountSid(e.target.value)}
+                  placeholder="AC..."
+                  required
+                />
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label>
+                {bspOpen === 'bsp_360dialog' ? '360dialog API Key' : 'Twilio Auth Token'}
+              </Label>
+              <Input
+                type="password"
+                value={bspToken}
+                onChange={(e) => setBspToken(e.target.value)}
+                autoComplete="off"
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setBspOpen(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={bspSaving}>
+                {bspSaving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                Verify &amp; Connect
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

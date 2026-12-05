@@ -5,8 +5,10 @@ import {
   registerProviderAdapter,
   requireProviderAdapter,
 } from './registry';
+import { dialog360Adapter } from './adapters/360dialog';
 import { metaCloudAdapter } from './adapters/meta-cloud';
 import { mockQrAdapter } from './adapters/mock-qr';
+import { twilioAdapter } from './adapters/twilio';
 import type { MessagingProviderAdapter, ProviderKey } from './types';
 
 let initialized = false;
@@ -14,6 +16,8 @@ let initialized = false;
 export function ensureProvidersRegistered(): void {
   if (initialized) return;
   registerProviderAdapter(metaCloudAdapter);
+  registerProviderAdapter(dialog360Adapter);
+  registerProviderAdapter(twilioAdapter);
   registerProviderAdapter(mockQrAdapter);
   initialized = true;
 }

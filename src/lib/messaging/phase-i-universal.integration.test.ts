@@ -343,5 +343,99 @@ describe.skipIf(!hasLocalPostgres())(
       );
       expect(prodWh.status).toBe(403);
     });
+
+    it('connects optional 360dialog and Twilio BSPs only when enabled, preserving Direct Meta as default', async () => {
+      const { PATCH: patchProvider } = await import('@/app/api/whatsapp/providers/route');
+      const { POST: connectBsp } = await import('@/app/api/whatsapp/providers/connect/route');
+      const origFetch = globalThis.fetch;
+
+      try {
+        // Blocked when bsp_360dialog flag is disabled
+        const blockedRes = await connectBsp(
+          new Request('http://localhost/api/whatsapp/providers/connect', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              provider_key: 'bsp_360dialog',
+              display_name: '360 Sales',
+              phone_number_id: '+919111122222',
+              access_token: 'D360_key_abc',
+            }),
+          })
+        );
+        expect(blockedRes.status).toBe(403);
+
+        // Enable bsp_360dialog and bsp_twilio
+        for (const key of ['bsp_360dialog', 'bsp_twilio']) {
+          const en = await patchProvider(
+            new Request('http://localhost/api/whatsapp/providers', {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ provider_key: key, is_enabled: true }),
+            })
+          );
+          expect(en.status).toBe(200);
+        }
+
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('360dialog.io')) {
+            return new Response(JSON.stringify({ url: 'https://calls.businz.com/wh' }), { status: 200 });
+          }
+          if (url.includes('api.twilio.com')) {
+            return new Response(JSON.stringify({ status: 'active', friendly_name: 'Biz' }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch;
+
+        const r360 = await connectBsp(
+          new Request('http://localhost/api/whatsapp/providers/connect', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              provider_key: 'bsp_360dialog',
+              display_name: '360 Sales',
+              phone_number_id: '+919111122222',
+              access_token: 'D360_key_abc',
+            }),
+          })
+        );
+        expect(r360.status).toBe(201);
+
+        const rTw = await connectBsp(
+          new Request('http://localhost/api/whatsapp/providers/connect', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              provider_key: 'bsp_twilio',
+              display_name: 'Twilio Sales',
+              phone_number_id: '+14155238886',
+              account_sid: 'AC_TEST_1',
+              access_token: 'tw_secret_1',
+            }),
+          })
+        );
+        expect(rTw.status).toBe(201);
+
+        // Direct Meta VRM connection remains is_default = true and active
+        const { rows: cfgs } = await pool.query<{
+          id: string;
+          provider_key: string;
+          is_default: boolean;
+          is_active: boolean;
+        }>(
+          `SELECT id, provider_key, is_default, is_active FROM public.whatsapp_config WHERE account_id = $1`,
+          [accountId]
+        );
+        const vrm = cfgs.find((c) => c.id === vrmConfigId);
+        const d360 = cfgs.find((c) => c.provider_key === 'bsp_360dialog');
+        const tw = cfgs.find((c) => c.provider_key === 'bsp_twilio');
+        expect(vrm).toMatchObject({ provider_key: 'meta_cloud', is_default: true, is_active: true });
+        expect(d360).toMatchObject({ provider_key: 'bsp_360dialog', is_default: false, is_active: true });
+        expect(tw).toMatchObject({ provider_key: 'bsp_twilio', is_default: false, is_active: true });
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
   }
 );

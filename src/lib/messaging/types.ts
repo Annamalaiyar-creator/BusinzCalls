@@ -1,5 +1,7 @@
 export type ProviderKey =
   | 'meta_cloud'
+  | 'bsp_360dialog'
+  | 'bsp_twilio'
   | 'mock_qr'
   | 'whatsapp_web_manual'
   | 'assisted_onboarding'
@@ -11,6 +13,8 @@ export type UniversalConnectionMethod =
   | 'embedded_signup'
   | 'coexistence'
   | 'bsp'
+  | 'bsp_360dialog'
+  | 'bsp_twilio'
   | 'mock_qr'
   | 'whatsapp_web_manual';
 

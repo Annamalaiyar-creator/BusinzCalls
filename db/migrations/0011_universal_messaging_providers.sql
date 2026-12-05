@@ -32,6 +32,8 @@ BEGIN
         'embedded_signup',
         'coexistence',
         'bsp',
+        'bsp_360dialog',
+        'bsp_twilio',
         'mock_qr',
         'whatsapp_web_manual'
       )
@@ -93,7 +95,9 @@ VALUES
   (NULL, 'whatsapp_web_manual', true, '{"label":"Official WhatsApp Web (Manual Launch)"}'::jsonb),
   (NULL, 'assisted_onboarding', true, '{"label":"Assisted Personal WhatsApp Onboarding"}'::jsonb),
   (NULL, 'mock_qr', false, '{"label":"Isolated Mock QR Provider (Dev/Test Only)"}'::jsonb),
-  (NULL, 'bsp', false, '{"label":"Authorized Solution Provider (BSP)"}'::jsonb)
+  (NULL, 'bsp', false, '{"label":"Authorized Solution Provider (BSP)"}'::jsonb),
+  (NULL, 'bsp_360dialog', false, '{"label":"360dialog WhatsApp Cloud API (Optional)"}'::jsonb),
+  (NULL, 'bsp_twilio', false, '{"label":"Twilio WhatsApp API (Optional)"}'::jsonb)
 ON CONFLICT (provider_key) WHERE account_id IS NULL DO NOTHING;
 
 -- 3. QR Pairing Sessions (for capability-gated QR providers)

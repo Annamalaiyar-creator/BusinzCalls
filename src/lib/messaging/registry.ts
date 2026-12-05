@@ -81,6 +81,8 @@ const BUILTIN_DEFAULTS: Record<string, boolean> = {
   assisted_onboarding: true,
   mock_qr: false,
   bsp: false,
+  bsp_360dialog: false,
+  bsp_twilio: false,
 };
 
 export async function isProviderEnabledForWorkspace(params: {
