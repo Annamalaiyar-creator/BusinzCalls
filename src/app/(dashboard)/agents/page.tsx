@@ -42,22 +42,17 @@ export default function AgentsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="border-border from-primary/10 via-card to-card flex flex-col gap-3 rounded-2xl border bg-gradient-to-br p-6 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-4">
-          <div className="bg-primary/15 text-primary flex h-12 w-12 shrink-0 items-center justify-center rounded-xl">
-            <Bot className="h-6 w-6" />
-          </div>
-          <div>
-            <h1 className="text-foreground text-2xl font-semibold tracking-tight">
-              {t('title')}
-            </h1>
-            <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
-              {t('description')}
-            </p>
-          </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+            {t('title')}
+          </h1>
+          <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
+            {t('description')}
+          </p>
         </div>
-        <div className="text-muted-foreground flex items-center gap-2 text-xs">
-          <Sparkles className="text-primary h-4 w-4" />
+        <div className="text-muted-foreground flex items-center gap-1.5 text-xs">
+          <Sparkles className="text-primary h-3.5 w-3.5" />
           <span>Bring your own key · no per-seat fees</span>
         </div>
       </div>
