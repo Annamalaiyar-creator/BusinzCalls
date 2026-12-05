@@ -610,45 +610,74 @@ export function MultiAgentManager() {
             )}
 
             {section === 'model' && (
-              <>
-                <div className="space-y-1">
-                  <Label>AI Provider</Label>
-                  <Select value={presetId} onValueChange={(v) => v && handlePresetChange(v)}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PROVIDER_PRESETS.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">AI Provider</Label>
+                    <Select
+                      value={presetId}
+                      onValueChange={(v) => v && handlePresetChange(v)}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ??
+                            presetId}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PROVIDER_PRESETS.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Model</Label>
+                    <Input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="e.g. gpt-4o-mini"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <Label>Model</Label>
-                  <Input value={model} onChange={(e) => setModel(e.target.value)} />
-                </div>
+
                 {provider === 'openai_compatible' && (
-                  <div className="space-y-1">
-                    <Label>Base URL</Label>
-                    <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Base URL</Label>
+                    <Input
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="https://api.example.com/v1"
+                    />
                   </div>
                 )}
-                <div className="space-y-1">
-                  <Label>API Key (stored encrypted; never shown again)</Label>
+
+                <div className="border-border/80 bg-card-2/50 space-y-2 rounded-lg border p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-xs font-medium">API Key</Label>
+                    <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-medium">
+                      Encrypted at rest
+                    </span>
+                  </div>
                   <Input
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                     placeholder="sk-..."
                     autoComplete="off"
+                    className="bg-background"
                   />
+                  <p className="text-muted-foreground text-[11px]">
+                    Stored encrypted on the server and never shown again. Leave
+                    blank when editing to keep the current key.
+                  </p>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="space-y-1">
-                    <Label>Temperature</Label>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Temperature</Label>
                     <Input
                       type="number"
                       step="0.1"
@@ -657,9 +686,12 @@ export function MultiAgentManager() {
                       value={temperature}
                       onChange={(e) => setTemperature(Number(e.target.value))}
                     />
+                    <p className="text-muted-foreground text-[11px]">
+                      Creativity (0.0 – 2.0)
+                    </p>
                   </div>
-                  <div className="space-y-1">
-                    <Label>Max Tokens</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Max Tokens</Label>
                     <Input
                       type="number"
                       min="50"
@@ -667,9 +699,12 @@ export function MultiAgentManager() {
                       value={maxTokens}
                       onChange={(e) => setMaxTokens(Number(e.target.value))}
                     />
+                    <p className="text-muted-foreground text-[11px]">
+                      Max reply length
+                    </p>
                   </div>
-                  <div className="space-y-1">
-                    <Label>Context Turns</Label>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">Context Turns</Label>
                     <Input
                       type="number"
                       min="1"
@@ -677,9 +712,12 @@ export function MultiAgentManager() {
                       value={contextMsgs}
                       onChange={(e) => setContextMsgs(Number(e.target.value))}
                     />
+                    <p className="text-muted-foreground text-[11px]">
+                      Recent messages sent
+                    </p>
                   </div>
                 </div>
-              </>
+              </div>
             )}
 
             {section === 'instructions' && (
