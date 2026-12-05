@@ -27,7 +27,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -72,15 +71,15 @@ const PROVIDER_PRESETS: Array<{
   baseUrl: string | null;
   defaultModel: string;
 }> = [
-  { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: null, defaultModel: 'gpt-5.4-mini' },
-  { id: 'anthropic', label: 'Anthropic', provider: 'anthropic', baseUrl: null, defaultModel: 'claude-haiku-4-5-20251001' },
-  { id: 'groq', label: 'Groq', provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'llama-3.3-70b-versatile' },
-  { id: 'gemini', label: 'Google Gemini', provider: 'openai_compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash' },
-  { id: 'openrouter', label: 'OpenRouter', provider: 'openai_compatible', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openai/gpt-4o-mini' },
-  { id: 'mistral', label: 'Mistral', provider: 'openai_compatible', baseUrl: 'https://api.mistral.ai/v1', defaultModel: 'mistral-small-latest' },
-  { id: 'ollama', label: 'Ollama', provider: 'openai_compatible', baseUrl: 'http://localhost:11434/v1', defaultModel: 'llama3.2' },
-  { id: 'custom', label: 'Custom OpenAI-Compatible', provider: 'openai_compatible', baseUrl: '', defaultModel: 'model-id' },
-];
+    { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: null, defaultModel: 'gpt-5.4-mini' },
+    { id: 'anthropic', label: 'Anthropic', provider: 'anthropic', baseUrl: null, defaultModel: 'claude-haiku-4-5-20251001' },
+    { id: 'groq', label: 'Groq', provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'llama-3.3-70b-versatile' },
+    { id: 'gemini', label: 'Google Gemini', provider: 'openai_compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash' },
+    { id: 'openrouter', label: 'OpenRouter', provider: 'openai_compatible', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openai/gpt-4o-mini' },
+    { id: 'mistral', label: 'Mistral', provider: 'openai_compatible', baseUrl: 'https://api.mistral.ai/v1', defaultModel: 'mistral-small-latest' },
+    { id: 'ollama', label: 'Ollama', provider: 'openai_compatible', baseUrl: 'http://localhost:11434/v1', defaultModel: 'llama3.2' },
+    { id: 'custom', label: 'Custom OpenAI-Compatible', provider: 'openai_compatible', baseUrl: '', defaultModel: 'model-id' },
+  ];
 
 type EditorSection =
   | 'general'
@@ -474,11 +473,10 @@ export function MultiAgentManager() {
                           </span>
                         )}
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                            ag.is_active
-                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                              : 'bg-muted text-muted-foreground'
-                          }`}
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${ag.is_active
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-muted text-muted-foreground'
+                            }`}
                         >
                           {ag.is_active ? 'Active' : 'Inactive'}
                         </span>
@@ -576,11 +574,10 @@ export function MultiAgentManager() {
                   key={s.key}
                   type="button"
                   onClick={() => setSection(s.key)}
-                  className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                    section === s.key
-                      ? 'border-primary/30 bg-primary-soft text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
+                  className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${section === s.key
+                    ? 'border-primary/30 bg-primary-soft text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
                 >
                   {s.label}
                 </button>
@@ -588,17 +585,16 @@ export function MultiAgentManager() {
             </div>
 
             {/* Desktop left vertical rail */}
-            <nav className="border-border bg-card-2/60 hidden w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-3.5 sm:flex">
+            <nav className="border-border bg-card-2/60 hidden w-56 shrink-0 flex-col gap-0 overflow-y-auto border-r p-3 sm:flex">
               {SECTIONS.map((s) => (
                 <button
                   key={s.key}
                   type="button"
                   onClick={() => setSection(s.key)}
-                  className={`flex w-full items-center rounded-lg px-3 py-2 text-left text-[13px] transition-colors ${
-                    section === s.key
-                      ? 'bg-primary-soft text-primary font-medium'
-                      : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
-                  }`}
+                  className={`flex w-full items-center rounded-lg px-3 py-1.5 text-left text-[13px] transition-colors ${section === s.key
+                    ? 'bg-primary-soft text-primary font-medium'
+                    : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                    }`}
                 >
                   {s.label}
                 </button>
@@ -607,440 +603,439 @@ export function MultiAgentManager() {
 
             {/* Right content area */}
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-sm">
-            {section === 'general' && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {section === 'general' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Agent Name</Label>
+                      <Input
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Sales Assistant"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Department</Label>
+                      <Input
+                        value={department}
+                        onChange={(e) => setDepartment(e.target.value)}
+                        placeholder="Sales / Support"
+                      />
+                    </div>
+                  </div>
                   <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Agent Name</Label>
+                    <Label className="text-xs font-medium">Description</Label>
                     <Input
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Sales Assistant"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Handles product inquiries and quotations"
                     />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Department</Label>
-                    <Input
-                      value={department}
-                      onChange={(e) => setDepartment(e.target.value)}
-                      placeholder="Sales / Support"
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">Description</Label>
-                  <Input
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Handles product inquiries and quotations"
-                  />
-                </div>
-                <div className="border-border/80 bg-card-2/50 divide-border/70 divide-y rounded-lg border">
-                  <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                    <div>
-                      <p className="text-foreground text-xs font-medium">Active</p>
-                      <p className="text-muted-foreground text-[11px]">
-                        Allow this agent to handle assigned inbound conversations.
-                      </p>
+                  <div className="border-border/80 bg-card-2/50 divide-border/70 divide-y rounded-lg border">
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div>
+                        <p className="text-foreground text-xs font-medium">Active</p>
+                        <p className="text-muted-foreground text-[11px]">
+                          Allow this agent to handle assigned inbound conversations.
+                        </p>
+                      </div>
+                      <Switch checked={isActive} onCheckedChange={setIsActive} />
                     </div>
-                    <Switch checked={isActive} onCheckedChange={setIsActive} />
-                  </div>
-                  <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                    <div>
-                      <p className="text-foreground text-xs font-medium">
-                        Workspace Default Agent
-                      </p>
-                      <p className="text-muted-foreground text-[11px]">
-                        Fallback when no number, department, or employee override matches.
-                      </p>
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div>
+                        <p className="text-foreground text-xs font-medium">
+                          Workspace Default Agent
+                        </p>
+                        <p className="text-muted-foreground text-[11px]">
+                          Fallback when no number, department, or employee override matches.
+                        </p>
+                      </div>
+                      <Switch checked={isDefault} onCheckedChange={setIsDefault} />
                     </div>
-                    <Switch checked={isDefault} onCheckedChange={setIsDefault} />
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {section === 'model' && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">AI Provider</Label>
+              {section === 'model' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">AI Provider</Label>
+                      <Select
+                        value={presetId}
+                        onValueChange={(v) => v && handlePresetChange(v)}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ??
+                              presetId}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {PROVIDER_PRESETS.map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Model</Label>
+                      <Input
+                        value={model}
+                        onChange={(e) => setModel(e.target.value)}
+                        placeholder="e.g. gpt-4o-mini"
+                      />
+                    </div>
+                  </div>
+
+                  {provider === 'openai_compatible' && (
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Base URL</Label>
+                      <Input
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value)}
+                        placeholder="https://api.example.com/v1"
+                      />
+                    </div>
+                  )}
+
+                  <div className="border-border/80 bg-card-2/50 space-y-2 rounded-lg border p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-xs font-medium">API Key</Label>
+                      <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-medium">
+                        Encrypted at rest
+                      </span>
+                    </div>
+                    <Input
+                      type="password"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder="sk-..."
+                      autoComplete="off"
+                      className="bg-background"
+                    />
+                    <p className="text-muted-foreground text-[11px]">
+                      Stored encrypted on the server and never shown again. Leave
+                      blank when editing to keep the current key.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Temperature</Label>
+                      <Input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="2"
+                        value={temperature}
+                        onChange={(e) => setTemperature(Number(e.target.value))}
+                      />
+                      <p className="text-muted-foreground text-[11px]">
+                        Creativity (0.0 – 2.0)
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Max Tokens</Label>
+                      <Input
+                        type="number"
+                        min="50"
+                        max="4096"
+                        value={maxTokens}
+                        onChange={(e) => setMaxTokens(Number(e.target.value))}
+                      />
+                      <p className="text-muted-foreground text-[11px]">
+                        Max reply length
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">Context Turns</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        max="50"
+                        value={contextMsgs}
+                        onChange={(e) => setContextMsgs(Number(e.target.value))}
+                      />
+                      <p className="text-muted-foreground text-[11px]">
+                        Recent messages sent
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {section === 'instructions' && (
+                <>
+                  <div className="space-y-1">
+                    <Label>Language Setting</Label>
+                    <Input
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      placeholder="auto, English, Tamil"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>System Prompt</Label>
+                    <Textarea
+                      rows={6}
+                      value={systemPrompt}
+                      onChange={(e) => setSystemPrompt(e.target.value)}
+                      placeholder="Describe tone, company rules, and when to hand off..."
+                    />
+                  </div>
+                </>
+              )}
+
+              {section === 'knowledge' && (
+                <div className="space-y-2">
+                  <p className="text-muted-foreground text-xs">
+                    Select agent-specific knowledge documents. Shared workspace documents remain
+                    accessible unless marked private.
+                  </p>
+                  {docs.length === 0 ? (
+                    <p className="text-muted-foreground text-xs">No knowledge documents uploaded.</p>
+                  ) : (
+                    <div className="max-h-52 space-y-1.5 overflow-y-auto">
+                      {docs.map((d) => (
+                        <label
+                          key={d.id}
+                          className="border-border flex cursor-pointer items-center gap-2 rounded border px-3 py-2 text-xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedDocs.includes(d.id)}
+                            onChange={() =>
+                              setSelectedDocs((prev) =>
+                                prev.includes(d.id)
+                                  ? prev.filter((x) => x !== d.id)
+                                  : [...prev, d.id]
+                              )
+                            }
+                          />
+                          <span>{d.title}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {section === 'assignments' && (
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <Label>Assigned WhatsApp Numbers</Label>
+                    <div className="max-h-32 space-y-1 overflow-y-auto">
+                      {waAccounts.map((w) => (
+                        <label
+                          key={w.id}
+                          className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={assignedWaIds.includes(w.id)}
+                            onChange={() =>
+                              setAssignedWaIds((prev) =>
+                                prev.includes(w.id)
+                                  ? prev.filter((x) => x !== w.id)
+                                  : [...prev, w.id]
+                              )
+                            }
+                          />
+                          <span>{formatWhatsAppConnectionLabel(w)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label>Assigned Employees</Label>
+                    <div className="max-h-32 space-y-1 overflow-y-auto">
+                      {members.map((m) => (
+                        <label
+                          key={m.user_id}
+                          className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={assignedEmployeeIds.includes(m.user_id)}
+                            onChange={() =>
+                              setAssignedEmployeeIds((prev) =>
+                                prev.includes(m.user_id)
+                                  ? prev.filter((x) => x !== m.user_id)
+                                  : [...prev, m.user_id]
+                              )
+                            }
+                          />
+                          <span>{memberLabel(m)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label>Assigned Department</Label>
+                    <Input
+                      value={assignedDept}
+                      onChange={(e) => setAssignedDept(e.target.value)}
+                      placeholder="e.g. sales"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {section === 'automation' && (
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <Label>Reply Mode</Label>
                     <Select
-                      value={presetId}
-                      onValueChange={(v) => v && handlePresetChange(v)}
+                      value={replyMode}
+                      onValueChange={(v) => setReplyMode(v as MultiAgentReplyMode)}
                     >
-                      <SelectTrigger className="w-full">
-                        <SelectValue>
-                          {PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ??
-                            presetId}
-                        </SelectValue>
+                      <SelectTrigger>
+                        <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {PROVIDER_PRESETS.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.label}
+                        <SelectItem value="disabled">Disabled (No AI response)</SelectItem>
+                        <SelectItem value="test">Test (Approved numbers only)</SelectItem>
+                        <SelectItem value="draft">Draft Only (Requires employee approval)</SelectItem>
+                        <SelectItem value="live">Auto Reply (Live eligible messages)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {replyMode === 'test' && (
+                    <div className="space-y-1">
+                      <Label>Approved Test Numbers (comma-separated E.164)</Label>
+                      <Input
+                        value={testNumbersRaw}
+                        onChange={(e) => setTestNumbersRaw(e.target.value)}
+                        placeholder="+919876543210"
+                      />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <Label>Enforce Working Hours</Label>
+                    <Switch
+                      checked={workingHoursEnabled}
+                      onCheckedChange={setWorkingHoursEnabled}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Human Handover Keywords</Label>
+                    <Input
+                      value={handoverKeywordsRaw}
+                      onChange={(e) => setHandoverKeywordsRaw(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Fallback Human Agent</Label>
+                    <Select value={handoffAgentId} onValueChange={(v) => v && setHandoffAgentId(v)}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Unassigned queue</SelectItem>
+                        {members.map((m) => (
+                          <SelectItem key={m.user_id} value={m.user_id}>
+                            {memberLabel(m)}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Model</Label>
-                    <Input
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="e.g. gpt-4o-mini"
-                    />
-                  </div>
                 </div>
+              )}
 
-                {provider === 'openai_compatible' && (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Base URL</Label>
-                    <Input
-                      value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value)}
-                      placeholder="https://api.example.com/v1"
-                    />
-                  </div>
-                )}
-
-                <div className="border-border/80 bg-card-2/50 space-y-2 rounded-lg border p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label className="text-xs font-medium">API Key</Label>
-                    <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-medium">
-                      Encrypted at rest
-                    </span>
-                  </div>
-                  <Input
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="sk-..."
-                    autoComplete="off"
-                    className="bg-background"
-                  />
-                  <p className="text-muted-foreground text-[11px]">
-                    Stored encrypted on the server and never shown again. Leave
-                    blank when editing to keep the current key.
+              {section === 'integrations' && (
+                <div className="space-y-2">
+                  <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    CRM write actions remain disabled until a real CRM connector is authorized.
                   </p>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Temperature</Label>
-                    <Input
-                      type="number"
-                      step="0.1"
-                      min="0"
-                      max="2"
-                      value={temperature}
-                      onChange={(e) => setTemperature(Number(e.target.value))}
-                    />
-                    <p className="text-muted-foreground text-[11px]">
-                      Creativity (0.0 – 2.0)
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Max Tokens</Label>
-                    <Input
-                      type="number"
-                      min="50"
-                      max="4096"
-                      value={maxTokens}
-                      onChange={(e) => setMaxTokens(Number(e.target.value))}
-                    />
-                    <p className="text-muted-foreground text-[11px]">
-                      Max reply length
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Context Turns</Label>
-                    <Input
-                      type="number"
-                      min="1"
-                      max="50"
-                      value={contextMsgs}
-                      onChange={(e) => setContextMsgs(Number(e.target.value))}
-                    />
-                    <p className="text-muted-foreground text-[11px]">
-                      Recent messages sent
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {section === 'instructions' && (
-              <>
-                <div className="space-y-1">
-                  <Label>Language Setting</Label>
-                  <Input
-                    value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
-                    placeholder="auto, English, Tamil"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>System Prompt</Label>
-                  <Textarea
-                    rows={6}
-                    value={systemPrompt}
-                    onChange={(e) => setSystemPrompt(e.target.value)}
-                    placeholder="Describe tone, company rules, and when to hand off..."
-                  />
-                </div>
-              </>
-            )}
-
-            {section === 'knowledge' && (
-              <div className="space-y-2">
-                <p className="text-muted-foreground text-xs">
-                  Select agent-specific knowledge documents. Shared workspace documents remain
-                  accessible unless marked private.
-                </p>
-                {docs.length === 0 ? (
-                  <p className="text-muted-foreground text-xs">No knowledge documents uploaded.</p>
-                ) : (
-                  <div className="max-h-52 space-y-1.5 overflow-y-auto">
-                    {docs.map((d) => (
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                    {crmTools.map((tool) => (
                       <label
-                        key={d.id}
-                        className="border-border flex cursor-pointer items-center gap-2 rounded border px-3 py-2 text-xs"
+                        key={tool.key}
+                        className="border-border flex cursor-pointer items-start gap-2 rounded border px-3 py-2 text-xs"
                       >
                         <input
                           type="checkbox"
-                          checked={selectedDocs.includes(d.id)}
+                          checked={crmFlags[tool.key] === true}
                           onChange={() =>
-                            setSelectedDocs((prev) =>
-                              prev.includes(d.id)
-                                ? prev.filter((x) => x !== d.id)
-                                : [...prev, d.id]
-                            )
+                            setCrmFlags((prev) => ({
+                              ...prev,
+                              [tool.key]: !prev[tool.key],
+                            }))
                           }
                         />
-                        <span>{d.title}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {section === 'assignments' && (
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <Label>Assigned WhatsApp Numbers</Label>
-                  <div className="max-h-32 space-y-1 overflow-y-auto">
-                    {waAccounts.map((w) => (
-                      <label
-                        key={w.id}
-                        className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={assignedWaIds.includes(w.id)}
-                          onChange={() =>
-                            setAssignedWaIds((prev) =>
-                              prev.includes(w.id)
-                                ? prev.filter((x) => x !== w.id)
-                                : [...prev, w.id]
-                            )
-                          }
-                        />
-                        <span>{formatWhatsAppConnectionLabel(w)}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <Label>Assigned Employees</Label>
-                  <div className="max-h-32 space-y-1 overflow-y-auto">
-                    {members.map((m) => (
-                      <label
-                        key={m.user_id}
-                        className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={assignedEmployeeIds.includes(m.user_id)}
-                          onChange={() =>
-                            setAssignedEmployeeIds((prev) =>
-                              prev.includes(m.user_id)
-                                ? prev.filter((x) => x !== m.user_id)
-                                : [...prev, m.user_id]
-                            )
-                          }
-                        />
-                        <span>{memberLabel(m)}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <Label>Assigned Department</Label>
-                  <Input
-                    value={assignedDept}
-                    onChange={(e) => setAssignedDept(e.target.value)}
-                    placeholder="e.g. sales"
-                  />
-                </div>
-              </div>
-            )}
-
-            {section === 'automation' && (
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <Label>Reply Mode</Label>
-                  <Select
-                    value={replyMode}
-                    onValueChange={(v) => setReplyMode(v as MultiAgentReplyMode)}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="disabled">Disabled (No AI response)</SelectItem>
-                      <SelectItem value="test">Test (Approved numbers only)</SelectItem>
-                      <SelectItem value="draft">Draft Only (Requires employee approval)</SelectItem>
-                      <SelectItem value="live">Auto Reply (Live eligible messages)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                {replyMode === 'test' && (
-                  <div className="space-y-1">
-                    <Label>Approved Test Numbers (comma-separated E.164)</Label>
-                    <Input
-                      value={testNumbersRaw}
-                      onChange={(e) => setTestNumbersRaw(e.target.value)}
-                      placeholder="+919876543210"
-                    />
-                  </div>
-                )}
-                <div className="flex items-center justify-between">
-                  <Label>Enforce Working Hours</Label>
-                  <Switch
-                    checked={workingHoursEnabled}
-                    onCheckedChange={setWorkingHoursEnabled}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Human Handover Keywords</Label>
-                  <Input
-                    value={handoverKeywordsRaw}
-                    onChange={(e) => setHandoverKeywordsRaw(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Fallback Human Agent</Label>
-                  <Select value={handoffAgentId} onValueChange={(v) => v && setHandoffAgentId(v)}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Unassigned queue</SelectItem>
-                      {members.map((m) => (
-                        <SelectItem key={m.user_id} value={m.user_id}>
-                          {memberLabel(m)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            )}
-
-            {section === 'integrations' && (
-              <div className="space-y-2">
-                <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  CRM write actions remain disabled until a real CRM connector is authorized.
-                </p>
-                <div className="max-h-56 space-y-1.5 overflow-y-auto">
-                  {crmTools.map((tool) => (
-                    <label
-                      key={tool.key}
-                      className="border-border flex cursor-pointer items-start gap-2 rounded border px-3 py-2 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={crmFlags[tool.key] === true}
-                        onChange={() =>
-                          setCrmFlags((prev) => ({
-                            ...prev,
-                            [tool.key]: !prev[tool.key],
-                          }))
-                        }
-                      />
-                      <div>
-                        <div className="font-medium">
-                          {tool.label} ({tool.access})
+                        <div>
+                          <div className="font-medium">
+                            {tool.label} ({tool.access})
+                          </div>
+                          <div className="text-muted-foreground text-[11px]">
+                            {tool.description}
+                          </div>
                         </div>
-                        <div className="text-muted-foreground text-[11px]">
-                          {tool.description}
-                        </div>
-                      </div>
-                    </label>
-                  ))}
+                      </label>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {section === 'test' && (
-              <div className="space-y-3">
-                <p className="text-muted-foreground text-xs">
-                  Simulation only — testing never sends WhatsApp messages or modifies CRM data.
-                </p>
-                {!editingId ? (
-                  <p className="text-xs text-amber-600">
-                    Save this agent first to run a live provider simulation.
+              {section === 'test' && (
+                <div className="space-y-3">
+                  <p className="text-muted-foreground text-xs">
+                    Simulation only — testing never sends WhatsApp messages or modifies CRM data.
                   </p>
-                ) : (
-                  <>
-                    <div className="flex gap-2">
-                      <Input
-                        value={testMsg}
-                        onChange={(e) => setTestMsg(e.target.value)}
-                        placeholder="Enter a sample customer message..."
-                      />
-                      <Button type="button" disabled={testing} onClick={handleRunTest}>
-                        {testing && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                        Simulate
-                      </Button>
-                    </div>
-                    {testResult && (
-                      <div className="border-border bg-muted/30 space-y-2 rounded border p-3 text-xs">
-                        <div>
-                          <strong>Simulated Reply:</strong> {testResult.reply || '(Handover triggered)'}
-                        </div>
-                        <div>
-                          <strong>Handover:</strong> {testResult.handoff ? 'Yes' : 'No'} ·{' '}
-                          <strong>Knowledge chunks:</strong> {testResult.referencedKnowledge.length} ·{' '}
-                          <strong>Time:</strong> {testResult.responseTimeMs}ms
-                          {testResult.usage && ` · Tokens: ${testResult.usage.totalTokens}`}
-                        </div>
+                  {!editingId ? (
+                    <p className="text-xs text-amber-600">
+                      Save this agent first to run a live provider simulation.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex gap-2">
+                        <Input
+                          value={testMsg}
+                          onChange={(e) => setTestMsg(e.target.value)}
+                          placeholder="Enter a sample customer message..."
+                        />
+                        <Button type="button" disabled={testing} onClick={handleRunTest}>
+                          {testing && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                          Simulate
+                        </Button>
                       </div>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
+                      {testResult && (
+                        <div className="border-border bg-muted/30 space-y-2 rounded border p-3 text-xs">
+                          <div>
+                            <strong>Simulated Reply:</strong> {testResult.reply || '(Handover triggered)'}
+                          </div>
+                          <div>
+                            <strong>Handover:</strong> {testResult.handoff ? 'Yes' : 'No'} ·{' '}
+                            <strong>Knowledge chunks:</strong> {testResult.referencedKnowledge.length} ·{' '}
+                            <strong>Time:</strong> {testResult.responseTimeMs}ms
+                            {testResult.usage && ` · Tokens: ${testResult.usage.totalTokens}`}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            <div className="border-border/70 mt-4 flex items-center justify-end gap-2 border-t pt-4">
+              <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
+                Close
+              </Button>
+              {isAdmin && (
+                <Button type="button" disabled={saving} onClick={handleSave}>
+                  {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Save Agent
+                </Button>
+              )}
+            </div>
             </div>
           </div>
-
-          <DialogFooter className="border-border bg-card-2/50 shrink-0 border-t px-5 py-2.5">
-            <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
-              Close
-            </Button>
-            {isAdmin && (
-              <Button type="button" disabled={saving} onClick={handleSave}>
-                {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-                Save Agent
-              </Button>
-            )}
-          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
