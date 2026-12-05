@@ -247,7 +247,7 @@ export function SettingsOverview({
       </div>
 
       {/* Every section, with what it's for and where it stands. */}
-      {RAIL_GROUPS.filter(({ group }) => group !== 'top').map(({ group }) => (
+      {RAIL_GROUPS.map(({ group }) => (
         <div key={group}>
           <h3 className="text-foreground mb-3 text-sm font-semibold">
             {tGroups(group)}

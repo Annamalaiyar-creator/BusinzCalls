@@ -3,7 +3,6 @@ import {
   FileText,
   Inbox,
   KeyRound,
-  LayoutGrid,
   Palette,
   PlugZap,
   Shield,
@@ -23,7 +22,6 @@ import {
  * just map the old values onto the new sections.
  */
 export const SETTINGS_SECTIONS = [
-  'overview',
   'profile',
   'security',
   'appearance',
@@ -39,23 +37,17 @@ export const SETTINGS_SECTIONS = [
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-export const DEFAULT_SECTION: SettingsSection = 'overview';
+export const DEFAULT_SECTION: SettingsSection = 'profile';
 
 /** Rail grouping. `adminOnly` items are hidden for non-admins. */
 export interface SectionMeta {
   id: SettingsSection;
   label: string;
   icon: LucideIcon;
-  group: 'top' | 'account' | 'workspace';
+  group: 'account' | 'workspace';
 }
 
 export const SECTION_META: Record<SettingsSection, SectionMeta> = {
-  overview: {
-    id: 'overview',
-    label: 'Overview',
-    icon: LayoutGrid,
-    group: 'top',
-  },
   profile: {
     id: 'profile',
     label: 'Your profile',
@@ -118,7 +110,6 @@ export const RAIL_GROUPS: {
   label: string | null;
   group: SectionMeta['group'];
 }[] = [
-  { label: null, group: 'top' },
   { label: 'Account', group: 'account' },
   { label: 'Workspace', group: 'workspace' },
 ];

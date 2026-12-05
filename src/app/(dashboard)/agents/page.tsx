@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Bot, Mic, Sparkles, Settings2, BarChart3 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -18,101 +18,70 @@ export default function AgentsPage() {
   const t = useTranslations('Agents');
   const { accountRole } = useAuth();
   const canViewUsage = accountRole ? canEditSettings(accountRole) : false;
-  const [tab, setTab] = useState<Tab>('playground');
-  const [decided, setDecided] = useState(false);
-
-  // Land first-time users on Setup, returning users on the Playground.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch('/api/ai/config');
-        const data = await res.json().catch(() => ({}));
-        if (!cancelled) setTab(data?.configured ? 'playground' : 'setup');
-      } catch {
-        if (!cancelled) setTab('setup');
-      } finally {
-        if (!cancelled) setDecided(true);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const [tab, setTab] = useState<Tab>('agents');
 
   return (
-    <div className="space-y-6">
-      <div className="border-border from-primary/10 via-card to-card flex flex-col gap-3 rounded-2xl border bg-gradient-to-br p-6 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-4">
-          <div className="bg-primary/15 text-primary flex h-12 w-12 shrink-0 items-center justify-center rounded-xl">
-            <Bot className="h-6 w-6" />
-          </div>
-          <div>
-            <h1 className="text-foreground text-2xl font-semibold tracking-tight">
-              {t('title')}
-            </h1>
-            <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
-              {t('description')}
-            </p>
-          </div>
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+            {t('title')}
+          </h1>
+          <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
+            {t('description')}
+          </p>
         </div>
-        <div className="text-muted-foreground flex items-center gap-2 text-xs">
-          <Sparkles className="text-primary h-4 w-4" />
+        <div className="border-border bg-card-2 text-muted-foreground inline-flex items-center gap-1.5 self-start rounded-full border px-3 py-1 text-xs font-medium sm:self-auto">
+          <Sparkles className="text-primary h-3.5 w-3.5" />
           <span>Bring your own key · no per-seat fees</span>
         </div>
       </div>
 
-      {decided && (
-        <Tabs
-          value={tab}
-          onValueChange={(v) => setTab(v as Tab)}
-          className="mt-2"
-        >
-          <div className="[scrollbar-width:none] overflow-x-auto">
-            <TabsList>
-              <TabsTrigger value="agents">
-                <Bot className="mr-1.5 h-4 w-4" /> AI Agents
+      <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
+        <div className="[scrollbar-width:none] overflow-x-auto">
+          <TabsList className="bg-muted/70 border-border/70 border p-1">
+            <TabsTrigger value="agents">
+              <Bot className="mr-1.5 h-3.5 w-3.5" /> AI Agents
+            </TabsTrigger>
+            <TabsTrigger value="playground">
+              <Sparkles className="mr-1.5 h-3.5 w-3.5" /> {t('tabPlayground')}
+            </TabsTrigger>
+            <TabsTrigger value="voice">
+              <Mic className="mr-1.5 h-3.5 w-3.5" /> {t('tabVoice')}
+            </TabsTrigger>
+            <TabsTrigger value="setup">
+              <Settings2 className="mr-1.5 h-3.5 w-3.5" /> {t('tabSetup')}
+            </TabsTrigger>
+            {canViewUsage && (
+              <TabsTrigger value="usage">
+                <BarChart3 className="mr-1.5 h-3.5 w-3.5" /> {t('tabUsage')}
               </TabsTrigger>
-              <TabsTrigger value="playground">
-                <Sparkles className="mr-1.5 h-4 w-4" /> {t('tabPlayground')}
-              </TabsTrigger>
-              <TabsTrigger value="voice">
-                <Mic className="mr-1.5 h-4 w-4" /> {t('tabVoice')}
-              </TabsTrigger>
-              <TabsTrigger value="setup">
-                <Settings2 className="mr-1.5 h-4 w-4" /> {t('tabSetup')}
-              </TabsTrigger>
-              {canViewUsage && (
-                <TabsTrigger value="usage">
-                  <BarChart3 className="mr-1.5 h-4 w-4" /> {t('tabUsage')}
-                </TabsTrigger>
-              )}
-            </TabsList>
-          </div>
+            )}
+          </TabsList>
+        </div>
 
-          <TabsContent value="agents" className="mt-4">
-            <MultiAgentManager />
+        <TabsContent value="agents" className="mt-5">
+          <MultiAgentManager />
+        </TabsContent>
+
+        <TabsContent value="playground" className="mt-5">
+          <AiPlayground onGoToSetup={() => setTab('setup')} />
+        </TabsContent>
+
+        <TabsContent value="voice" className="mt-5">
+          <VoiceTest />
+        </TabsContent>
+
+        <TabsContent value="setup" className="mt-5">
+          <AiConfig />
+        </TabsContent>
+
+        {canViewUsage && (
+          <TabsContent value="usage" className="mt-5">
+            <AiUsageCard />
           </TabsContent>
-
-          <TabsContent value="playground" className="mt-4">
-            <AiPlayground onGoToSetup={() => setTab('setup')} />
-          </TabsContent>
-
-          <TabsContent value="voice" className="mt-4">
-            <VoiceTest />
-          </TabsContent>
-
-          <TabsContent value="setup" className="mt-4">
-            <AiConfig />
-          </TabsContent>
-
-          {canViewUsage && (
-            <TabsContent value="usage" className="mt-4">
-              <AiUsageCard />
-            </TabsContent>
-          )}
-        </Tabs>
-      )}
+        )}
+      </Tabs>
     </div>
   );
 }
