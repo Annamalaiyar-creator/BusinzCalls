@@ -557,7 +557,7 @@ export function MultiAgentManager() {
       </Card>
 
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className="flex max-h-[90vh] w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:min-h-[560px] sm:max-w-4xl">
+        <DialogContent className="flex max-h-[90vh] w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
           <DialogHeader className="border-border shrink-0 border-b px-6 py-4">
             <DialogTitle className="text-base font-semibold">
               {editingId ? `Edit Agent: ${name}` : 'Create AI Agent'}
@@ -1030,7 +1030,7 @@ export function MultiAgentManager() {
             </div>
           </div>
 
-          <DialogFooter className="border-border bg-card-2/50 shrink-0 border-t px-6 py-3.5">
+          <DialogFooter className="border-border bg-card-2/50 shrink-0 justify-center border-t px-6 py-3.5 sm:justify-center">
             <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
               Close
             </Button>
