@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { withTenantTransaction } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { evaluateAutomationRulesForInboundEvent } from './automation-rules';
 
 export function verifyHmacSignature(
   rawBody: string,
@@ -27,7 +28,15 @@ export async function processInboundIntegrationWebhook(params: {
   rawBody: string;
   signatureHeader: string | null;
   authHeader: string | null;
+  timestampHeader?: string | null;
 }): Promise<{ ok: boolean; status: number; duplicate?: boolean; error?: string }> {
+  if (params.timestampHeader) {
+    const ts = Number(params.timestampHeader);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > 300) {
+      return { ok: false, status: 401, error: 'Expired webhook timestamp' };
+    }
+  }
   // Look up owning account_id safely without exposing cross-tenant info
   const { query } = await import('@/lib/db/pool');
   const { rows: lookupRows } = await query<{
@@ -101,7 +110,7 @@ export async function processInboundIntegrationWebhook(params: {
     (typeof payload.type === 'string' && payload.type.trim()) ||
     'unknown';
 
-  return withTenantTransaction({ accountId: integration.account_id }, async (client) => {
+  const txResult = await withTenantTransaction({ accountId: integration.account_id }, async (client) => {
     const { rows } = await client.query<{ id: string }>(
       `INSERT INTO public.integration_inbound_events (
          account_id, integration_id, external_event_id, event_type, payload, status
@@ -118,8 +127,21 @@ export async function processInboundIntegrationWebhook(params: {
     );
 
     if (rows.length === 0) {
-      return { ok: true, status: 200, duplicate: true };
+      return { ok: true, status: 200, duplicate: true, eventRowId: null as string | null };
     }
-    return { ok: true, status: 200, duplicate: false };
+    return { ok: true, status: 200, duplicate: false, eventRowId: rows[0].id };
   });
+
+  if (txResult.ok && !txResult.duplicate && txResult.eventRowId) {
+    await evaluateAutomationRulesForInboundEvent({
+      accountId: integration.account_id,
+      integrationId: integration.id,
+      inboundEventId: txResult.eventRowId,
+      externalEventId,
+      eventType,
+      payload,
+    });
+  }
+
+  return { ok: txResult.ok, status: txResult.status, duplicate: txResult.duplicate };
 }

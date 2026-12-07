@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { WebhookAutomationPanel } from '@/components/integrations/webhook-automation-panel';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 import { Button } from '@/components/ui/button';
@@ -961,7 +962,9 @@ export default function IntegrationsPage() {
       )}
 
       {tab === 'webhooks' && (
-        <div className="border-border bg-card space-y-4 rounded-xl border p-5">
+        <div className="space-y-4">
+          <WebhookAutomationPanel integrations={integrations} />
+          <div className="border-border bg-card space-y-4 rounded-xl border p-5">
           <div>
             <h3 className="text-foreground text-sm font-semibold">
               Webhook Event Registry
@@ -980,6 +983,7 @@ export default function IntegrationsPage() {
               </div>
             ))}
           </div>
+        </div>
         </div>
       )}
 

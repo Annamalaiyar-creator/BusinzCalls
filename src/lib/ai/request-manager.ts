@@ -19,10 +19,62 @@ const DEFAULT_ORG_RPM = 30;
 const DEFAULT_ORG_TPM = 8000;
 const DEFAULT_WORKSPACE_RPM = 20;
 
-export function deriveOrgQuotaKey(provider: string, baseUrl?: string | null, apiKey?: string): string {
+export function deriveOrgQuotaKey(
+  provider: string,
+  baseUrl?: string | null,
+  apiKey?: string,
+  explicitQuotaGroup?: string | null
+): string {
+  if (explicitQuotaGroup && explicitQuotaGroup.trim()) {
+    return `${provider}:group:${explicitQuotaGroup.trim()}`;
+  }
   const host = baseUrl ? (() => { try { return new URL(baseUrl).host; } catch { return provider; } })() : provider;
   const keyTag = apiKey ? crypto.createHash('sha256').update(apiKey.slice(0, 12)).digest('hex').slice(0, 8) : 'default';
   return `${provider}:${host}:${keyTag}`;
+}
+
+export async function cancelAiQueueForConversation(accountId: string, idempotencyPrefix: string): Promise<number> {
+  try {
+    const res = await query(
+      `UPDATE public.ai_request_queue
+       SET status = 'cancelled', updated_at = NOW()
+       WHERE account_id = $1 AND status IN ('queued','claimed') AND idempotency_key LIKE $2`,
+      [accountId, `${idempotencyPrefix}%`]
+    );
+    return res.rowCount ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function processAiQueueBatch(
+  workerId: string,
+  executor: (job: { id: string; account_id: string }) => Promise<{ ok: boolean; actualTokens?: number; errorCode?: string }>,
+  limit = 10
+): Promise<number> {
+  let processed = 0;
+  for (let i = 0; i < limit; i++) {
+    const job = await claimNextQueuedAiJob(workerId);
+    if (!job) break;
+    try {
+      const outcome = await executor(job);
+      await query(
+        `UPDATE public.ai_request_queue
+         SET status = $2, actual_tokens = $3, error_code = $4, completed_at = NOW(), updated_at = NOW()
+         WHERE id = $1`,
+        [job.id, outcome.ok ? 'completed' : 'failed', outcome.actualTokens ?? null, outcome.errorCode ?? null]
+      );
+    } catch (err) {
+      await query(
+        `UPDATE public.ai_request_queue
+         SET status = 'failed', error_code = $2, updated_at = NOW()
+         WHERE id = $1`,
+        [job.id, err instanceof Error ? err.message.slice(0, 80) : 'worker_error']
+      );
+    }
+    processed++;
+  }
+  return processed;
 }
 
 export async function reclaimExpiredAiQueueLeases(): Promise<number> {

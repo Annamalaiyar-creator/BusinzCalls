@@ -11,12 +11,14 @@ export async function POST(
     request.headers.get('x-webhook-signature') ??
     request.headers.get('x-hub-signature-256');
   const authHeader = request.headers.get('authorization');
+  const timestampHeader = request.headers.get('x-webhook-timestamp');
 
   const res = await processInboundIntegrationWebhook({
     integrationId,
     rawBody,
     signatureHeader,
     authHeader,
+    timestampHeader,
   });
 
   if (!res.ok) {
