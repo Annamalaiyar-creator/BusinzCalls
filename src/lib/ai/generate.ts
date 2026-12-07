@@ -9,12 +9,14 @@ import {
   type ToolDefinition,
 } from './types';
 import { HANDOFF_SENTINEL, aiRequestTimeoutMs } from './defaults';
+import { withProviderRateLimitAndRetry } from './rate-limiter';
 import { generateOpenAi } from './providers/openai';
 import { generateOpenAiCompatible } from './providers/openai-compatible';
 import { generateAnthropic } from './providers/anthropic';
 
 export interface GenerateArgs {
   config: AiConfig;
+  accountId?: string;
   /** Fully-built system prompt (see `buildSystemPrompt`). */
   systemPrompt: string;
   /** Recent conversation turns, oldest first. */
@@ -46,23 +48,27 @@ export async function generateReply(
     parallelToolCalls,
   };
 
-  let result: ProviderResult;
-  switch (config.provider) {
-    case 'openai':
-      result = await generateOpenAi(providerArgs);
-      break;
-    case 'openai_compatible':
-      result = await generateOpenAiCompatible(providerArgs);
-      break;
-    case 'anthropic':
-      result = await generateAnthropic(providerArgs);
-      break;
-    default:
-      throw new AiError(`Unsupported AI provider: ${config.provider}`, {
-        code: 'unsupported_provider',
-        status: 400,
-      });
-  }
+  const runProvider = (): Promise<ProviderResult> => {
+    switch (config.provider) {
+      case 'openai':
+        return generateOpenAi(providerArgs);
+      case 'openai_compatible':
+        return generateOpenAiCompatible(providerArgs);
+      case 'anthropic':
+        return generateAnthropic(providerArgs);
+      default:
+        throw new AiError(`Unsupported AI provider: ${config.provider}`, {
+          code: 'unsupported_provider',
+          status: 400,
+        });
+    }
+  };
+
+  const result = await withProviderRateLimitAndRetry({
+    accountId: args.accountId,
+    provider: config.provider,
+    fn: runProvider,
+  });
 
   return parseGeneration(result.text, result.usage, result.toolCalls);
 }

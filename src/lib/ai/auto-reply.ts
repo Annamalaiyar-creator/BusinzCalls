@@ -4,6 +4,8 @@ import { buildConversationContext } from './context';
 import { retrieveKnowledge } from './knowledge';
 import { generateReply } from './generate';
 import { generateReplyWithAuthorizedTools } from './tool-runner';
+import { loadConversationSalesContext } from './sales-context';
+import { processLeadAutomationForConversation } from '@/lib/leads/automation-service';
 import { buildSystemPrompt } from './defaults';
 import { buildHandoffSummary } from './handoff';
 import { logAiUsage } from './usage';
@@ -482,6 +484,32 @@ export async function dispatchInboundToAiReply(
       model: config.model,
       usage: usage ?? null,
     });
+
+    void (async () => {
+      try {
+        if (process.env.VITEST) return;
+        const [salesContext, contactRes] = await Promise.all([
+          loadConversationSalesContext(accountId, conversationId),
+          query<{ name: string | null; phone: string | null; email: string | null }>(
+            `SELECT name, phone, email FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
+            [contactId, accountId]
+          ),
+        ]);
+        const contactRow = contactRes.rows[0] ?? null;
+        await processLeadAutomationForConversation({
+          accountId,
+          conversationId,
+          agentId: resolvedAgent?.id ?? null,
+          contactName: contactRow?.name ?? null,
+          contactPhone: contactRow?.phone ?? null,
+          contactEmail: contactRow?.email ?? null,
+          messages,
+          salesContext,
+        });
+      } catch (leadErr) {
+        console.error('[auto-reply] Lead automation error (non-blocking):', leadErr);
+      }
+    })();
 
     const responseTimeMs = Date.now() - startedAt;
 

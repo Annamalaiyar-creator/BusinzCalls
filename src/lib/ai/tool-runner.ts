@@ -1,6 +1,11 @@
 import { withTenantTransaction } from '@/lib/db/pool';
 import { generateReply } from '@/lib/ai/generate';
 import { executeIntegrationTool } from '@/lib/integrations/tool-executor';
+import {
+  formatSalesContextForPrompt,
+  loadConversationSalesContext,
+  upsertConversationSalesContext,
+} from '@/lib/ai/sales-context';
 import type {
   AiConfig,
   AiUsage,
@@ -123,6 +128,7 @@ export function computeDeterministicGstQuote(params: {
   unitPrice: number;
   gstRate: number | null | undefined;
   quantity: number;
+  priceIncludesGst?: boolean;
 }): {
   quantity: number;
   unitPrice: number;
@@ -130,9 +136,9 @@ export function computeDeterministicGstQuote(params: {
   subtotal: number;
   gstAmount: number;
   total: number;
-  pricingBasis: 'gst_exclusive';
+  pricingBasis: 'gst_exclusive' | 'gst_inclusive';
 } | null {
-  const { unitPrice, gstRate, quantity } = params;
+  const { unitPrice, gstRate, quantity, priceIncludesGst = false } = params;
   if (
     !Number.isFinite(unitPrice) ||
     unitPrice <= 0 ||
@@ -148,6 +154,20 @@ export function computeDeterministicGstQuote(params: {
   // Decimal-safe integer paise arithmetic
   const unitPaise = Math.round(unitPrice * 100);
   const qty = Math.floor(quantity);
+  if (priceIncludesGst) {
+    const totalPaise = unitPaise * qty;
+    const subtotalPaise = Math.round((totalPaise * 100) / (100 + gstRate));
+    const gstPaise = totalPaise - subtotalPaise;
+    return {
+      quantity: qty,
+      unitPrice: unitPaise / 100,
+      gstRate,
+      subtotal: subtotalPaise / 100,
+      gstAmount: gstPaise / 100,
+      total: totalPaise / 100,
+      pricingBasis: 'gst_inclusive',
+    };
+  }
   const subtotalPaise = unitPaise * qty;
   const gstPaise = Math.round((subtotalPaise * gstRate) / 100);
   const totalPaise = subtotalPaise + gstPaise;
@@ -175,36 +195,97 @@ function extractRequestedQuantity(messages: ToolChatMessage[]): number | null {
   return null;
 }
 
+function parseMcpToolJson(rawData: unknown): unknown {
+  const contentText = (rawData as { content?: Array<{ text?: string }> })?.content?.[0]?.text;
+  if (typeof contentText === 'string') {
+    try {
+      return JSON.parse(contentText);
+    } catch {
+      return null;
+    }
+  }
+  return rawData;
+}
+
 function enrichPricingToolPayload(
   toolName: string,
   rawData: unknown,
   messages: ToolChatMessage[]
 ): Record<string, unknown> | null {
   if (toolName !== 'get_selling_price' && toolName !== 'check_price') return null;
-  let obj: Record<string, unknown> | null = null;
-  const contentText = (rawData as { content?: Array<{ text?: string }> })?.content?.[0]?.text;
-  if (typeof contentText === 'string') {
-    try {
-      obj = JSON.parse(contentText) as Record<string, unknown>;
-    } catch {
-      obj = null;
-    }
-  } else if (rawData && typeof rawData === 'object') {
-    obj = rawData as Record<string, unknown>;
-  }
+  const parsed = parseMcpToolJson(rawData);
+  const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
   if (!obj) return null;
   const price = typeof obj.approvedSellingPrice === 'number' ? obj.approvedSellingPrice : Number(obj.approvedSellingPrice ?? 0);
   const gst = obj.gstRate === null || obj.gstRate === undefined ? null : Number(obj.gstRate);
+  const priceIncludesGst = Boolean(obj.priceIncludesGst ?? false);
   const qty = extractRequestedQuantity(messages);
-  const quote = qty ? computeDeterministicGstQuote({ unitPrice: price, gstRate: gst, quantity: qty }) : null;
+  const quote = qty
+    ? computeDeterministicGstQuote({ unitPrice: price, gstRate: gst, quantity: qty, priceIncludesGst })
+    : null;
+  const gstMissing = gst === null || !Number.isFinite(gst);
   return {
     approvedSellingPrice: price,
     priceMissingOrZero: !Number.isFinite(price) || price <= 0,
     gstRate: gst,
-    gstMissing: gst === null || !Number.isFinite(gst),
-    pricingBasis: 'GST-exclusive (GST extra)',
+    gstMissing,
+    taxConfigurationIncomplete: gstMissing,
+    priceIncludesGst,
+    pricingBasis: priceIncludesGst ? 'GST-inclusive' : 'GST-exclusive (GST extra)',
     ...(quote ? { deterministicCalculation: quote } : {}),
   };
+}
+
+async function persistSalesContextFromTool(
+  accountId: string,
+  conversationId: string,
+  toolName: string,
+  rawData: unknown,
+  messages: ToolChatMessage[]
+): Promise<void> {
+  const parsed = parseMcpToolJson(rawData);
+  const nowIso = new Date().toISOString();
+  const qty = extractRequestedQuantity(messages);
+  if (toolName === 'search_product' && Array.isArray(parsed) && parsed.length === 1) {
+    const p = parsed[0] as Record<string, unknown>;
+    await upsertConversationSalesContext(accountId, conversationId, {
+      selectedProductId: String(p.id ?? p.code ?? ''),
+      productCode: String(p.code ?? p.sku ?? ''),
+      productName: String(p.name ?? ''),
+      unit: typeof p.unit === 'string' ? p.unit : null,
+      requestedQuantity: qty,
+    });
+  } else if (toolName === 'check_stock' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const s = parsed as Record<string, unknown>;
+    await upsertConversationSalesContext(accountId, conversationId, {
+      productCode: typeof s.code === 'string' ? s.code : null,
+      productName: typeof s.name === 'string' ? s.name : null,
+      unit: typeof s.unit === 'string' ? s.unit : null,
+      requestedQuantity: qty,
+      lastVerifiedStockAt: nowIso,
+      stockSnapshot: s,
+    });
+  } else if (
+    (toolName === 'get_selling_price' || toolName === 'check_price') &&
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed)
+  ) {
+    const p = parsed as Record<string, unknown>;
+    await upsertConversationSalesContext(accountId, conversationId, {
+      productCode: typeof p.code === 'string' ? p.code : null,
+      productName: typeof p.name === 'string' ? p.name : null,
+      requestedQuantity: qty,
+      lastVerifiedPriceAt: nowIso,
+      pricingSnapshot: p,
+    });
+  } else if (qty !== null) {
+    await upsertConversationSalesContext(accountId, conversationId, {
+      requestedQuantity: qty,
+    });
+  }
 }
 
 function buildNativeToolSystemInstructions(tools: AuthorizedAgentTool[]): string {
@@ -265,10 +346,14 @@ export async function generateReplyWithAuthorizedTools(params: {
   systemPrompt: string;
   messages: ChatTurn[];
 }) {
+  const salesCtx = await loadConversationSalesContext(params.accountId, params.conversationId);
+  const salesCtxPrompt = formatSalesContextForPrompt(salesCtx);
+
   if (!params.agentId) {
     const gen = await generateReply({
+      accountId: params.accountId,
       config: params.config,
-      systemPrompt: params.systemPrompt,
+      systemPrompt: params.systemPrompt + salesCtxPrompt,
       messages: params.messages,
     });
     if (gen.toolCalls?.length) {
@@ -280,8 +365,9 @@ export async function generateReplyWithAuthorizedTools(params: {
   const tools = await loadAuthorizedToolsForAgent(params.accountId, params.agentId);
   if (tools.length === 0) {
     const gen = await generateReply({
+      accountId: params.accountId,
       config: params.config,
-      systemPrompt: params.systemPrompt,
+      systemPrompt: params.systemPrompt + salesCtxPrompt,
       messages: params.messages,
     });
     if (gen.toolCalls?.length) {
@@ -294,6 +380,7 @@ export async function generateReplyWithAuthorizedTools(params: {
   const toolDefinitions = useNative ? buildToolDefinitions(tools) : undefined;
   const augmentedPrompt =
     params.systemPrompt +
+    salesCtxPrompt +
     (useNative ? buildNativeToolSystemInstructions(tools) : buildTextToolSystemInstructions(tools));
   const workingMessages: ToolChatMessage[] = [...params.messages];
   const seenCalls = new Set<string>();
@@ -312,6 +399,7 @@ export async function generateReplyWithAuthorizedTools(params: {
 
   for (let step = 0; step < MAX_TOOL_CALLS_PER_TURN; step++) {
     const gen = await generateReply({
+      accountId: params.accountId,
       config: params.config,
       systemPrompt: augmentedPrompt,
       messages: workingMessages,
@@ -435,6 +523,15 @@ export async function generateReplyWithAuthorizedTools(params: {
         const enriched = execRes.ok
           ? enrichPricingToolPayload(target.name, execRes.data, workingMessages)
           : null;
+        if (execRes.ok) {
+          await persistSalesContextFromTool(
+            params.accountId,
+            params.conversationId,
+            target.name,
+            execRes.data,
+            workingMessages
+          );
+        }
         const toolSummary = execRes.ok
           ? JSON.stringify({
               status: 'ok',

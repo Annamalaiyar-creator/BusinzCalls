@@ -99,11 +99,21 @@ export async function providerHttpError(
         ? t('ai.rateLimited', { provider })
         : t('ai.apiError', { provider, status: String(status) });
 
+  const retryAfterHeader = res.headers?.get?.('retry-after');
+  let retryAfterMs: number | undefined;
+  if (retryAfterHeader) {
+    const secs = Number(retryAfterHeader);
+    if (Number.isFinite(secs) && secs > 0) {
+      retryAfterMs = Math.ceil(secs * 1000);
+    }
+  }
+
   return new AiError(detail ? `${base}: ${detail}` : base, {
     code,
     // Surface an auth failure as 401 so the settings "Test key" button
     // can show "invalid key"; everything else is an upstream 502.
     status: code === 'invalid_key' ? 401 : 502,
+    retryAfterMs,
   });
 }
 
