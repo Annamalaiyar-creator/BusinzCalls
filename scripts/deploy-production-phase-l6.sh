@@ -1,83 +1,204 @@
 #!/usr/bin/env bash
 # Controlled Production Release Script — BusinzCalls Phase L6 + M (0011-0019)
 # Only targets calls.businz.com. Does NOT touch Businz CRM, HRMS, or other VPS services.
-# DO NOT run without explicit deployment approval.
+# Never executes `pm2 restart all` or `pm2 update`.
+#
+# Modes (separate operations):
+#   --preflight-only   Read-only VPS, PM2, Nginx, DB, WhatsApp, and safety audit
+#   --backup-only      Create and verify pg_dump -Fc backup + .env.local + pm2 dump
+#   --rehearsal-only   Restore backup into isolated DB and rehearse 0011-0019 idempotently
+#   --prepare-release  Build immutable standalone release in NEW_RELEASE (no live changes)
+#   --deploy           Requires CONFIRM_PRODUCTION_DEPLOY=YES; applies 0011-0019 + PM2 cutover
 
 set -euo pipefail
 
+MODE="${1:-}"
+if [ -z "${MODE}" ]; then
+  echo "Usage: $0 [--preflight-only | --backup-only | --rehearsal-only | --prepare-release | --deploy]"
+  exit 1
+fi
+
 REPO_URL="${REPO_URL:-https://github.com/Annamalaiyar-creator/BusinzCalls.git}"
 BRANCH="${BRANCH:-feat/phase-k-universal-integrations}"
-TARGET_COMMIT="${TARGET_COMMIT:-12396a6}"
+TARGET_COMMIT="${TARGET_COMMIT:-460ce3b}"
 PM2_APP="${PM2_APP:-businzcalls}"
 APP_PORT="${APP_PORT:-3000}"
 CURRENT_RELEASE="${CURRENT_RELEASE:-/var/www/businzcalls-current}"
-NEW_RELEASE="${NEW_RELEASE:-/var/www/businzcalls-phase-l6-$(date +%Y%m%d_%H%M%S)}"
-DB_NAME="${DB_NAME:-businzcalls}"
-MIGRATOR_URL="${MIGRATOR_URL:?Set MIGRATOR_URL (businzcalls_migrator connection string)}"
-BACKUP_ROOT="${BACKUP_ROOT:-/root/businzcalls-l6-backups}"
 TS="$(date +%Y%m%d_%H%M%S)"
-BK_DIR="${BACKUP_ROOT}/${TS}"
+NEW_RELEASE="${NEW_RELEASE:-/var/www/businzcalls-phase-l6-${TS}}"
+DB_NAME="${DB_NAME:-businzcalls}"
+BACKUP_ROOT="${BACKUP_ROOT:-/root/businzcalls-l6-backups}"
+BK_DIR="${BK_DIR:-${BACKUP_ROOT}/${TS}}"
 
-echo "=== [1/7] Preflight & Backup (${BK_DIR}) ==="
-df -h /var/www /root
-free -m || true
-mkdir -p "${BK_DIR}"
-sudo -u postgres pg_dump -Fc -d "${DB_NAME}" > "${BK_DIR}/${DB_NAME}.dump"
-test -s "${BK_DIR}/${DB_NAME}.dump"
-pg_restore -l "${BK_DIR}/${DB_NAME}.dump" > /dev/null
-cp "${CURRENT_RELEASE}/.env.local" "${BK_DIR}/.env.local.bak"
-pm2 save
-cp /root/.pm2/dump.pm2 "${BK_DIR}/dump.pm2.bak"
-
-echo "=== [2/7] Clone & Build Standalone Release (${NEW_RELEASE}) ==="
-rm -rf "${NEW_RELEASE}"
-git clone --branch "${BRANCH}" --single-branch "${REPO_URL}" "${NEW_RELEASE}"
-cd "${NEW_RELEASE}"
-git checkout "${TARGET_COMMIT}"
-cp "${CURRENT_RELEASE}/.env.local" .env.local
-# Ensure dev-only flags remain disabled in production
-grep -v '^BUSINZCALLS_DEV_ALLOW_LOCAL_CRM=' .env.local > .env.local.clean && mv .env.local.clean .env.local
-npm ci
-NEXT_PUBLIC_SUPABASE_URL= NEXT_PUBLIC_SUPABASE_ANON_KEY= npx next build --webpack
-cp -r .next/static .next/standalone/.next/static
-cp -r public .next/standalone/public
-cp .env.local .next/standalone/.env.local
-
-echo "=== [3/7] Isolated Migration Rehearsal (0011-0019) ==="
-REHEARSAL_DB="${DB_NAME}_l6_rehearsal_${TS}"
-sudo -u postgres createdb "${REHEARSAL_DB}"
-trap 'sudo -u postgres dropdb --if-exists "${REHEARSAL_DB}"' EXIT
-sudo -u postgres pg_restore -d "${REHEARSAL_DB}" "${BK_DIR}/${DB_NAME}.dump"
-for m in "${NEW_RELEASE}"/db/migrations/001[1-9]*.sql; do
-  sudo -u postgres psql -d "${REHEARSAL_DB}" -v ON_ERROR_STOP=1 -f "${m}"
-done
-sudo -u postgres dropdb --if-exists "${REHEARSAL_DB}"
-trap - EXIT
-
-echo "=== [4/7] Apply Additive Migrations 0011-0019 to ${DB_NAME} ==="
-for m in "${NEW_RELEASE}"/db/migrations/001[1-9]*.sql; do
-  psql "${MIGRATOR_URL}" -v ON_ERROR_STOP=1 -f "${m}"
-done
-
-echo "=== [5/7] Clean PM2 Cutover (no inherited env) ==="
-pm2 delete "${PM2_APP}" || true
-cd "${NEW_RELEASE}/.next/standalone"
-NODE_ENV=production PORT="${APP_PORT}" HOSTNAME="127.0.0.1" pm2 start server.js --name "${PM2_APP}" --cwd "${NEW_RELEASE}/.next/standalone" --update-env
-pm2 save
-
-echo "=== [6/7] Post-Deploy Health Check ==="
-for i in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:${APP_PORT}/api/health/db" > /dev/null; then
-    echo "Health check OK on attempt ${i}"
-    break
+run_preflight() {
+  echo "=== [PREFLIGHT ONLY] Read-only VPS Audit for calls.businz.com ==="
+  echo "--- Release & Git ---"
+  if [ -d "${CURRENT_RELEASE}/.git" ]; then
+    git -C "${CURRENT_RELEASE}" rev-parse --short HEAD || true
+  else
+    readlink -f "${CURRENT_RELEASE}" || ls -ld "${CURRENT_RELEASE}" || true
   fi
-  sleep 1
-  if [ "${i}" -eq 30 ]; then
-    echo "ERROR: Health check failed! Rollback to ${CURRENT_RELEASE}:"
-    echo "  pm2 delete ${PM2_APP} || true"
-    echo "  cd ${CURRENT_RELEASE}/.next/standalone && NODE_ENV=production PORT=${APP_PORT} HOSTNAME=127.0.0.1 pm2 start server.js --name ${PM2_APP} --update-env"
+
+  echo "--- PM2 Process (${PM2_APP}) ---"
+  pm2 describe "${PM2_APP}" 2>/dev/null | grep -E "status|exec cwd|script path|pid|restarts" || true
+
+  echo "--- Listening Port (${APP_PORT}) ---"
+  ss -tlnp 2>/dev/null | grep ":${APP_PORT} " || lsof -i ":${APP_PORT}" 2>/dev/null || true
+
+  echo "--- Nginx Site (calls.businz.com) ---"
+  grep -rn "calls.businz.com" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null || true
+
+  echo "--- Disk & RAM ---"
+  df -h /var/www /root
+  free -m || true
+
+  echo "--- Database Connectivity & Migration History ---"
+  sudo -u postgres psql -d "${DB_NAME}" -c "SELECT current_database(), current_user;"
+  sudo -u postgres psql -d "${DB_NAME}" -c "\dt public.*" | head -n 40 || true
+
+  echo "--- WhatsApp Connections (Non-Secret Summary) ---"
+  sudo -u postgres psql -d "${DB_NAME}" -c \
+    "SELECT id, display_name, display_phone_number, status, is_active, is_coexistence, dry_run_mode FROM public.whatsapp_config ORDER BY is_default DESC, created_at ASC;"
+
+  echo "--- AI Safety Defaults ---"
+  sudo -u postgres psql -d "${DB_NAME}" -c \
+    "SELECT reply_mode, auto_reply_enabled, count(*) FROM public.ai_configs GROUP BY reply_mode, auto_reply_enabled;"
+
+  echo "--- Production Env Safety Flags (Presence Only) ---"
+  if [ -f "${CURRENT_RELEASE}/.env.local" ]; then
+    grep -E "^(BUSINZCALLS_DEV_ALLOW_LOCAL_CRM|ENABLE_MOCK_QR_PROVIDER|ENABLE_TWILIO_PROVIDER|ENABLE_360DIALOG_PROVIDER|META_APP_ID)=" "${CURRENT_RELEASE}/.env.local" || true
+  fi
+  echo "=== [PREFLIGHT ONLY] Complete. Zero changes made. ==="
+}
+
+run_backup() {
+  echo "=== [BACKUP ONLY] Creating verified backup in ${BK_DIR} ==="
+  mkdir -p "${BK_DIR}"
+  sudo -u postgres pg_dump -Fc -d "${DB_NAME}" > "${BK_DIR}/${DB_NAME}.dump"
+  test -s "${BK_DIR}/${DB_NAME}.dump"
+  pg_restore -l "${BK_DIR}/${DB_NAME}.dump" > /dev/null
+  if [ -f "${CURRENT_RELEASE}/.env.local" ]; then
+    cp "${CURRENT_RELEASE}/.env.local" "${BK_DIR}/.env.local.bak"
+  fi
+  pm2 dump || true
+  if [ -f /root/.pm2/dump.pm2 ]; then
+    cp /root/.pm2/dump.pm2 "${BK_DIR}/dump.pm2.bak"
+  fi
+  echo "Backup verified at: ${BK_DIR}/${DB_NAME}.dump"
+}
+
+run_rehearsal() {
+  local dump_file="${BACKUP_DUMP:-${BK_DIR}/${DB_NAME}.dump}"
+  if [ ! -s "${dump_file}" ]; then
+    echo "ERROR: Set BACKUP_DUMP=/path/to/${DB_NAME}.dump or run --backup-only first."
     exit 1
   fi
-done
+  local rehearsal_db="${DB_NAME}_l6_rehearsal_${TS}"
+  echo "=== [REHEARSAL ONLY] Restoring ${dump_file} into ${rehearsal_db} ==="
+  sudo -u postgres createdb "${rehearsal_db}"
+  trap 'sudo -u postgres dropdb --if-exists "'"${rehearsal_db}"'"' EXIT
+  sudo -u postgres pg_restore -d "${rehearsal_db}" "${dump_file}"
 
-echo "=== [7/7] Release Ready: ${NEW_RELEASE} (${TARGET_COMMIT}) ==="
+  local migrations_dir="${MIGRATIONS_DIR:-${CURRENT_RELEASE}/db/migrations}"
+  if [ -d "${NEW_RELEASE}/db/migrations" ]; then
+    migrations_dir="${NEW_RELEASE}/db/migrations"
+  fi
+
+  echo "--- Applying 0011-0019 (Pass 1) ---"
+  for m in "${migrations_dir}"/001[1-9]*.sql; do
+    sudo -u postgres psql -d "${rehearsal_db}" -v ON_ERROR_STOP=1 -f "${m}"
+  done
+
+  echo "--- Applying 0011-0019 (Pass 2: Idempotency Check) ---"
+  for m in "${migrations_dir}"/001[1-9]*.sql; do
+    sudo -u postgres psql -d "${rehearsal_db}" -v ON_ERROR_STOP=1 -f "${m}"
+  done
+
+  echo "--- Post-Rehearsal Integrity & Safety Checks ---"
+  sudo -u postgres psql -d "${rehearsal_db}" -v ON_ERROR_STOP=1 -c "
+    SELECT count(*) AS whatsapp_connections FROM public.whatsapp_config;
+    SELECT count(*) AS contacts FROM public.contacts;
+    SELECT count(*) AS conversations FROM public.conversations;
+    SELECT count(*) AS messages FROM public.messages;
+    SELECT count(*) AS workspace_employees FROM public.workspace_employees;
+    SELECT reply_mode, count(*) FROM public.ai_configs GROUP BY reply_mode;
+    SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'businzcalls_app';
+  "
+  sudo -u postgres dropdb --if-exists "${rehearsal_db}"
+  trap - EXIT
+  echo "=== [REHEARSAL ONLY] Passed cleanly. Live DB untouched. ==="
+}
+
+run_prepare_release() {
+  echo "=== [PREPARE RELEASE] Building immutable standalone release in ${NEW_RELEASE} ==="
+  rm -rf "${NEW_RELEASE}"
+  git clone --branch "${BRANCH}" --single-branch "${REPO_URL}" "${NEW_RELEASE}"
+  cd "${NEW_RELEASE}"
+  git checkout "${TARGET_COMMIT}"
+
+  cp "${CURRENT_RELEASE}/.env.local" .env.local
+  # Strip dev-only and disabled provider flags
+  grep -vE '^(BUSINZCALLS_DEV_ALLOW_LOCAL_CRM|ENABLE_MOCK_QR_PROVIDER|ENABLE_TWILIO_PROVIDER|ENABLE_360DIALOG_PROVIDER)=' .env.local > .env.local.clean
+  mv .env.local.clean .env.local
+
+  npm ci
+  NEXT_PUBLIC_SUPABASE_URL= NEXT_PUBLIC_SUPABASE_ANON_KEY= npx next build --webpack
+  cp -r .next/static .next/standalone/.next/static
+  cp -r public .next/standalone/public
+  cp .env.local .next/standalone/.env.local
+
+  test -f .next/standalone/server.js
+  test -f .next/standalone/public/logo.png
+  test -f src/app/icon.png
+  echo "=== [PREPARE RELEASE] Ready: ${NEW_RELEASE} (${TARGET_COMMIT}) ==="
+}
+
+run_deploy() {
+  if [ "${CONFIRM_PRODUCTION_DEPLOY:-}" != "YES" ]; then
+    echo "ERROR: Refusing to deploy without CONFIRM_PRODUCTION_DEPLOY=YES"
+    exit 1
+  fi
+  local release_dir="${RELEASE_DIR:-}"
+  if [ -z "${release_dir}" ] || [ ! -f "${release_dir}/.next/standalone/server.js" ]; then
+    echo "ERROR: Set RELEASE_DIR to a prepared standalone release directory."
+    exit 1
+  fi
+  local migrator_url="${MIGRATOR_URL:?Set MIGRATOR_URL (businzcalls_migrator connection string)}"
+
+  echo "=== [DEPLOY] Applying additive migrations 0011-0019 to ${DB_NAME} ==="
+  for m in "${release_dir}"/db/migrations/001[1-9]*.sql; do
+    psql "${migrator_url}" -v ON_ERROR_STOP=1 -f "${m}"
+  done
+
+  echo "=== [DEPLOY] Clean PM2 Cutover for ${PM2_APP} only ==="
+  pm2 delete "${PM2_APP}" || true
+  cd "${release_dir}/.next/standalone"
+  NODE_ENV=production PORT="${APP_PORT}" HOSTNAME="127.0.0.1" \
+    pm2 start server.js --name "${PM2_APP}" --cwd "${release_dir}/.next/standalone" --update-env
+  pm2 save
+
+  for i in $(seq 1 30); do
+    if curl -fsS "http://127.0.0.1:${APP_PORT}/api/health/db" > /dev/null; then
+      echo "Health check OK on attempt ${i}"
+      exit 0
+    fi
+    sleep 1
+  done
+
+  echo "ERROR: Health check failed! Rollback to ${CURRENT_RELEASE}:"
+  echo "  pm2 delete ${PM2_APP} || true"
+  echo "  cd ${CURRENT_RELEASE}/.next/standalone && NODE_ENV=production PORT=${APP_PORT} HOSTNAME=127.0.0.1 pm2 start server.js --name ${PM2_APP} --update-env"
+  exit 1
+}
+
+case "${MODE}" in
+  --preflight-only)  run_preflight ;;
+  --backup-only)     run_backup ;;
+  --rehearsal-only)  run_rehearsal ;;
+  --prepare-release) run_prepare_release ;;
+  --deploy)          run_deploy ;;
+  *)
+    echo "Unknown mode: ${MODE}"
+    exit 1
+    ;;
+esac
