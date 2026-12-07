@@ -158,7 +158,16 @@ export function MultiAgentManager() {
   const [testResult, setTestResult] = useState<{
     reply: string;
     handoff: boolean;
+    handoverTrigger?: { triggered: boolean; reason?: string };
     referencedKnowledge: string[];
+    executedTools?: Array<{
+      toolName: string;
+      integrationName: string;
+      status: string;
+      ok: boolean;
+      durationMs: number;
+      error?: string;
+    }>;
     responseTimeMs: number;
     usage: { totalTokens: number } | null;
   } | null>(null);
@@ -1027,11 +1036,38 @@ export function MultiAgentManager() {
                             <strong>Simulated Reply:</strong> {testResult.reply || '(Handover triggered)'}
                           </div>
                           <div>
-                            <strong>Handover:</strong> {testResult.handoff ? 'Yes' : 'No'} ·{' '}
-                            <strong>Knowledge chunks:</strong> {testResult.referencedKnowledge.length} ·{' '}
+                            <strong>Handover:</strong> {testResult.handoff ? 'Yes' : 'No'}
+                            {testResult.handoverTrigger?.triggered && testResult.handoverTrigger.reason
+                              ? ` (${testResult.handoverTrigger.reason})`
+                              : ''}{' '}
+                            · <strong>Knowledge chunks:</strong> {testResult.referencedKnowledge.length} ·{' '}
                             <strong>Time:</strong> {testResult.responseTimeMs}ms
                             {testResult.usage && ` · Tokens: ${testResult.usage.totalTokens}`}
                           </div>
+                          {testResult.executedTools && testResult.executedTools.length > 0 && (
+                            <div className="border-border/60 space-y-1 border-t pt-2">
+                              <strong>Tools Executed ({testResult.executedTools.length}):</strong>
+                              <ul className="space-y-1">
+                                {testResult.executedTools.map((et, idx) => (
+                                  <li key={`${et.toolName}-${idx}`} className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono font-medium">{et.toolName}</span>
+                                    <span className="text-muted-foreground">({et.integrationName})</span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                        et.ok
+                                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                          : 'bg-destructive/15 text-destructive'
+                                      }`}
+                                    >
+                                      {et.ok ? 'ok' : et.status}
+                                    </span>
+                                    <span className="text-muted-foreground">{et.durationMs}ms</span>
+                                    {et.error && <span className="text-destructive">{et.error}</span>}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
                       )}
                     </>

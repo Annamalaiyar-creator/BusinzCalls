@@ -42,6 +42,32 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export type ToolChatMessage =
+  | { role: 'user'; content: string }
+  | { role: 'assistant'; content: string | null; toolCalls?: ToolCall[] }
+  | { role: 'tool'; toolCallId: string; name: string; content: string };
+
+export interface ExecutedToolTrace {
+  toolName: string;
+  integrationName: string;
+  status: string;
+  ok: boolean;
+  durationMs: number;
+  error?: string;
+}
+
 /**
  * Token counts for one provider call, normalized across OpenAI
  * (`prompt`/`completion`) and Anthropic (`input`/`output`). Null when
@@ -57,6 +83,7 @@ export interface AiUsage {
 export interface ProviderResult {
   text: string;
   usage: AiUsage | null;
+  toolCalls?: ToolCall[];
 }
 
 /** Outcome of a generation call. */
@@ -67,6 +94,8 @@ export interface GenerateResult {
   handoff: boolean;
   /** Provider token usage for this call, or null when unavailable. */
   usage: AiUsage | null;
+  toolCalls?: ToolCall[];
+  executedTools?: ExecutedToolTrace[];
 }
 
 /**

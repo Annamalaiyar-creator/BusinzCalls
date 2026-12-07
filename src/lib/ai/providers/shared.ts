@@ -1,4 +1,11 @@
-import { AiError, type AiUsage, type ChatMessage } from '../types';
+import {
+  AiError,
+  type AiUsage,
+  type ChatMessage,
+  type ToolCall,
+  type ToolChatMessage,
+  type ToolDefinition,
+} from '../types';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('LibErrors');
@@ -11,10 +18,13 @@ export interface ProviderArgs {
   apiKey: string;
   model: string;
   systemPrompt: string;
-  messages: ChatMessage[];
+  messages: ToolChatMessage[];
   timeoutMs: number;
   /** Custom OpenAI-compatible base URL; omitted for native providers. */
   baseUrl?: string | null;
+  tools?: ToolDefinition[];
+  toolChoice?: 'auto' | 'none';
+  parallelToolCalls?: boolean;
 }
 
 /**
@@ -102,15 +112,116 @@ export async function providerHttpError(
  * lines). Anthropic requires strictly alternating roles; merging is
  * also harmless for OpenAI and keeps the transcript compact.
  */
-export function mergeConsecutive(messages: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = [];
+export function mergeConsecutive(messages: ToolChatMessage[]): ToolChatMessage[] {
+  const out: ToolChatMessage[] = [];
   for (const m of messages) {
     const last = out[out.length - 1];
-    if (last && last.role === m.role) {
+    if (
+      last &&
+      m.role !== 'tool' &&
+      last.role === m.role &&
+      !(last.role === 'assistant' && last.toolCalls?.length) &&
+      !(m.role === 'assistant' && m.toolCalls?.length) &&
+      typeof last.content === 'string' &&
+      typeof m.content === 'string'
+    ) {
       last.content = `${last.content}\n\n${m.content}`;
     } else {
-      out.push({ role: m.role, content: m.content });
+      out.push({ ...m });
     }
   }
   return out;
 }
+
+function sanitizeJsonSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return { type: 'object', properties: {} };
+  }
+  const type = typeof schema.type === 'string' ? schema.type : 'object';
+  const properties =
+    schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
+      ? schema.properties
+      : {};
+  const out: Record<string, unknown> = { ...schema, type, properties };
+  if (Array.isArray(schema.required)) {
+    out.required = schema.required.filter((r): r is string => typeof r === 'string');
+  }
+  return out;
+}
+
+export function toOpenAiTools(tools?: ToolDefinition[]) {
+  if (!tools || tools.length === 0) return undefined;
+  return tools.map((tool) => ({
+    type: 'function' as const,
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: sanitizeJsonSchema(tool.parameters),
+    },
+  }));
+}
+
+export function toOpenAiMessages(
+  systemPrompt: string,
+  messages: ToolChatMessage[]
+): Record<string, unknown>[] {
+  const merged = mergeConsecutive(messages);
+  const out: Record<string, unknown>[] = [{ role: 'system', content: systemPrompt }];
+  for (const m of merged) {
+    if (m.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: m.toolCallId,
+        name: m.name,
+        content: m.content,
+      });
+    } else if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+      out.push({
+        role: 'assistant',
+        content: m.content ?? null,
+        tool_calls: m.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: {
+            name: tc.name,
+            arguments: tc.arguments,
+          },
+        })),
+      });
+    } else {
+      out.push({ role: m.role, content: m.content ?? '' });
+    }
+  }
+  return out;
+}
+
+export interface RawOpenAiToolCall {
+  id?: unknown;
+  type?: unknown;
+  function?: {
+    name?: unknown;
+    arguments?: unknown;
+  };
+}
+
+export function parseOpenAiToolCalls(raw: RawOpenAiToolCall[] | undefined): ToolCall[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const calls: ToolCall[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    const name = typeof item?.function?.name === 'string' ? item.function.name.trim() : '';
+    if (!name) continue;
+    const id = typeof item?.id === 'string' && item.id.trim() ? item.id : `call_${i}`;
+    const rawArgs = item?.function?.arguments;
+    const args =
+      typeof rawArgs === 'string'
+        ? rawArgs
+        : rawArgs && typeof rawArgs === 'object'
+          ? JSON.stringify(rawArgs)
+          : '{}';
+    calls.push({ id, name, arguments: args });
+  }
+  return calls;
+}
+
+export type { ChatMessage };

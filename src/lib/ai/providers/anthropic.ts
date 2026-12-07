@@ -1,4 +1,4 @@
-import { AiError, type ChatMessage, type ProviderResult } from '../types';
+import { AiError, type ChatMessage, type ProviderResult, type ToolChatMessage } from '../types';
 import { MAX_OUTPUT_TOKENS } from '../defaults';
 import {
   mergeConsecutive,
@@ -26,8 +26,17 @@ interface AnthropicResponse {
  * so the transcript always starts on the customer. Guarantees a valid,
  * non-empty payload.
  */
-export function normalizeForAnthropic(messages: ChatMessage[]): ChatMessage[] {
-  const merged = mergeConsecutive(messages);
+export function normalizeForAnthropic(messages: ToolChatMessage[]): ChatMessage[] {
+  const plain: ChatMessage[] = messages.map((m) => {
+    if (m.role === 'tool') {
+      return { role: 'user', content: `[Tool Result for ${m.name}]: ${m.content}` };
+    }
+    return {
+      role: m.role,
+      content: m.content ?? (m.role === 'assistant' && m.toolCalls?.length ? '[Tool call requested]' : ''),
+    };
+  });
+  const merged = mergeConsecutive(plain) as ChatMessage[];
   while (merged.length > 0 && merged[0].role === 'assistant') {
     merged.shift();
   }

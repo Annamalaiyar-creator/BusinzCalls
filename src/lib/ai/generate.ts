@@ -2,8 +2,11 @@ import {
   AiError,
   type AiConfig,
   type AiUsage,
-  type ChatMessage,
   type GenerateResult,
+  type ProviderResult,
+  type ToolCall,
+  type ToolChatMessage,
+  type ToolDefinition,
 } from './types';
 import { HANDOFF_SENTINEL, aiRequestTimeoutMs } from './defaults';
 import { generateOpenAi } from './providers/openai';
@@ -15,7 +18,10 @@ export interface GenerateArgs {
   /** Fully-built system prompt (see `buildSystemPrompt`). */
   systemPrompt: string;
   /** Recent conversation turns, oldest first. */
-  messages: ChatMessage[];
+  messages: ToolChatMessage[];
+  tools?: ToolDefinition[];
+  toolChoice?: 'auto' | 'none';
+  parallelToolCalls?: boolean;
 }
 
 /**
@@ -26,7 +32,7 @@ export interface GenerateArgs {
 export async function generateReply(
   args: GenerateArgs
 ): Promise<GenerateResult> {
-  const { config, systemPrompt, messages } = args;
+  const { config, systemPrompt, messages, tools, toolChoice, parallelToolCalls } = args;
   const timeoutMs = aiRequestTimeoutMs();
   const providerArgs = {
     apiKey: config.apiKey,
@@ -35,9 +41,12 @@ export async function generateReply(
     messages,
     timeoutMs,
     baseUrl: config.baseUrl,
+    tools,
+    toolChoice,
+    parallelToolCalls,
   };
 
-  let result: { text: string; usage: AiUsage | null };
+  let result: ProviderResult;
   switch (config.provider) {
     case 'openai':
       result = await generateOpenAi(providerArgs);
@@ -55,7 +64,7 @@ export async function generateReply(
       });
   }
 
-  return parseGeneration(result.text, result.usage);
+  return parseGeneration(result.text, result.usage, result.toolCalls);
 }
 
 /**
@@ -67,9 +76,15 @@ export async function generateReply(
  */
 export function parseGeneration(
   raw: string,
-  usage: AiUsage | null = null
+  usage: AiUsage | null = null,
+  toolCalls?: ToolCall[]
 ): GenerateResult {
   const handoff = raw.includes(HANDOFF_SENTINEL);
   const text = raw.split(HANDOFF_SENTINEL).join('').trim();
-  return { text, handoff, usage };
+  return {
+    text,
+    handoff,
+    usage,
+    ...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
+  };
 }

@@ -1,11 +1,14 @@
 import { AiError, type ProviderResult } from '../types';
 import { MAX_OUTPUT_TOKENS } from '../defaults';
 import {
-  mergeConsecutive,
   normalizeUsage,
+  parseOpenAiToolCalls,
   providerHttpError,
   toNetworkError,
+  toOpenAiMessages,
+  toOpenAiTools,
   type ProviderArgs,
+  type RawOpenAiToolCall,
 } from './shared';
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf';
 import { getT } from '@/lib/i18n/translate';
@@ -125,7 +128,12 @@ export async function assertProviderUrlAllowed(
 }
 
 interface OpenAiCompatibleResponse {
-  choices?: { message?: { content?: string } }[];
+  choices?: {
+    message?: {
+      content?: string | null;
+      tool_calls?: RawOpenAiToolCall[];
+    };
+  }[];
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -136,7 +144,17 @@ interface OpenAiCompatibleResponse {
 export async function generateOpenAiCompatible(
   args: ProviderArgs
 ): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl } = args;
+  const {
+    apiKey,
+    model,
+    systemPrompt,
+    messages,
+    timeoutMs,
+    baseUrl,
+    tools,
+    toolChoice,
+    parallelToolCalls,
+  } = args;
   const endpoint = normalizeOpenAiCompatibleBaseUrl(baseUrl ?? '');
   await assertProviderUrlAllowed(endpoint);
 
@@ -149,12 +167,17 @@ export async function generateOpenAiCompatible(
   );
   const requestBody: Record<string, unknown> = {
     model,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      ...mergeConsecutive(messages),
-    ],
+    messages: toOpenAiMessages(systemPrompt, messages),
     max_tokens: MAX_OUTPUT_TOKENS,
   };
+  const openAiTools = toOpenAiTools(tools);
+  if (openAiTools) {
+    requestBody.tools = openAiTools;
+    requestBody.tool_choice = toolChoice ?? 'auto';
+    if (parallelToolCalls === false) {
+      requestBody.parallel_tool_calls = false;
+    }
+  }
   if (isOllama) requestBody.think = false;
 
   let res: Response;
@@ -178,8 +201,10 @@ export async function generateOpenAiCompatible(
   const data = (await res
     .json()
     .catch(() => null)) as OpenAiCompatibleResponse | null;
-  const text = data?.choices?.[0]?.message?.content;
-  if (!text || typeof text !== 'string' || !text.trim()) {
+  const msg = data?.choices?.[0]?.message;
+  const text = typeof msg?.content === 'string' ? msg.content : '';
+  const toolCalls = parseOpenAiToolCalls(msg?.tool_calls);
+  if (!text.trim() && toolCalls.length === 0) {
     throw new AiError(
       t('ai.emptyResponse', { provider: 'OpenAI-compatible provider' }),
       {
@@ -190,6 +215,7 @@ export async function generateOpenAiCompatible(
 
   return {
     text,
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
     usage: normalizeUsage({
       prompt: data?.usage?.prompt_tokens,
       completion: data?.usage?.completion_tokens,

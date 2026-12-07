@@ -91,13 +91,31 @@ export async function POST(
       withinWorkingHours: withinHours,
       referencedKnowledge: knowledge,
       permittedTools,
+      executedTools: result.executedTools ?? [],
       usage: result.usage,
       responseTimeMs,
     });
   } catch (err) {
     if (err instanceof AiError) {
+      if (process.env.NODE_ENV !== 'production') {
+        console.error('[AI Agent Test Error]', {
+          code: err.code,
+          status: err.status,
+          message: err.message,
+        });
+      }
+      const userMessage =
+        err.code === 'invalid_key'
+          ? 'AI provider rejected the configured API key. Please verify the key in AI Agent settings.'
+          : err.code === 'rate_limited'
+            ? 'AI provider rate limit reached. Please wait a moment and try again.'
+            : err.code === 'timeout'
+              ? 'AI provider timed out while generating a response. Please try again.'
+              : err.code === 'network_error'
+                ? 'Could not reach the AI provider endpoint. Check network connectivity and Base URL.'
+                : 'AI provider could not complete this request. Please verify the model and tool configuration.';
       return NextResponse.json(
-        { error: err.message, code: err.code },
+        { error: userMessage, code: err.code },
         { status: err.status }
       );
     }
