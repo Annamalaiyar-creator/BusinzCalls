@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { withTenantTransaction } from '@/lib/db/pool';
 import {
@@ -27,6 +33,18 @@ export async function POST(request: Request) {
         ? body.reconnect_config_id.trim()
         : null;
 
+    if (mode === 'coexistence') {
+      await assertFeatureEnabled(accountId, 'whatsapp_coexistence');
+    }
+
+    const waResv = reconnectConfigId
+      ? null
+      : await reserveResourceQuota({
+          accountId,
+          resourceKey: 'whatsapp_accounts',
+          ttlSeconds: 1800,
+        });
+
     const stateNonce = crypto.randomBytes(24).toString('base64url');
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 
@@ -49,7 +67,8 @@ export async function POST(request: Request) {
         [accountId, userId, mode, stateNonce, reconnectConfigId, expiresAt]
       );
       return rows[0];
-    }).catch((err) => {
+    }).catch(async (err) => {
+      if (waResv) await releaseResourceReservation(waResv.reservationId);
       if (err instanceof Error && err.message === 'RECONNECT_NOT_FOUND') {
         return null;
       }
@@ -57,10 +76,15 @@ export async function POST(request: Request) {
     });
 
     if (!sessionRow) {
+      if (waResv) await releaseResourceReservation(waResv.reservationId);
       return NextResponse.json(
         { error: 'WhatsApp connection not found for reconnect.' },
         { status: 404 }
       );
+    }
+
+    if (waResv) {
+      await commitResourceReservation(waResv.reservationId);
     }
 
     const { appId, configId } = getMetaEmbeddedSignupConfig();

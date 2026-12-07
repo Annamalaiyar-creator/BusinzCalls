@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { withTenantTransaction } from '@/lib/db/pool';
 import {
@@ -61,6 +67,11 @@ export async function POST(request: Request) {
     }
 
     const { accountId, userId } = await requireRole('admin');
+    await assertFeatureEnabled(accountId, 'ai_agents');
+    const agentResv = await reserveResourceQuota({
+      accountId,
+      resourceKey: 'ai_agents',
+    });
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) {
       return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
@@ -96,7 +107,9 @@ export async function POST(request: Request) {
         : 'disabled'
     ) as MultiAgentReplyMode;
 
-    const created = await createAiAgent({
+    let created;
+    try {
+      created = await createAiAgent({
       accountId,
       userId,
       name,
@@ -150,6 +163,11 @@ export async function POST(request: Request) {
       isActive: body.is_active !== false,
       isDefault: body.is_default === true,
     });
+      await commitResourceReservation(agentResv.reservationId);
+    } catch (createErr) {
+      await releaseResourceReservation(agentResv.reservationId);
+      throw createErr;
+    }
 
     if (Array.isArray(body.assignments)) {
       for (const a of body.assignments as Array<{ scope_type?: string; scope_id?: string }>) {

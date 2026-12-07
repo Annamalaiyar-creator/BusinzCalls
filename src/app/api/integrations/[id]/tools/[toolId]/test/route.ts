@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
+import {
+  assertFeatureEnabled,
+  recordSimpleUsageMetric,
+} from '@/lib/entitlements/quotas';
 import { executeIntegrationTool } from '@/lib/integrations/tool-executor';
 
 export async function POST(
@@ -10,6 +14,7 @@ export async function POST(
   try {
     const { accountId, userId } = await requireRole('admin');
     await assertCompanyOutboundAllowed(accountId, 'crm_integrations');
+    await assertFeatureEnabled(accountId, 'crm_integrations');
     const { id, toolId } = await params;
     const body = await request.json().catch(() => ({}));
 
@@ -28,6 +33,11 @@ export async function POST(
       userId,
       dryRun,
     });
+
+    await recordSimpleUsageMetric({
+      accountId,
+      metricKey: 'crm_operations',
+    }).catch(() => {});
 
     return NextResponse.json(result);
   } catch (err) {

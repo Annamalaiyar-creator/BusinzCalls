@@ -36,6 +36,23 @@ interface EntitlementResponse {
     whatsappAccounts: number;
     aiAgents: number;
   };
+  planTerms?: {
+    planName: string | null;
+    planCode: string | null;
+    versionNumber: number | null;
+    effectiveLimits: Record<string, { mode: string; limit: number | null }>;
+    effectiveFeatures: Record<string, boolean>;
+  };
+  resourceUsage?: Record<string, number>;
+  periodUsage?: {
+    ai_requests_used: number;
+    ai_input_tokens_used: number;
+    ai_output_tokens_used: number;
+    broadcast_recipients_used: number;
+    api_requests_used: number;
+    crm_operations_used: number;
+  };
+  overLimitQuotas?: string[];
   renewalRequests?: Array<{
     id: string;
     requested_plan: string;
@@ -133,7 +150,7 @@ export function SubscriptionPanel() {
     );
   }
 
-  const { entitlement, canManageBilling, usage, renewalRequests } = data;
+  const { entitlement, canManageBilling, usage, planTerms, resourceUsage, periodUsage, overLimitQuotas, renewalRequests } = data;
   const tz = entitlement.timezone || 'Asia/Kolkata';
 
   if (!canManageBilling) {
@@ -162,8 +179,20 @@ export function SubscriptionPanel() {
     );
   }
 
-  const configuredLimits = entitlement.configuredLimits ?? {};
-  const features = Object.entries(entitlement.enabledFeatures ?? {});
+  const features = Object.entries(
+    planTerms?.effectiveFeatures ?? entitlement.enabledFeatures ?? {}
+  );
+  const effLimits = planTerms?.effectiveLimits ?? {};
+
+  const meterRows: Array<{ key: string; label: string; used: number }> = [
+    { key: 'employees', label: 'Employees', used: resourceUsage?.employees ?? usage?.employees ?? 0 },
+    { key: 'whatsapp_accounts', label: 'WhatsApp Accounts', used: resourceUsage?.whatsapp_accounts ?? usage?.whatsappAccounts ?? 0 },
+    { key: 'ai_agents', label: 'AI Agents', used: resourceUsage?.ai_agents ?? usage?.aiAgents ?? 0 },
+    { key: 'ai_requests', label: 'AI Requests (Period)', used: periodUsage?.ai_requests_used ?? 0 },
+    { key: 'ai_tokens', label: 'AI Tokens (Period)', used: (periodUsage?.ai_input_tokens_used ?? 0) + (periodUsage?.ai_output_tokens_used ?? 0) },
+    { key: 'crm_integrations', label: 'CRM Integrations', used: resourceUsage?.crm_integrations ?? 0 },
+    { key: 'storage_mb', label: 'Storage (MB)', used: resourceUsage?.storage_mb ?? 0 },
+  ];
 
   return (
     <div className="space-y-5">
@@ -192,8 +221,12 @@ export function SubscriptionPanel() {
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle className="text-base">Subscription & Trial Overview</CardTitle>
+              <CardTitle className="text-base">
+                Subscription & Trial Overview
+                {planTerms?.planName ? ` — ${planTerms.planName}` : ''}
+              </CardTitle>
               <CardDescription>
+                {planTerms?.versionNumber ? `Plan v${planTerms.versionNumber} · ` : ''}
                 Times shown in company timezone ({tz}).
               </CardDescription>
             </div>
@@ -258,37 +291,43 @@ export function SubscriptionPanel() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Usage & Limits</CardTitle>
+            <CardTitle className="text-base">Usage & Enforced Quotas</CardTitle>
             <CardDescription>
-              Configured numeric quotas are tracked for visibility; server-side numeric quota enforcement arrives in Phase M4.
+              Active resource counts and billing-period usage enforced server-side.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2 text-sm">
-            <div className="flex items-center justify-between rounded border px-3 py-2">
-              <span>Employees</span>
-              <span className="font-medium">
-                {usage?.employees ?? 0} / {configuredLimits.employee_limit ?? 'Unlimited'}{' '}
-                <span className="text-xs text-muted-foreground">(Configured)</span>
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded border px-3 py-2">
-              <span>WhatsApp Accounts</span>
-              <span className="font-medium">
-                {usage?.whatsappAccounts ?? 0} / {configuredLimits.whatsapp_account_limit ?? 'Unlimited'}{' '}
-                <span className="text-xs text-muted-foreground">(Configured)</span>
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded border px-3 py-2">
-              <span>AI Agents</span>
-              <span className="font-medium">
-                {usage?.aiAgents ?? 0} / {configuredLimits.ai_agent_limit ?? 'Unlimited'}{' '}
-                <span className="text-xs text-muted-foreground">(Configured)</span>
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded border px-3 py-2">
-              <span>Lifecycle & Expiry Guard</span>
-              <Badge variant="secondary">Enforced Server-Side</Badge>
-            </div>
+          <CardContent className="space-y-3 text-sm">
+            {overLimitQuotas && overLimitQuotas.length > 0 && (
+              <div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                Over-limit state on: {overLimitQuotas.join(', ')}. Existing data is preserved; new creation is paused until upgraded.
+              </div>
+            )}
+            {meterRows.map((row) => {
+              const spec = effLimits[row.key];
+              const isUnlimited = !spec || spec.mode === 'unlimited';
+              const isDisabled = spec?.mode === 'disabled';
+              const limitNum = spec?.limit ?? 0;
+              const pct = !isUnlimited && limitNum > 0 ? Math.min(100, Math.round((row.used / limitNum) * 100)) : 0;
+              const over = overLimitQuotas?.includes(row.key);
+              return (
+                <div key={row.key} className="space-y-1 rounded border px-3 py-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium">{row.label}</span>
+                    <span className={over ? 'font-semibold text-destructive' : ''}>
+                      {row.used} / {isUnlimited ? 'Unlimited' : isDisabled ? 'Disabled (0)' : limitNum}
+                    </span>
+                  </div>
+                  {!isUnlimited && !isDisabled && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={over ? 'h-full bg-destructive' : 'h-full bg-primary'}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       </div>

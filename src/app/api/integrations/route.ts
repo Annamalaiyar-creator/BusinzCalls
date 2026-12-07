@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { requirePermission, requireRole, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
+import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -132,6 +138,25 @@ export async function POST(request: Request) {
       ? encrypt(JSON.stringify(credentials))
       : null;
 
+    await assertFeatureEnabled(
+      accountId,
+      connectionMethod === 'mcp_server' ? 'mcp_integrations' : 'crm_integrations'
+    );
+    const crmResv = await reserveResourceQuota({
+      accountId,
+      resourceKey: 'crm_integrations',
+    });
+    const mcpResv =
+      connectionMethod === 'mcp_server'
+        ? await reserveResourceQuota({
+            accountId,
+            resourceKey: 'mcp_connections',
+          }).catch(async (err) => {
+            await releaseResourceReservation(crmResv.reservationId);
+            throw err;
+          })
+        : null;
+
     try {
       const { rows } = await query(
         `INSERT INTO public.integrations (
@@ -161,6 +186,8 @@ export async function POST(request: Request) {
         ]
       );
       const created = rows[0];
+      await commitResourceReservation(crmResv.reservationId);
+      if (mcpResv) await commitResourceReservation(mcpResv.reservationId);
 
       // Seed unapproved reference tool stubs for Businz CRM when selected
       const meta = getConnectorMeta(provider);

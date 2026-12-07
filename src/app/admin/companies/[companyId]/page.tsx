@@ -21,6 +21,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { CompanyEntitlementsSection } from '@/components/admin/company-entitlements-section';
 
 interface CompanyDetail {
   company: {
@@ -421,6 +422,8 @@ export default function AdminCompanyDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      <CompanyEntitlementsSection companyId={companyId} />
     </div>
   );
 }

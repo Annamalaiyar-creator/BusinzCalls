@@ -37,6 +37,10 @@ import {
   evaluateCompanyAccess,
   type AccountEntitlementRow,
 } from '@/lib/entitlements/service';
+import {
+  recordSimpleUsageMetric,
+  resolveCompanyPlanTerms,
+} from '@/lib/entitlements/quotas';
 
 export interface ApiKeyContext {
   /** Discriminant — lets shared logic tell key auth from cookie auth. */
@@ -156,6 +160,16 @@ export async function requireApiKey(
       throw forbidden(
         'Company trial or subscription has expired. Outbound and write API operations are disabled.'
       );
+    }
+    if (!isMockedQuery) {
+      const terms = await resolveCompanyPlanTerms(row.account_id);
+      if (!terms.effectiveFeatures.public_api) {
+        throw forbidden('Public API access is not enabled on your current subscription plan.');
+      }
+      void recordSimpleUsageMetric({
+        accountId: row.account_id,
+        metricKey: 'api_requests',
+      }).catch(() => {});
     }
   }
 

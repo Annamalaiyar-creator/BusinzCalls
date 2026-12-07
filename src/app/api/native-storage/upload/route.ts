@@ -2,6 +2,12 @@ import { NextResponse } from 'next/server';
 import { withTenantTransaction } from '@/lib/db';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { getActiveNativeSession, hasRequiredRole } from '@/lib/auth/session';
+import { toErrorResponse } from '@/lib/auth/account';
+import {
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import {
   ALLOWED_BUCKETS,
   MAX_STORAGE_BYTES,
@@ -39,6 +45,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'File exceeds 16 MiB limit.' }, { status: 413 });
   }
 
+  let storageResvId: string | null = null;
+  try {
+    const resv = await reserveResourceQuota({
+      accountId: session.accountId,
+      resourceKey: 'storage_mb',
+      amount: Math.max(1, Math.ceil(file.size / (1024 * 1024))),
+    });
+    storageResvId = resv.reservationId;
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+
   const bytes = new Uint8Array(await file.arrayBuffer());
   let written;
   try {
@@ -50,33 +68,41 @@ export async function POST(request: Request) {
       bytes,
     });
   } catch (err) {
+    if (storageResvId) await releaseResourceReservation(storageResvId);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Upload rejected' },
       { status: 400 }
     );
   }
 
-  const fileRecord = await withTenantTransaction(
-    { accountId: session.accountId, userId: session.userId },
-    async (client) => {
-      const res = await client.query<{ id: string }>(
-        `INSERT INTO public.stored_files
-           (account_id, uploaded_by, bucket, storage_key, original_name, mime_type, size_bytes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id`,
-        [
-          session.accountId,
-          session.userId,
-          bucket,
-          written.storageKey,
-          file.name || 'upload.bin',
-          file.type || 'application/octet-stream',
-          written.sizeBytes,
-        ]
-      );
-      return res.rows[0];
-    }
-  );
+  let fileRecord;
+  try {
+    fileRecord = await withTenantTransaction(
+      { accountId: session.accountId, userId: session.userId },
+      async (client) => {
+        const res = await client.query<{ id: string }>(
+          `INSERT INTO public.stored_files
+             (account_id, uploaded_by, bucket, storage_key, original_name, mime_type, size_bytes)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [
+            session.accountId,
+            session.userId,
+            bucket,
+            written.storageKey,
+            file.name || 'upload.bin',
+            file.type || 'application/octet-stream',
+            written.sizeBytes,
+          ]
+        );
+        return res.rows[0];
+      }
+    );
+    if (storageResvId) await commitResourceReservation(storageResvId);
+  } catch (err) {
+    if (storageResvId) await releaseResourceReservation(storageResvId);
+    throw err;
+  }
 
   const url = `/api/native-storage/${fileRecord.id}`;
   return NextResponse.json(

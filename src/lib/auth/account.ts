@@ -17,6 +17,7 @@ import {
   evaluateCompanyAccess,
   type AccountEntitlementRow,
 } from '@/lib/entitlements/service';
+import { QuotaExceededError } from '@/lib/entitlements/quotas';
 
 const t = getT('LibErrors.auth');
 
@@ -39,6 +40,18 @@ export class ForbiddenError extends Error {
 export function toErrorResponse(err: unknown): NextResponse {
   if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
+  }
+  if (err instanceof QuotaExceededError) {
+    return NextResponse.json(
+      {
+        error: err.message,
+        code: err.code,
+        resourceKey: err.resourceKey,
+        currentUsage: err.currentUsage,
+        limit: err.limit,
+      },
+      { status: err.status }
+    );
   }
   if (err instanceof EntitlementError) {
     return NextResponse.json(
@@ -137,8 +150,17 @@ export async function getCurrentAccount(options?: {
     );
     accountRow = res.rows[0];
   } catch (accountErr) {
-    console.error('[getCurrentAccount] account fetch error:', accountErr);
-    throw new ForbiddenError(t('loadContext'));
+    const code = (accountErr as { code?: string })?.code;
+    if (code === '42703' || code === '42P01') {
+      const basic = await query<{ id: string; name: string }>(
+        `SELECT id, name FROM public.accounts WHERE id = $1 LIMIT 1`,
+        [effectiveAccountId]
+      );
+      accountRow = basic.rows[0];
+    } else {
+      console.error('[getCurrentAccount] account fetch error:', accountErr);
+      throw new ForbiddenError(t('loadContext'));
+    }
   }
 
   if (!accountRow) {

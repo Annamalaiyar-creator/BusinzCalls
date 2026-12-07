@@ -3,6 +3,12 @@ import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { query } from '@/lib/db/pool';
 import { getCompanyEntitlement } from '@/lib/entitlements/service';
+import {
+  computeOverLimitQuotas,
+  getOrCreateBillingPeriod,
+  getResourceUsageSnapshot,
+  resolveCompanyPlanTerms,
+} from '@/lib/entitlements/quotas';
 
 export async function GET() {
   try {
@@ -13,27 +19,24 @@ export async function GET() {
     }
 
     const canManageBilling = ctx.role === 'owner' || ctx.role === 'admin';
-
-    const usageRes = await query<{
-      employee_count: string;
-      whatsapp_count: string;
-      ai_agent_count: string;
-    }>(
-      `SELECT
-         (SELECT count(*) FROM public.workspace_employees WHERE account_id = $1)::text AS employee_count,
-         (SELECT count(*) FROM public.whatsapp_config WHERE account_id = $1 AND status = 'connected')::text AS whatsapp_count,
-         (SELECT count(*) FROM public.ai_agents WHERE account_id = $1 AND is_active = true)::text AS ai_agent_count`,
-      [ctx.accountId]
+    const [terms, resourceUsage, periodUsage] = await Promise.all([
+      resolveCompanyPlanTerms(ctx.accountId),
+      getResourceUsageSnapshot(ctx.accountId),
+      getOrCreateBillingPeriod(ctx.accountId),
+    ]);
+    const overLimitQuotas = computeOverLimitQuotas(
+      terms.effectiveLimits,
+      resourceUsage
     );
 
     const usage = {
-      employees: Number(usageRes.rows[0]?.employee_count ?? 0),
-      whatsappAccounts: Number(usageRes.rows[0]?.whatsapp_count ?? 0),
-      aiAgents: Number(usageRes.rows[0]?.ai_agent_count ?? 0),
+      employees: resourceUsage.employees,
+      whatsappAccounts: resourceUsage.whatsapp_accounts,
+      aiAgents: resourceUsage.ai_agents,
     };
 
     if (!canManageBilling) {
-      // Employees see only operational access status without billing details
+      // Employees see only operational access status & feature availability without billing details
       return NextResponse.json({
         role: ctx.role,
         canManageBilling: false,
@@ -45,7 +48,7 @@ export async function GET() {
           isBlocked: entitlement.isBlocked,
           daysRemaining: entitlement.daysRemaining,
           graceDaysRemaining: entitlement.graceDaysRemaining,
-          enabledFeatures: entitlement.enabledFeatures,
+          enabledFeatures: terms.effectiveFeatures,
         },
       });
     }
@@ -69,6 +72,10 @@ export async function GET() {
       role: ctx.role,
       canManageBilling: true,
       entitlement,
+      planTerms: terms,
+      resourceUsage,
+      periodUsage,
+      overLimitQuotas,
       usage,
       renewalRequests: reqRes.rows,
     });

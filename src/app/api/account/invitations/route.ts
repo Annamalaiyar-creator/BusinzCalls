@@ -18,6 +18,11 @@
 // ============================================================
 
 import { NextResponse } from 'next/server';
+import {
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { withTenantTransaction } from '@/lib/db/pool';
@@ -228,6 +233,21 @@ export async function POST(request: Request) {
       label = trimmed === '' ? null : trimmed;
     }
 
+    const empResv = await reserveResourceQuota({
+      accountId: ctx.accountId,
+      resourceKey: 'employees',
+    });
+    const roleResv =
+      role === 'admin' || role === 'manager'
+        ? await reserveResourceQuota({
+            accountId: ctx.accountId,
+            resourceKey: role === 'admin' ? 'admins' : 'managers',
+          }).catch(async (err) => {
+            await releaseResourceReservation(empResv.reservationId);
+            throw err;
+          })
+        : null;
+
     const { token, hash } = generateInviteToken();
 
     let data: unknown;
@@ -244,7 +264,11 @@ export async function POST(request: Request) {
           )
       );
       data = res.rows[0];
+      await commitResourceReservation(empResv.reservationId);
+      if (roleResv) await commitResourceReservation(roleResv.reservationId);
     } catch (error) {
+      await releaseResourceReservation(empResv.reservationId);
+      if (roleResv) await releaseResourceReservation(roleResv.reservationId);
       console.error('[POST /api/account/invitations] insert error:', error);
       return NextResponse.json(
         { error: t('account.invitations.createFailed') },

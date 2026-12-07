@@ -24,6 +24,12 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
 import { generateApiKey } from '@/lib/api-keys/keys';
 import { normalizeScopes } from '@/lib/api-keys/scopes';
@@ -127,6 +133,12 @@ export async function POST(request: Request) {
       ).toISOString();
     }
 
+    await assertFeatureEnabled(ctx.accountId, 'public_api');
+    const keyResv = await reserveResourceQuota({
+      accountId: ctx.accountId,
+      resourceKey: 'api_keys',
+    });
+
     const { plaintext, hash, prefix } = generateApiKey();
 
     let data: unknown;
@@ -139,7 +151,9 @@ export async function POST(request: Request) {
         [ctx.accountId, ctx.userId, rawName, prefix, hash, scopes, expiresAt]
       );
       data = res.rows[0];
+      await commitResourceReservation(keyResv.reservationId);
     } catch (error) {
+      await releaseResourceReservation(keyResv.reservationId);
       console.error('[POST /api/account/api-keys] insert error:', error);
       return NextResponse.json(
         { error: t('account.apiKeys.createFailed') },

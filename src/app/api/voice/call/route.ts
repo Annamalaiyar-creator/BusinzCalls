@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
+import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -23,6 +24,7 @@ export async function POST(request: Request) {
   try {
     const { accountId, userId } = await requireRole('agent');
     await assertCompanyOutboundAllowed(accountId, 'voice_calling');
+    await assertFeatureEnabled(accountId, 'voice_calling');
 
     const limit = checkRateLimit(`voice-call:${userId}`, RATE_LIMITS.voiceCall);
     if (!limit.success) return rateLimitResponse(limit);

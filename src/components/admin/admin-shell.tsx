@@ -49,7 +49,7 @@ const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   { id: 'dashboard', label: 'Dashboard', href: '/admin', icon: LayoutDashboard },
   { id: 'companies', label: 'Companies', href: '/admin/companies', icon: Building2 },
   { id: 'trials', label: 'Trials', href: '/admin/trials', icon: Clock },
-  { id: 'plans', label: 'Plans', icon: Layers, pendingLabel: 'M4' },
+  { id: 'plans', label: 'Plans', href: '/admin/plans', icon: Layers },
   { id: 'subscriptions', label: 'Subscriptions', href: '/admin/subscriptions', icon: CreditCard },
   { id: 'usage', label: 'Usage', icon: Activity, pendingLabel: 'M4' },
   { id: 'admin-users', label: 'Admin Users', href: '/admin/users', icon: Users },

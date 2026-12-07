@@ -9,6 +9,7 @@ import { processLeadAutomationForConversation } from '@/lib/leads/automation-ser
 import { buildSystemPrompt } from './defaults';
 import { buildHandoffSummary } from './handoff';
 import { logAiUsage } from './usage';
+import type { AiUsage } from './types';
 import { latestUserMessage } from './query';
 import {
   DEFAULT_APPROVED_TEST_NUMBERS,
@@ -36,6 +37,10 @@ import {
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 import { evaluateCompanyAccess, type EnabledFeatures } from '@/lib/entitlements/service';
+import {
+  reconcileMeteredUsage,
+  reserveMeteredUsage,
+} from '@/lib/entitlements/quotas';
 
 interface DispatchArgs {
   accountId: string;
@@ -604,21 +609,54 @@ export async function dispatchInboundToAiReply(
       language: resolvedAgent?.language ?? null,
     });
 
-    const { text, handoff, usage } = resolvedAgent
-      ? await generateReplyWithAuthorizedTools({
-          accountId,
-          agentId: resolvedAgent.id,
-          conversationId,
-          inboundMessageId: inboundMessageId ?? null,
-          config,
-          systemPrompt,
-          messages,
-        })
-      : await generateReply({
-          config,
-          systemPrompt,
-          messages,
-        });
+    const usageIdemKey = inboundMessageId
+      ? `ai_req:${inboundMessageId}`
+      : `ai_req:${conversationId}:${Date.now()}`;
+    await reserveMeteredUsage({
+      accountId,
+      metricKey: 'ai_requests',
+      amount: 1,
+      idempotencyKey: usageIdemKey,
+    });
+
+    let text: string | null = null;
+    let handoff = false;
+    let usage: AiUsage | null = null;
+    try {
+      const generated = resolvedAgent
+        ? await generateReplyWithAuthorizedTools({
+            accountId,
+            agentId: resolvedAgent.id,
+            conversationId,
+            inboundMessageId: inboundMessageId ?? null,
+            config,
+            systemPrompt,
+            messages,
+          })
+        : await generateReply({
+            config,
+            systemPrompt,
+            messages,
+          });
+      text = generated.text;
+      handoff = generated.handoff;
+      usage = generated.usage;
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: usageIdemKey,
+        status: 'committed',
+        actualAmount: 1,
+        inputTokens: usage?.promptTokens ?? 0,
+        outputTokens: usage?.completionTokens ?? 0,
+      }).catch(() => {});
+    } catch (genErr) {
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: usageIdemKey,
+        status: 'released',
+      }).catch(() => {});
+      throw genErr;
+    }
 
     void logAiUsage({
       accountId,

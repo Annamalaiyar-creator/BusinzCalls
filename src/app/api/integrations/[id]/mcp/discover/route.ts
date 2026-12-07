@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
+import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 import { withTenantTransaction } from '@/lib/db/pool';
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -14,6 +15,7 @@ export async function POST(
   try {
     const { accountId, userId } = await requireRole('admin');
     await assertCompanyOutboundAllowed(accountId, 'mcp');
+    await assertFeatureEnabled(accountId, 'mcp_integrations');
     const limit = checkRateLimit(`mcp-discover:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 

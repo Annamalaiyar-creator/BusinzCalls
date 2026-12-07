@@ -2,6 +2,12 @@ import { NextResponse } from 'next/server';
 import { requirePermission, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
+import {
   listWorkspaceEmployees,
   upsertWorkspaceEmployee,
 } from '@/lib/auth/employees';
@@ -53,27 +59,55 @@ export async function POST(request: Request) {
       );
     }
 
-    const employee = await upsertWorkspaceEmployee({
+    if (accessMode === 'custom_access') {
+      await assertFeatureEnabled(ctx.accountId, 'custom_permissions');
+    }
+
+    const empResv = await reserveResourceQuota({
       accountId: ctx.accountId,
-      actorUserId: ctx.userId,
-      userId: typeof body.user_id === 'string' && body.user_id.trim() ? body.user_id.trim() : null,
-      fullName: body.full_name.trim(),
-      email: typeof body.email === 'string' ? body.email.trim() || null : null,
-      phone: typeof body.phone === 'string' ? body.phone.trim() || null : null,
-      role,
-      accessMode,
-      permissions:
-        body.permissions && typeof body.permissions === 'object'
-          ? (body.permissions as Record<string, boolean>)
-          : {},
-      assignedWhatsappConfigIds: Array.isArray(body.assigned_whatsapp_config_ids)
-        ? body.assigned_whatsapp_config_ids.filter(
-            (id: unknown): id is string => typeof id === 'string' && id.trim().length > 0
-          )
-        : [],
-      isActive: typeof body.is_active === 'boolean' ? body.is_active : true,
-      notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
+      resourceKey: 'employees',
     });
+    const roleResv =
+      role === 'admin' || role === 'manager'
+        ? await reserveResourceQuota({
+            accountId: ctx.accountId,
+            resourceKey: role === 'admin' ? 'admins' : 'managers',
+          }).catch(async (err) => {
+            await releaseResourceReservation(empResv.reservationId);
+            throw err;
+          })
+        : null;
+
+    let employee;
+    try {
+      employee = await upsertWorkspaceEmployee({
+        accountId: ctx.accountId,
+        actorUserId: ctx.userId,
+        userId: typeof body.user_id === 'string' && body.user_id.trim() ? body.user_id.trim() : null,
+        fullName: body.full_name.trim(),
+        email: typeof body.email === 'string' ? body.email.trim() || null : null,
+        phone: typeof body.phone === 'string' ? body.phone.trim() || null : null,
+        role,
+        accessMode,
+        permissions:
+          body.permissions && typeof body.permissions === 'object'
+            ? (body.permissions as Record<string, boolean>)
+            : {},
+        assignedWhatsappConfigIds: Array.isArray(body.assigned_whatsapp_config_ids)
+          ? body.assigned_whatsapp_config_ids.filter(
+              (id: unknown): id is string => typeof id === 'string' && id.trim().length > 0
+            )
+          : [],
+        isActive: typeof body.is_active === 'boolean' ? body.is_active : true,
+        notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
+      });
+      await commitResourceReservation(empResv.reservationId);
+      if (roleResv) await commitResourceReservation(roleResv.reservationId);
+    } catch (err) {
+      await releaseResourceReservation(empResv.reservationId);
+      if (roleResv) await releaseResourceReservation(roleResv.reservationId);
+      throw err;
+    }
 
     return NextResponse.json({ employee }, { status: 201 });
   } catch (err) {
