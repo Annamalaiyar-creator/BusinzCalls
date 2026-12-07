@@ -369,15 +369,6 @@ export function ContactSidebar({ contact, conversationId }: ContactSidebarProps)
             </div>
           </div>
 
-          {conversationId && (
-            <>
-              <div className="border-border my-4 border-t" />
-              <CrmLeadPanel conversationId={conversationId} />
-              <div className="border-border my-4 border-t" />
-              <CrmQuotationPanel conversationId={conversationId} />
-            </>
-          )}
-
           {/* Divider */}
           <div className="border-border my-4 border-t" />
 

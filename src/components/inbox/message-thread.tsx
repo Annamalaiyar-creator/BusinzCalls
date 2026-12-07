@@ -1023,9 +1023,9 @@ export function MessageThread({
     // Issue #257.
     <div className={cn('flex min-w-0 flex-1 flex-col', DOODLE_BG_CLASSES)}>
       {/* Header — solid card surface sits on top of the doodle so the
-          name/avatar/dropdowns stay legible. */}
-      <div className="border-border bg-card flex items-center justify-between gap-2 border-b px-3 py-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          name/avatar/dropdowns stay legible without overlapping. */}
+      <div className="border-border bg-card flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
           {/* Back-to-list button — mobile only. Hidden on lg+ where the
               conversation list is always visible next to the thread. */}
           {onBack && (
@@ -1041,10 +1041,24 @@ export function MessageThread({
           <div className="bg-muted text-foreground flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-sm font-medium">
             {displayName.charAt(0).toUpperCase()}
           </div>
-          <div className="min-w-0">
-            <h2 className="text-foreground truncate text-sm font-semibold">
-              {displayName}
-            </h2>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-foreground truncate text-sm font-semibold">
+                {displayName}
+              </h2>
+              <Badge
+                variant="outline"
+                className={cn(
+                  'border-border hidden shrink-0 gap-1 whitespace-nowrap text-[10px] xl:inline-flex',
+                  sessionInfo.expired
+                    ? 'text-red-700 dark:text-red-400'
+                    : 'text-primary'
+                )}
+              >
+                <Clock className="h-3 w-3" />
+                {sessionInfo.remaining}
+              </Badge>
+            </div>
             <p className="text-muted-foreground truncate text-xs">
               {contactHandle(contact)}
               {(conversation.whatsapp_account_name ||
@@ -1059,23 +1073,9 @@ export function MessageThread({
               )}
             </p>
           </div>
-          {/* Session timer badge — hidden on the narrowest phones so
-              the name + back arrow keep their room. */}
-          <Badge
-            variant="outline"
-            className={cn(
-              'border-border ml-1 hidden gap-1 text-[10px] sm:ml-2 sm:inline-flex',
-              sessionInfo.expired
-                ? 'text-red-700 dark:text-red-400'
-                : 'text-primary'
-            )}
-          >
-            <Clock className="h-3 w-3" />
-            {sessionInfo.remaining}
-          </Badge>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {/* Contact-panel toggle — desktop only. The contact sidebar
               eats a chunk of horizontal width that crowds the thread on
               smaller laptops; this lets agents reclaim it when they just
