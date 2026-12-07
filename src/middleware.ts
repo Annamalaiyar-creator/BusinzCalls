@@ -85,6 +85,9 @@ export async function middleware(request: NextRequest) {
     '/agents',
     '/integrations',
     '/notifications',
+    '/monitoring',
+    '/my-leads',
+    '/my-ai',
     '/settings',
   ];
   if (

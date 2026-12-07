@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { requirePermission, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 
 export async function GET() {
   try {
-    const { accountId } = await getCurrentAccount();
+    const { accountId } = await requirePermission('integrations.manage');
 
     try {
       const { rows } = await query(

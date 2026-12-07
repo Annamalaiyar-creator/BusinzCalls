@@ -258,6 +258,8 @@ export function AiConfig() {
   ]);
   const [newTestNumber, setNewTestNumber] = useState('');
   const [maxPerConversation, setMaxPerConversation] = useState(3);
+  const [autoResumeMinutes, setAutoResumeMinutes] = useState<string>('manual');
+  const [customResumeMinutes, setCustomResumeMinutes] = useState<number>(45);
   const autoReplyEnabled = replyMode !== 'disabled';
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
@@ -318,6 +320,15 @@ export function AiConfig() {
             : [...DEFAULT_APPROVED_TEST_NUMBERS]
         );
         setMaxPerConversation(data.auto_reply_max_per_conversation ?? 3);
+        const arm = data.auto_resume_minutes;
+        if (arm === null || arm === undefined) {
+          setAutoResumeMinutes('manual');
+        } else if (['15', '30', '60', '240', '1440'].includes(String(arm))) {
+          setAutoResumeMinutes(String(arm));
+        } else {
+          setAutoResumeMinutes('custom');
+          setCustomResumeMinutes(Number(arm) || 45);
+        }
         setHandoffAgentId(data.handoff_agent_id ?? '');
         setHasStoredKey(Boolean(data.has_key));
         setApiKey(data.has_key ? MASKED_KEY : '');
@@ -465,6 +476,12 @@ export function AiConfig() {
     reply_mode: replyMode,
     approved_test_numbers: approvedTestNumbers,
     auto_reply_max_per_conversation: maxPerConversation,
+    auto_resume_minutes:
+      autoResumeMinutes === 'manual'
+        ? null
+        : autoResumeMinutes === 'custom'
+          ? Math.max(1, customResumeMinutes)
+          : Number(autoResumeMinutes),
     handoff_agent_id: handoffAgentId || null,
     whatsapp_config_id:
       selectedWaConfigId && selectedWaConfigId !== 'default'
@@ -920,6 +937,53 @@ export function AiConfig() {
                     className="w-16"
                     title="Max auto-replies per conversation"
                   />
+                </div>
+              </div>
+
+              <div className="border-border flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-medium">
+                    Automatic AI Resume After Human Takeover
+                  </Label>
+                  <p className="text-muted-foreground text-xs">
+                    Inactivity window after a human reply before AI resumes on new incoming messages.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Select
+                    value={autoResumeMinutes}
+                    onValueChange={(v) => setAutoResumeMinutes(v ?? 'manual')}
+                    disabled={disabled}
+                  >
+                    <SelectTrigger className="w-44">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="15">15 minutes</SelectItem>
+                      <SelectItem value="30">30 minutes</SelectItem>
+                      <SelectItem value="60">1 hour</SelectItem>
+                      <SelectItem value="240">4 hours</SelectItem>
+                      <SelectItem value="1440">24 hours</SelectItem>
+                      <SelectItem value="manual">Manual resume only</SelectItem>
+                      <SelectItem value="custom">Custom duration</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {autoResumeMinutes === 'custom' && (
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10080}
+                      value={customResumeMinutes}
+                      onChange={(e) =>
+                        setCustomResumeMinutes(
+                          Math.max(1, Number(e.target.value) || 1)
+                        )
+                      }
+                      disabled={disabled}
+                      className="w-20"
+                      title="Custom inactivity minutes"
+                    />
+                  )}
                 </div>
               </div>
 

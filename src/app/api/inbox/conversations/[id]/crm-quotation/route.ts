@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { getCurrentEmployeeContext, toErrorResponse } from '@/lib/auth/account';
+import { assertUserCanAccessConversation } from '@/lib/auth/resource-access';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { withTenantTransaction } from '@/lib/db/pool';
 import { loadConversationSalesContext } from '@/lib/ai/sales-context';
@@ -15,8 +16,9 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId } = await requireRole('agent');
+    const { accountId, userId, role, permissions } = await getCurrentEmployeeContext();
     const { id: conversationId } = await context.params;
+    await assertUserCanAccessConversation({ accountId, userId, role, permissions, conversationId });
     const { searchParams } = new URL(request.url);
     const quotation = await getConversationCrmQuotation(accountId, conversationId);
 
@@ -74,8 +76,9 @@ export async function POST(
     if (!verifyCsrfOrigin(request)) {
       return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
     }
-    const { accountId } = await requireRole('agent');
+    const { accountId, userId, role, permissions } = await getCurrentEmployeeContext();
     const { id: conversationId } = await context.params;
+    await assertUserCanAccessConversation({ accountId, userId, role, permissions, conversationId });
     const body = (await request.json().catch(() => ({}))) as {
       items?: Array<{ code: string; quantity: number }>;
       discountRequested?: boolean;

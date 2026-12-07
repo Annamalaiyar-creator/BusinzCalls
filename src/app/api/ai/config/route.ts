@@ -59,6 +59,7 @@ export async function GET(request: Request) {
             `SELECT provider, model, base_url, system_prompt, is_active,
                     auto_reply_enabled, reply_mode, approved_test_numbers,
                     auto_reply_max_per_conversation,
+                    auto_resume_minutes, ai_control_mode, employee_can_toggle_ai,
                     handoff_agent_id, api_key, embeddings_api_key,
                     whatsapp_config_id, inherit_workspace_defaults
              FROM public.ai_configs
@@ -70,6 +71,7 @@ export async function GET(request: Request) {
             `SELECT provider, model, base_url, system_prompt, is_active,
                     auto_reply_enabled, reply_mode, approved_test_numbers,
                     auto_reply_max_per_conversation,
+                    auto_resume_minutes, ai_control_mode, employee_can_toggle_ai,
                     handoff_agent_id, api_key, embeddings_api_key,
                     whatsapp_config_id, inherit_workspace_defaults
              FROM public.ai_configs
@@ -370,6 +372,27 @@ export async function POST(request: Request) {
       shared.approved_test_numbers = approvedTestNumbers;
     } else if (!existing) {
       shared.approved_test_numbers = [...DEFAULT_APPROVED_TEST_NUMBERS];
+    }
+    if (body.auto_resume_minutes !== undefined) {
+      if (body.auto_resume_minutes === null) {
+        shared.auto_resume_minutes = null;
+      } else if (
+        typeof body.auto_resume_minutes === 'number' &&
+        Number.isFinite(body.auto_resume_minutes) &&
+        body.auto_resume_minutes > 0
+      ) {
+        shared.auto_resume_minutes = Math.round(body.auto_resume_minutes);
+      }
+    }
+    if (
+      body.ai_control_mode === 'ai_active' ||
+      body.ai_control_mode === 'draft_only' ||
+      body.ai_control_mode === 'ai_disabled'
+    ) {
+      shared.ai_control_mode = body.ai_control_mode;
+    }
+    if (typeof body.employee_can_toggle_ai === 'boolean') {
+      shared.employee_can_toggle_ai = body.employee_can_toggle_ai;
     }
     // Only touch the handoff target when the form actually sent the field,
     // so a partial save (e.g. flipping a toggle) doesn't wipe it.

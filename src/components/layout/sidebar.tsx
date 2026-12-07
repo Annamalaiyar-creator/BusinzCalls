@@ -8,8 +8,12 @@ import { useAuth } from '@/hooks/use-auth';
 import { useTotalUnread } from '@/hooks/use-total-unread';
 import { useUnreadNotifications } from '@/hooks/use-unread-notifications';
 import {
+  Activity,
+  Bot,
+  Briefcase,
   Crown,
   LogOut,
+  MessageSquare,
   Settings,
   Shield,
   User,
@@ -19,6 +23,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
+import { useAccess } from '@/hooks/use-access';
 import { BrandMark } from '@/components/layout/brand-mark';
 import {
   NAV_GROUPS,
@@ -42,7 +47,15 @@ const ROLE_CHIP: Record<AccountRole, { icon: typeof Crown; labelKey: string }> =
       icon: Shield,
       labelKey: 'roleAdmin',
     },
+    manager: {
+      icon: Shield,
+      labelKey: 'roleAdmin',
+    },
     agent: {
+      icon: UserCog,
+      labelKey: 'roleAgent',
+    },
+    employee: {
       icon: UserCog,
       labelKey: 'roleAgent',
     },
@@ -74,6 +87,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
   const t = useTranslations('Sidebar');
   const pathname = usePathname();
   const { profile, profileLoading, account, accountRole, signOut } = useAuth();
+  const access = useAccess();
   const totalUnread = useTotalUnread();
   const unreadNotifications = useUnreadNotifications();
   // Desktop collapse: shrink sidebar to icons-only width.
@@ -275,24 +289,100 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
         {/* Main navigation */}
         <nav className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-3">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.labelKey}>
+          {access.restrictedEmployeeView ? (
+            <div>
               <p
                 className={cn(
                   'text-sidebar-foreground/65 px-3 pb-1.5 text-xs font-medium',
                   collapsed && 'lg:sr-only'
                 )}
               >
-                {t(group.labelKey)}
+                Employee Workspace
               </p>
               <ul className="flex flex-col gap-0.5">
-                {group.items.map(renderItem)}
+                {[
+                  ...(access.allowedSections.includes('my_inbox')
+                    ? [{ href: '/inbox', label: 'My Inbox', icon: MessageSquare }]
+                    : []),
+                  ...(access.allowedSections.includes('my_leads')
+                    ? [{ href: '/my-leads', label: 'My Leads', icon: Briefcase }]
+                    : []),
+                  ...(access.allowedSections.includes('my_ai')
+                    ? [{ href: '/my-ai', label: 'My AI', icon: Bot }]
+                    : []),
+                  { href: '/settings?tab=profile', label: 'Profile', icon: User },
+                ].map((item) => {
+                  const active = isActivePath(pathname, item.href.split('?')[0]);
+                  const Icon = item.icon;
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        title={collapsed ? item.label : undefined}
+                        className={cn(
+                          'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                          collapsed && 'lg:justify-center lg:px-0',
+                          active
+                            ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+                            : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                        )}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className={cn('truncate', collapsed && 'lg:hidden')}>
+                          {item.label}
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
-          ))}
-          <ul className="mt-auto flex flex-col gap-0.5">
-            {renderItem(SETTINGS_ITEM)}
-          </ul>
+          ) : (
+            <>
+              {NAV_GROUPS.map((group) => (
+                <div key={group.labelKey}>
+                  <p
+                    className={cn(
+                      'text-sidebar-foreground/65 px-3 pb-1.5 text-xs font-medium',
+                      collapsed && 'lg:sr-only'
+                    )}
+                  >
+                    {t(group.labelKey)}
+                  </p>
+                  <ul className="flex flex-col gap-0.5">
+                    {group.items.map(renderItem)}
+                    {group.labelKey === 'groupWorkspace' &&
+                      (access.permissions['monitoring.view'] ||
+                        accountRole === 'owner' ||
+                        accountRole === 'admin' ||
+                        accountRole === 'manager') && (
+                        <li>
+                          <Link
+                            href="/monitoring"
+                            title={collapsed ? 'Monitoring' : undefined}
+                            className={cn(
+                              'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                              collapsed && 'lg:justify-center lg:px-0',
+                              isActivePath(pathname, '/monitoring')
+                                ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+                                : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                            )}
+                          >
+                            <Activity className="h-4 w-4 shrink-0" />
+                            <span className={cn('truncate', collapsed && 'lg:hidden')}>
+                              Monitoring
+                            </span>
+                          </Link>
+                        </li>
+                      )}
+                  </ul>
+                </div>
+              ))}
+              <ul className="mt-auto flex flex-col gap-0.5">
+                {renderItem(SETTINGS_ITEM)}
+              </ul>
+            </>
+          )}
         </nav>
 
         {/* User section */}

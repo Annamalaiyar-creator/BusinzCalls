@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { requirePermission, requireRole, toErrorResponse } from '@/lib/auth/account';
 import { withTenantTransaction } from '@/lib/db/pool';
 
 export async function GET(
@@ -7,7 +7,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requirePermission('integrations.manage');
     const { id } = await params;
 
     const tools = await withTenantTransaction({ accountId, userId }, async (client) => {

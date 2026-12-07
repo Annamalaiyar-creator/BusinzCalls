@@ -35,9 +35,21 @@ export const ROLE_META: Record<
     variant: 'admin',
     className: 'border-primary/40 bg-primary/10 text-primary',
   },
+  manager: {
+    icon: Shield,
+    label: 'manager',
+    variant: 'admin',
+    className: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  },
   agent: {
     icon: UserCog,
     label: 'agent',
+    variant: 'muted',
+    className: 'border-border bg-muted text-muted-foreground',
+  },
+  employee: {
+    icon: UserCog,
+    label: 'employee',
     variant: 'muted',
     className: 'border-border bg-muted text-muted-foreground',
   },

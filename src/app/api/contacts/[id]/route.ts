@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
+import { getCurrentEmployeeContext, toErrorResponse } from '@/lib/auth/account';
+import { assertUserCanAccessContact } from '@/lib/auth/resource-access';
 import { query } from '@/lib/db/pool';
 
 export async function GET(
@@ -7,8 +8,9 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId } = await getCurrentAccount();
+    const { accountId, userId, role, permissions } = await getCurrentEmployeeContext();
     const { id } = await context.params;
+    await assertUserCanAccessContact({ accountId, userId, role, permissions, contactId: id });
 
     const contactRes = await query(
       `SELECT * FROM public.contacts WHERE id = $1 AND account_id = $2 LIMIT 1`,
@@ -84,8 +86,12 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId } = await requireRole('agent');
+    const { accountId, userId, role, permissions } = await getCurrentEmployeeContext();
+    if (!permissions['inbox.reply'] && role !== 'owner' && role !== 'admin' && role !== 'manager') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const { id } = await context.params;
+    await assertUserCanAccessContact({ accountId, userId, role, permissions, contactId: id });
     const body = await request.json().catch(() => null);
 
     // Custom field values update
@@ -147,8 +153,12 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { accountId } = await requireRole('agent');
+    const { accountId, userId, role, permissions } = await getCurrentEmployeeContext();
+    if (role !== 'owner' && role !== 'admin' && role !== 'manager') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const { id } = await context.params;
+    await assertUserCanAccessContact({ accountId, userId, role, permissions, contactId: id });
     const res = await query(
       `DELETE FROM public.contacts WHERE id = $1 AND account_id = $2`,
       [id, accountId]

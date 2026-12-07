@@ -33,6 +33,7 @@ import {
   runAutomationsForTrigger,
 } from '@/lib/automations/engine';
 import { dispatchInboundToFlows } from '@/lib/flows/engine';
+import { processBusinessEcho } from '@/lib/whatsapp/business-echo';
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply';
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver';
 import {
@@ -1703,82 +1704,4 @@ async function findOrCreateConversation(
     console.error('Error creating conversation:', createError);
     return null;
   }
-}
-
-/**
- * Persist an outbound message sent from the customer's mobile WhatsApp Business App
- * (Coexistence `smb_message_echoes`). Deduplicates by `message_id` and NEVER
- * triggers inbound AI auto-replies.
- */
-async function processBusinessEcho(
-  echo: {
-    id?: string;
-    to?: string;
-    timestamp?: string;
-    type?: string;
-    text?: { body?: string };
-  },
-  accountId: string,
-  userId: string,
-  whatsappConfigId: string
-) {
-  const recipientRaw = typeof echo.to === 'string' ? echo.to.trim() : '';
-  const wamid = typeof echo.id === 'string' ? echo.id.trim() : '';
-  if (!recipientRaw || !wamid) return;
-
-  const normalizedPhone = normalizePhone(recipientRaw);
-  const contact = await findExistingContact(accountId, normalizedPhone || recipientRaw);
-  let contactId = contact?.id;
-  if (!contactId) {
-    const ins = await query<{ id: string }>(
-      `INSERT INTO public.contacts (account_id, user_id, name, phone, primary_whatsapp_config_id)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id`,
-      [accountId, userId, normalizedPhone || recipientRaw, normalizedPhone || recipientRaw, whatsappConfigId]
-    );
-    contactId = ins.rows[0].id;
-  }
-
-  let conversationId: string | null = null;
-  const existingConv = await query<{ id: string }>(
-    `SELECT id FROM public.conversations
-     WHERE account_id = $1 AND contact_id = $2 AND whatsapp_config_id = $3
-     LIMIT 1`,
-    [accountId, contactId, whatsappConfigId]
-  );
-  if (existingConv.rows[0]) {
-    conversationId = existingConv.rows[0].id;
-  } else {
-    const createdConv = await query<{ id: string }>(
-      `INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
-      [accountId, userId, contactId, whatsappConfigId]
-    );
-    conversationId = createdConv.rows[0].id;
-  }
-
-  const contentType = echo.type || 'text';
-  const contentText = echo.text?.body ?? `[${contentType}]`;
-  const sentAt = echo.timestamp
-    ? new Date(Number(echo.timestamp) * 1000).toISOString()
-    : new Date().toISOString();
-
-  await query(
-    `INSERT INTO public.messages (
-       conversation_id, whatsapp_config_id, sender_type, content_type,
-       content_text, message_id, status, created_at
-     ) VALUES ($1, $2, 'agent', $3, $4, $5, 'sent', $6)
-     ON CONFLICT (message_id) WHERE message_id IS NOT NULL DO NOTHING`,
-    [conversationId, whatsappConfigId, contentType, contentText, wamid, sentAt]
-  );
-
-  await query(
-    `UPDATE public.conversations
-     SET last_message_text = $1,
-         last_message_at = $2,
-         updated_at = now()
-     WHERE id = $3 AND account_id = $4`,
-    [contentText, sentAt, conversationId, accountId]
-  );
 }

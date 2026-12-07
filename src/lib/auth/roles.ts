@@ -15,12 +15,14 @@
 // changes a one-file diff.
 // ============================================================
 
-export type AccountRole = 'owner' | 'admin' | 'agent' | 'viewer';
+export type AccountRole = 'owner' | 'admin' | 'manager' | 'agent' | 'employee' | 'viewer';
 
 /** Ordered list of every valid role, lowest privilege first. */
 export const ACCOUNT_ROLES: readonly AccountRole[] = [
   'viewer',
+  'employee',
   'agent',
+  'manager',
   'admin',
   'owner',
 ] as const;
@@ -35,7 +37,10 @@ export function roleRank(role: AccountRole): number {
       return 4;
     case 'admin':
       return 3;
+    case 'manager':
+      return 2.5;
     case 'agent':
+    case 'employee':
       return 2;
     case 'viewer':
       return 1;

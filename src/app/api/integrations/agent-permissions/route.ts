@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { requirePermission, requireRole, toErrorResponse } from '@/lib/auth/account';
 import { withTenantTransaction } from '@/lib/db/pool';
 
 export async function GET(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    const { accountId, userId } = await requirePermission('integrations.manage');
     const url = new URL(request.url);
     const agentId = url.searchParams.get('agentId');
 

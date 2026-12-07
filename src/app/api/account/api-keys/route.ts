@@ -20,7 +20,7 @@
 import { NextResponse } from 'next/server';
 
 import {
-  getCurrentAccount,
+  requirePermission,
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
@@ -48,9 +48,7 @@ const SAFE_COLUMNS =
 
 export async function GET() {
   try {
-    // Any member can view the roster (RLS allows it); we just need a
-    // resolved account context.
-    const ctx = await getCurrentAccount();
+    const ctx = await requirePermission('credentials.view');
 
     let data: unknown[];
     try {

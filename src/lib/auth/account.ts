@@ -3,6 +3,13 @@ import { NextResponse } from 'next/server';
 import { getActiveNativeSession } from '@/lib/auth/session';
 import { query } from '@/lib/db/pool';
 import { hasMinRole, isAccountRole, type AccountRole } from './roles';
+import {
+  hasPermission,
+  type AccessMode,
+  type PermissionKey,
+  type PermissionMap,
+} from './permissions';
+import { resolveUserAccessProfile } from './employees';
 import { getT } from '@/lib/i18n/translate';
 import { ConnectionAccessError } from '@/lib/whatsapp/connections';
 
@@ -108,6 +115,45 @@ export async function requireRole(min: AccountRole): Promise<AccountContext> {
   const ctx = await getCurrentAccount();
   if (!hasMinRole(ctx.role, min)) {
     throw new ForbiddenError(t('requiresRole', { min: t(`roleNames.${min}`) }));
+  }
+  return ctx;
+}
+
+export interface EmployeeAccountContext extends AccountContext {
+  accessMode: AccessMode;
+  permissions: PermissionMap;
+  assignedWhatsappConfigIds: string[];
+}
+
+export async function getCurrentEmployeeContext(): Promise<EmployeeAccountContext> {
+  const ctx = await getCurrentAccount();
+  const profile = await resolveUserAccessProfile({
+    accountId: ctx.accountId,
+    userId: ctx.userId,
+    fallbackRole: ctx.role,
+  });
+
+  if (profile.accessMode === 'whatsapp_only') {
+    throw new ForbiddenError(
+      'This employee is configured for WhatsApp Only mode and does not have BusinzCalls dashboard login access.'
+    );
+  }
+
+  return {
+    ...ctx,
+    role: profile.role,
+    accessMode: profile.accessMode,
+    permissions: profile.permissions,
+    assignedWhatsappConfigIds: profile.assignedWhatsappConfigIds,
+  };
+}
+
+export async function requirePermission(
+  permission: PermissionKey
+): Promise<EmployeeAccountContext> {
+  const ctx = await getCurrentEmployeeContext();
+  if (!hasPermission(ctx.permissions, permission)) {
+    throw new ForbiddenError(`Missing required permission: ${permission}`);
   }
   return ctx;
 }

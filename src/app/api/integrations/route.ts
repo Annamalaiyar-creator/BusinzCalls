@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { requirePermission, requireRole, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -19,7 +19,7 @@ const t = getT('Api');
 
 export async function GET() {
   try {
-    const { accountId } = await requireRole('agent');
+    const { accountId } = await requirePermission('integrations.manage');
     try {
       const { rows } = await query(
         `SELECT i.id, i.name, i.type, i.provider, i.status, i.base_url, i.auth_type, i.config,

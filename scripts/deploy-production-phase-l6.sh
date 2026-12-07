@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Controlled Production Release Script — BusinzCalls Phase L6 (0011-0017)
+# Controlled Production Release Script — BusinzCalls Phase L6 + M (0011-0019)
 # Only targets calls.businz.com. Does NOT touch Businz CRM, HRMS, or other VPS services.
 # DO NOT run without explicit deployment approval.
 
@@ -43,19 +43,19 @@ cp -r .next/static .next/standalone/.next/static
 cp -r public .next/standalone/public
 cp .env.local .next/standalone/.env.local
 
-echo "=== [3/7] Isolated Migration Rehearsal (0011-0017) ==="
+echo "=== [3/7] Isolated Migration Rehearsal (0011-0019) ==="
 REHEARSAL_DB="${DB_NAME}_l6_rehearsal_${TS}"
 sudo -u postgres createdb "${REHEARSAL_DB}"
 trap 'sudo -u postgres dropdb --if-exists "${REHEARSAL_DB}"' EXIT
 sudo -u postgres pg_restore -d "${REHEARSAL_DB}" "${BK_DIR}/${DB_NAME}.dump"
-for m in "${NEW_RELEASE}"/db/migrations/001[1-7]*.sql; do
+for m in "${NEW_RELEASE}"/db/migrations/001[1-9]*.sql; do
   sudo -u postgres psql -d "${REHEARSAL_DB}" -v ON_ERROR_STOP=1 -f "${m}"
 done
 sudo -u postgres dropdb --if-exists "${REHEARSAL_DB}"
 trap - EXIT
 
-echo "=== [4/7] Apply Additive Migrations 0011-0017 to ${DB_NAME} ==="
-for m in "${NEW_RELEASE}"/db/migrations/001[1-7]*.sql; do
+echo "=== [4/7] Apply Additive Migrations 0011-0019 to ${DB_NAME} ==="
+for m in "${NEW_RELEASE}"/db/migrations/001[1-9]*.sql; do
   psql "${MIGRATOR_URL}" -v ON_ERROR_STOP=1 -f "${m}"
 done
 

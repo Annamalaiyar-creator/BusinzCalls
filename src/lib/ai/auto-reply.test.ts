@@ -120,7 +120,7 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
     const claim = h.state.sqlCalls.find((c) =>
       c.sql.includes('SET ai_reply_count = ai_reply_count + 1')
     );
-    expect(claim?.params).toEqual(['conv-1', 'acct-1', 3]);
+    expect(claim?.params).toEqual(['conv-1', 'acct-1', 3, 0]);
     expect(h.engineSendText).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: 'conv-1', text: 'Hello!' })
     );

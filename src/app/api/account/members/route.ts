@@ -14,9 +14,10 @@
 
 import { NextResponse } from 'next/server';
 
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { getCurrentEmployeeContext, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { canManageMembers, isAccountRole } from '@/lib/auth/roles';
+import { isRestrictedEmployeeView } from '@/lib/auth/permissions';
 import type { AccountMember } from '@/types';
 import { getT } from '@/lib/i18n/translate';
 
@@ -33,7 +34,17 @@ interface ProfileRow {
 
 export async function GET() {
   try {
-    const ctx = await getCurrentAccount();
+    const ctx = await getCurrentEmployeeContext();
+    if (
+      isRestrictedEmployeeView({ role: ctx.role, accessMode: ctx.accessMode }) &&
+      !ctx.permissions['members.manage'] &&
+      !ctx.permissions['monitoring.view']
+    ) {
+      return NextResponse.json(
+        { error: 'Restricted employees cannot list workspace members' },
+        { status: 403 }
+      );
+    }
 
     let data: ProfileRow[];
     try {

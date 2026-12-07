@@ -28,6 +28,7 @@ import {
   type DecryptedAiAgent,
   type RoutingReason,
 } from './agents';
+import { evaluateAndApplyAutoResume } from './takeover';
 import {
   engineSendText,
   loadAccountMetaCredentials,
@@ -199,28 +200,78 @@ export async function dispatchInboundToAiReply(
       return;
     }
 
-    const { rows: convRows } = await query<{
+    await evaluateAndApplyAutoResume({ accountId, conversationId }).catch(() => null);
+
+    let convRows: Array<{
       assigned_agent_id: string | null;
       ai_autoreply_disabled: boolean;
+      human_takeover_active?: boolean;
+      manual_pause?: boolean;
+      escalation_locked?: boolean;
+      ai_control_mode?: string | null;
+      takeover_fence_version?: number;
       ai_reply_count: number;
       status?: string;
       last_inbound_at?: string | null;
       whatsapp_config_id?: string | null;
-    }>(
-      `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at, whatsapp_config_id
-       FROM public.conversations
-       WHERE id = $1 AND account_id = $2
-       LIMIT 1`,
-      [conversationId, accountId]
-    );
+    }>;
+    try {
+      const res = await query<{
+        assigned_agent_id: string | null;
+        ai_autoreply_disabled: boolean;
+        human_takeover_active?: boolean;
+        manual_pause?: boolean;
+        escalation_locked?: boolean;
+        ai_control_mode?: string | null;
+        takeover_fence_version?: number;
+        ai_reply_count: number;
+        status?: string;
+        last_inbound_at?: string | null;
+        whatsapp_config_id?: string | null;
+      }>(
+        `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at, whatsapp_config_id,
+                COALESCE(human_takeover_active, false) AS human_takeover_active,
+                COALESCE(manual_pause, false) AS manual_pause,
+                COALESCE(escalation_locked, false) AS escalation_locked,
+                COALESCE(takeover_fence_version, 0) AS takeover_fence_version,
+                ai_control_mode
+         FROM public.conversations
+         WHERE id = $1 AND account_id = $2
+         LIMIT 1`,
+        [conversationId, accountId]
+      );
+      convRows = res.rows;
+    } catch (err) {
+      if ((err as { code?: string })?.code !== '42703') throw err;
+      const res = await query<{
+        assigned_agent_id: string | null;
+        ai_autoreply_disabled: boolean;
+        ai_reply_count: number;
+        status?: string;
+        last_inbound_at?: string | null;
+        whatsapp_config_id?: string | null;
+      }>(
+        `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at, whatsapp_config_id
+         FROM public.conversations
+         WHERE id = $1 AND account_id = $2
+         LIMIT 1`,
+        [conversationId, accountId]
+      );
+      convRows = res.rows;
+    }
     const conv = convRows[0];
     if (!conv) return;
+    const initialFenceVersion = conv.takeover_fence_version ?? 0;
     if (!effectiveWhatsappConfigId && conv.whatsapp_config_id) {
       effectiveWhatsappConfigId = conv.whatsapp_config_id;
     }
 
     const humanTakeover = Boolean(
-      conv.assigned_agent_id || conv.ai_autoreply_disabled
+      conv.assigned_agent_id ||
+        conv.ai_autoreply_disabled ||
+        conv.human_takeover_active ||
+        conv.manual_pause ||
+        conv.escalation_locked
     );
     if (humanTakeover) {
       await recordAiReplyLog({
@@ -234,6 +285,21 @@ export async function dispatchInboundToAiReply(
         replyStatus: 'skipped',
         skippedReason: 'human_takeover',
         humanTakeover: true,
+      });
+      return;
+    }
+
+    if (conv.ai_control_mode === 'draft_only' || conv.ai_control_mode === 'ai_disabled') {
+      await recordAiReplyLog({
+        accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: conv.ai_control_mode === 'draft_only' ? 'draft_only_mode' : 'ai_disabled',
       });
       return;
     }
@@ -617,18 +683,42 @@ export async function dispatchInboundToAiReply(
       }
     }
 
-    const { rows: claimedRows } = await query<{ id: string }>(
-      `UPDATE public.conversations
-       SET ai_reply_count = ai_reply_count + 1
-       WHERE id = $1
-         AND account_id = $2
-         AND ai_reply_count < $3
-         AND ai_autoreply_disabled = false
-         AND assigned_agent_id IS NULL
-         AND COALESCE(status, 'open') <> 'closed'
-       RETURNING id`,
-      [conversationId, accountId, latestConfig.autoReplyMaxPerConversation]
-    );
+    let claimedRows: Array<{ id: string }>;
+    try {
+      const claimRes = await query<{ id: string }>(
+        `UPDATE public.conversations
+         SET ai_reply_count = ai_reply_count + 1
+         WHERE id = $1
+           AND account_id = $2
+           AND ai_reply_count < $3
+           AND ai_autoreply_disabled = false
+           AND assigned_agent_id IS NULL
+           AND COALESCE(human_takeover_active, false) = false
+           AND COALESCE(manual_pause, false) = false
+           AND COALESCE(escalation_locked, false) = false
+           AND COALESCE(ai_control_mode, 'ai_active') = 'ai_active'
+           AND COALESCE(takeover_fence_version, 0) = $4
+           AND COALESCE(status, 'open') <> 'closed'
+         RETURNING id`,
+        [conversationId, accountId, latestConfig.autoReplyMaxPerConversation, initialFenceVersion]
+      );
+      claimedRows = claimRes.rows;
+    } catch (err) {
+      if ((err as { code?: string })?.code !== '42703') throw err;
+      const claimRes = await query<{ id: string }>(
+        `UPDATE public.conversations
+         SET ai_reply_count = ai_reply_count + 1
+         WHERE id = $1
+           AND account_id = $2
+           AND ai_reply_count < $3
+           AND ai_autoreply_disabled = false
+           AND assigned_agent_id IS NULL
+           AND COALESCE(status, 'open') <> 'closed'
+         RETURNING id`,
+        [conversationId, accountId, latestConfig.autoReplyMaxPerConversation]
+      );
+      claimedRows = claimRes.rows;
+    }
     if (claimedRows.length === 0) {
       await finalizeAiReplyLog(claimId, {
         accountId,
