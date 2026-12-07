@@ -316,8 +316,8 @@ describe.skipIf(!hasLocalPostgres())(
       }>(`SELECT * FROM public.get_meta_data_deletion_status($1)`, [data.confirmation_code]);
 
       expect(rows[0]).toBeTruthy();
-      expect(rows[0].status).toBe('pending');
-      expect(rows[0].completed_at).toBeNull();
+      expect(rows[0].status).toBe('completed');
+      expect(rows[0].completed_at).toBeTruthy();
       expect('meta_user_id' in rows[0]).toBe(false);
     });
 

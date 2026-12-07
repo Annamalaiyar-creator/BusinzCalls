@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db/pool';
 import {
   extractSignedRequestFromHttp,
   getMetaEmbeddedSignupConfig,
   verifyMetaSignedRequest,
 } from '@/lib/whatsapp/embedded-signup';
+import { processMetaDataDeletionRequest } from '@/lib/whatsapp/meta-data-deletion';
 
 /**
  * POST /api/meta/data-deletion
@@ -31,14 +31,10 @@ export async function POST(request: Request) {
   }
 
   const confirmationCode = `del_${crypto.randomBytes(12).toString('hex')}`;
-  await query(
-    `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'pending', $3::jsonb)`,
-    [
-      confirmationCode,
-      String(payload.user_id).trim(),
-      JSON.stringify({ source: 'meta_signed_request' }),
-    ]
-  );
+  await processMetaDataDeletionRequest({
+    confirmationCode,
+    metaUserId: String(payload.user_id).trim(),
+  });
 
   const origin =
     process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, '') ||
