@@ -12,6 +12,7 @@ import { useTranslations } from 'next-intl';
 import { SettingsRow } from './settings-row';
 import { SettingsPanelHead } from './settings-panel-head';
 import { LeadAutomationCard } from './lead-automation-card';
+import { QuotationAutomationCard } from './quotation-automation-card';
 
 /**
  * Deals settings — account-wide default currency.
@@ -111,8 +112,9 @@ export function DealsSettings() {
           </CardFooter>
         )}
       </Card>
-      <div className="mt-6">
+      <div className="mt-6 space-y-6">
         <LeadAutomationCard />
+        <QuotationAutomationCard />
       </div>
     </section>
   );

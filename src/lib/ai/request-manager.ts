@@ -1,0 +1,217 @@
+import crypto from 'node:crypto';
+import { query } from '@/lib/db/pool';
+import { AiError, type AiUsage } from './types';
+
+export interface ManagedAiRequestParams<T> {
+  accountId?: string;
+  provider: string;
+  orgQuotaKey?: string;
+  idempotencyKey?: string;
+  estimatedTokens?: number;
+  maxOrgRpm?: number;
+  maxOrgTpm?: number;
+  maxWorkspaceRpm?: number;
+  maxRetries?: number;
+  fn: () => Promise<T & { usage?: AiUsage | null }>;
+}
+
+const DEFAULT_ORG_RPM = 30;
+const DEFAULT_ORG_TPM = 8000;
+const DEFAULT_WORKSPACE_RPM = 20;
+
+export function deriveOrgQuotaKey(provider: string, baseUrl?: string | null, apiKey?: string): string {
+  const host = baseUrl ? (() => { try { return new URL(baseUrl).host; } catch { return provider; } })() : provider;
+  const keyTag = apiKey ? crypto.createHash('sha256').update(apiKey.slice(0, 12)).digest('hex').slice(0, 8) : 'default';
+  return `${provider}:${host}:${keyTag}`;
+}
+
+export async function reclaimExpiredAiQueueLeases(): Promise<number> {
+  try {
+    const res = await query(
+      `UPDATE public.ai_request_queue
+       SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+           worker_id = NULL,
+           lease_expires_at = NULL,
+           updated_at = NOW()
+       WHERE status = 'claimed' AND lease_expires_at < NOW()`
+    );
+    await query(
+      `UPDATE public.ai_request_queue
+       SET status = 'expired', updated_at = NOW()
+       WHERE status = 'queued' AND expires_at < NOW()`
+    );
+    return res.rowCount ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function tryReservePersistentQuota(params: {
+  accountId: string;
+  orgQuotaKey: string;
+  estimatedTokens: number;
+  maxOrgRpm: number;
+  maxOrgTpm: number;
+  maxWorkspaceRpm: number;
+}): Promise<{ allowed: boolean; retryAfterMs?: number; reason?: string }> {
+  const now = new Date();
+  const windowMinute = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
+  const wsKey = `ws:${params.accountId}`;
+
+  try {
+    // Check & reserve org-level RPM/TPM atomically
+    const orgRes = await query<{ request_count: number; reserved_tokens: number }>(
+      `INSERT INTO public.ai_provider_quota_windows (quota_key, window_minute, request_count, reserved_tokens)
+       VALUES ($1, $2, 1, $3)
+       ON CONFLICT (quota_key, window_minute) DO UPDATE SET
+         request_count = public.ai_provider_quota_windows.request_count + 1,
+         reserved_tokens = public.ai_provider_quota_windows.reserved_tokens + EXCLUDED.reserved_tokens
+       RETURNING request_count, reserved_tokens`,
+      [params.orgQuotaKey, windowMinute, params.estimatedTokens]
+    );
+    const orgRow = orgRes.rows[0];
+    if (orgRow && (orgRow.request_count > params.maxOrgRpm || orgRow.reserved_tokens > params.maxOrgTpm)) {
+      const msLeft = 60_000 - (now.getTime() % 60_000);
+      return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'org_quota_exceeded' };
+    }
+
+    // Check & reserve workspace fair-share RPM
+    const wsRes = await query<{ request_count: number }>(
+      `INSERT INTO public.ai_provider_quota_windows (quota_key, window_minute, request_count, reserved_tokens)
+       VALUES ($1, $2, 1, $3)
+       ON CONFLICT (quota_key, window_minute) DO UPDATE SET
+         request_count = public.ai_provider_quota_windows.request_count + 1,
+         reserved_tokens = public.ai_provider_quota_windows.reserved_tokens + EXCLUDED.reserved_tokens
+       RETURNING request_count`,
+      [wsKey, windowMinute, params.estimatedTokens]
+    );
+    if (wsRes.rows[0] && wsRes.rows[0].request_count > params.maxWorkspaceRpm) {
+      const msLeft = 60_000 - (now.getTime() % 60_000);
+      return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'workspace_fair_share_exceeded' };
+    }
+    return { allowed: true };
+  } catch {
+    // Degrade gracefully when DB is unavailable (e.g. unit tests)
+    return { allowed: true };
+  }
+}
+
+export async function reconcileActualTokenUsage(params: {
+  orgQuotaKey: string;
+  estimatedTokens: number;
+  actualTokens: number;
+}): Promise<void> {
+  const windowMinute = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+  const delta = params.actualTokens - params.estimatedTokens;
+  try {
+    await query(
+      `UPDATE public.ai_provider_quota_windows
+       SET actual_tokens = actual_tokens + $3,
+           reserved_tokens = GREATEST(0, reserved_tokens + $4)
+       WHERE quota_key = $1 AND window_minute = $2`,
+      [params.orgQuotaKey, windowMinute, params.actualTokens, delta]
+    );
+  } catch {
+    // Non-fatal in offline unit tests
+  }
+}
+
+export async function claimNextQueuedAiJob(workerId: string): Promise<{ id: string; account_id: string } | null> {
+  try {
+    const res = await query<{ id: string; account_id: string }>(
+      `WITH next_job AS (
+         SELECT id FROM public.ai_request_queue
+         WHERE status = 'queued' AND expires_at > NOW()
+         ORDER BY created_at ASC
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE public.ai_request_queue q
+       SET status = 'claimed',
+           worker_id = $1,
+           attempts = q.attempts + 1,
+           lease_expires_at = NOW() + INTERVAL '30 seconds',
+           updated_at = NOW()
+       FROM next_job
+       WHERE q.id = next_job.id
+       RETURNING q.id, q.account_id`,
+      [workerId]
+    );
+    return res.rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function enqueueAiRequest(params: {
+  accountId: string;
+  provider: string;
+  orgQuotaKey: string;
+  estimatedTokens: number;
+  idempotencyKey?: string;
+}): Promise<{ id: string; deduplicated: boolean } | null> {
+  try {
+    const res = await query<{ id: string }>(
+      `INSERT INTO public.ai_request_queue (account_id, provider, org_quota_key, estimated_tokens, idempotency_key)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (account_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+       RETURNING id`,
+      [params.accountId, params.provider, params.orgQuotaKey, params.estimatedTokens, params.idempotencyKey ?? null]
+    );
+    if (res.rows[0]) return { id: res.rows[0].id, deduplicated: false };
+    return { id: params.idempotencyKey ?? '', deduplicated: true };
+  } catch {
+    return null;
+  }
+}
+
+export async function executeManagedAiRequest<T>(
+  params: ManagedAiRequestParams<T>
+): Promise<T & { usage?: AiUsage | null }> {
+  const maxRetries = params.maxRetries ?? 2;
+  const est = params.estimatedTokens ?? 800;
+  const orgKey = params.orgQuotaKey ?? `global:${params.provider}`;
+  const maxOrgRpm = params.maxOrgRpm ?? (Number(process.env.AI_PROVIDER_MAX_RPM) || DEFAULT_ORG_RPM);
+  const maxOrgTpm = params.maxOrgTpm ?? (Number(process.env.AI_PROVIDER_MAX_TPM) || DEFAULT_ORG_TPM);
+  const maxWsRpm = params.maxWorkspaceRpm ?? (Number(process.env.AI_WORKSPACE_MAX_RPM) || DEFAULT_WORKSPACE_RPM);
+
+  if (params.accountId && !process.env.VITEST) {
+    const quota = await tryReservePersistentQuota({
+      accountId: params.accountId,
+      orgQuotaKey: orgKey,
+      estimatedTokens: est,
+      maxOrgRpm,
+      maxOrgTpm,
+      maxWorkspaceRpm: maxWsRpm,
+    });
+    if (!quota.allowed && quota.retryAfterMs && quota.retryAfterMs <= 15_000) {
+      await new Promise((r) => setTimeout(r, quota.retryAfterMs));
+    }
+  }
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await params.fn();
+      if (params.accountId && !process.env.VITEST && res.usage?.totalTokens) {
+        void reconcileActualTokenUsage({
+          orgQuotaKey: orgKey,
+          estimatedTokens: est,
+          actualTokens: res.usage.totalTokens,
+        });
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      const isRateLimited = err instanceof AiError && err.code === 'rate_limited';
+      if (!isRateLimited || attempt === maxRetries) throw err;
+      const retryAfter = err instanceof AiError && err.retryAfterMs ? err.retryAfterMs : 0;
+      const baseMs = Number(process.env.AI_PROVIDER_BASE_BACKOFF_MS) || 1500;
+      const maxMs = Number(process.env.AI_PROVIDER_MAX_BACKOFF_MS) || 15000;
+      const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
+      const jitter = Math.floor(Math.random() * 400);
+      await new Promise((r) => setTimeout(r, Math.min(maxMs, Math.max(retryAfter, exp + jitter))));
+    }
+  }
+  throw lastErr;
+}

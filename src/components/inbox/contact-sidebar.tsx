@@ -37,6 +37,7 @@ import { getDateLocale } from '@/i18n/date-locale';
 import { contactHandle } from '@/lib/whatsapp/wa-identity';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { CrmLeadPanel } from './crm-lead-panel';
+import { CrmQuotationPanel } from './crm-quotation-panel';
 
 interface ContactSidebarProps {
   contact: Contact | null;
@@ -320,6 +321,8 @@ export function ContactSidebar({ contact, conversationId }: ContactSidebarProps)
             <>
               <div className="border-border my-4 border-t" />
               <CrmLeadPanel conversationId={conversationId} />
+              <div className="border-border my-4 border-t" />
+              <CrmQuotationPanel conversationId={conversationId} />
             </>
           )}
 
@@ -370,6 +373,8 @@ export function ContactSidebar({ contact, conversationId }: ContactSidebarProps)
             <>
               <div className="border-border my-4 border-t" />
               <CrmLeadPanel conversationId={conversationId} />
+              <div className="border-border my-4 border-t" />
+              <CrmQuotationPanel conversationId={conversationId} />
             </>
           )}
 

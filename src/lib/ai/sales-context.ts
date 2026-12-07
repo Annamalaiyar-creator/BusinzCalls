@@ -18,6 +18,12 @@ export interface ConversationSalesContext {
   lastVerifiedPriceAt: string | null;
   stockSnapshot: Record<string, unknown> | null;
   pricingSnapshot: Record<string, unknown> | null;
+  quotationLineItems: Array<{ code: string; name: string; quantity: number; unit: string; unitPrice?: number; gstRate?: number | null }>;
+  billingAddress: string | null;
+  deliveryAddress: string | null;
+  gstin: string | null;
+  linkedCrmLeadId: string | null;
+  linkedCrmQuotationId: string | null;
   updatedAt: string | null;
 }
 
@@ -48,6 +54,12 @@ export async function loadConversationSalesContext(
         last_verified_price_at: string | null;
         stock_snapshot: Record<string, unknown> | null;
         pricing_snapshot: Record<string, unknown> | null;
+        quotation_line_items: Array<{ code: string; name: string; quantity: number; unit: string; unitPrice?: number; gstRate?: number | null }> | null;
+        billing_address: string | null;
+        delivery_address: string | null;
+        gstin: string | null;
+        linked_crm_lead_id: string | null;
+        linked_crm_quotation_id: string | null;
         updated_at: string | null;
       }>(
         `SELECT * FROM public.conversation_sales_context
@@ -74,6 +86,12 @@ export async function loadConversationSalesContext(
         lastVerifiedPriceAt: r.last_verified_price_at,
         stockSnapshot: r.stock_snapshot,
         pricingSnapshot: r.pricing_snapshot,
+        quotationLineItems: Array.isArray(r.quotation_line_items) ? r.quotation_line_items : [],
+        billingAddress: r.billing_address ?? null,
+        deliveryAddress: r.delivery_address ?? null,
+        gstin: r.gstin ?? null,
+        linkedCrmLeadId: r.linked_crm_lead_id ?? null,
+        linkedCrmQuotationId: r.linked_crm_quotation_id ?? null,
         updatedAt: r.updated_at,
       };
     });
@@ -97,12 +115,14 @@ export async function upsertConversationSalesContext(
            account_id, conversation_id, selected_product_id, product_code, product_name,
            requested_quantity, unit, branch_preference, delivery_location,
            customer_name, company_name, email, alternative_phone,
-           last_verified_stock_at, last_verified_price_at, stock_snapshot, pricing_snapshot, updated_at
+           last_verified_stock_at, last_verified_price_at, stock_snapshot, pricing_snapshot,
+           quotation_line_items, billing_address, delivery_address, gstin, linked_crm_lead_id, linked_crm_quotation_id, updated_at
          ) VALUES (
            $1, $2, $3, $4, $5,
            $6, $7, $8, $9,
            $10, $11, $12, $13,
-           $14, $15, $16::jsonb, $17::jsonb, NOW()
+           $14, $15, $16::jsonb, $17::jsonb,
+           COALESCE($18::jsonb, '[]'::jsonb), $19, $20, $21, $22, $23, NOW()
          )
          ON CONFLICT (account_id, conversation_id) DO UPDATE SET
            selected_product_id = COALESCE(EXCLUDED.selected_product_id, public.conversation_sales_context.selected_product_id),
@@ -120,6 +140,12 @@ export async function upsertConversationSalesContext(
            last_verified_price_at = COALESCE(EXCLUDED.last_verified_price_at, public.conversation_sales_context.last_verified_price_at),
            stock_snapshot = COALESCE(EXCLUDED.stock_snapshot, public.conversation_sales_context.stock_snapshot),
            pricing_snapshot = COALESCE(EXCLUDED.pricing_snapshot, public.conversation_sales_context.pricing_snapshot),
+           quotation_line_items = CASE WHEN $18::jsonb IS NOT NULL THEN $18::jsonb ELSE public.conversation_sales_context.quotation_line_items END,
+           billing_address = COALESCE(EXCLUDED.billing_address, public.conversation_sales_context.billing_address),
+           delivery_address = COALESCE(EXCLUDED.delivery_address, public.conversation_sales_context.delivery_address),
+           gstin = COALESCE(EXCLUDED.gstin, public.conversation_sales_context.gstin),
+           linked_crm_lead_id = COALESCE(EXCLUDED.linked_crm_lead_id, public.conversation_sales_context.linked_crm_lead_id),
+           linked_crm_quotation_id = COALESCE(EXCLUDED.linked_crm_quotation_id, public.conversation_sales_context.linked_crm_quotation_id),
            updated_at = NOW()`,
         [
           accountId,
@@ -139,6 +165,12 @@ export async function upsertConversationSalesContext(
           patch.lastVerifiedPriceAt ?? null,
           patch.stockSnapshot ? JSON.stringify(patch.stockSnapshot) : null,
           patch.pricingSnapshot ? JSON.stringify(patch.pricingSnapshot) : null,
+          patch.quotationLineItems ? JSON.stringify(patch.quotationLineItems) : null,
+          patch.billingAddress ?? null,
+          patch.deliveryAddress ?? null,
+          patch.gstin ?? null,
+          patch.linkedCrmLeadId ?? null,
+          patch.linkedCrmQuotationId ?? null,
         ]
       );
     });

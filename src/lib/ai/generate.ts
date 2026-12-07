@@ -10,6 +10,7 @@ import {
 } from './types';
 import { HANDOFF_SENTINEL, aiRequestTimeoutMs } from './defaults';
 import { withProviderRateLimitAndRetry } from './rate-limiter';
+import { deriveOrgQuotaKey, executeManagedAiRequest } from './request-manager';
 import { generateOpenAi } from './providers/openai';
 import { generateOpenAiCompatible } from './providers/openai-compatible';
 import { generateAnthropic } from './providers/anthropic';
@@ -64,9 +65,11 @@ export async function generateReply(
     }
   };
 
-  const result = await withProviderRateLimitAndRetry({
+  const orgQuotaKey = deriveOrgQuotaKey(config.provider, config.baseUrl, config.apiKey);
+  const result = await executeManagedAiRequest({
     accountId: args.accountId,
     provider: config.provider,
+    orgQuotaKey,
     fn: runProvider,
   });
 
