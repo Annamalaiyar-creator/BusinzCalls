@@ -212,6 +212,7 @@ export async function dispatchInboundToAiReply(
       takeover_fence_version?: number;
       ai_reply_count: number;
       status?: string;
+      account_status?: string | null;
       last_inbound_at?: string | null;
       whatsapp_config_id?: string | null;
     }>;
@@ -226,17 +227,20 @@ export async function dispatchInboundToAiReply(
         takeover_fence_version?: number;
         ai_reply_count: number;
         status?: string;
+        account_status?: string | null;
         last_inbound_at?: string | null;
         whatsapp_config_id?: string | null;
       }>(
-        `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, status, last_inbound_at, whatsapp_config_id,
-                COALESCE(human_takeover_active, false) AS human_takeover_active,
-                COALESCE(manual_pause, false) AS manual_pause,
-                COALESCE(escalation_locked, false) AS escalation_locked,
-                COALESCE(takeover_fence_version, 0) AS takeover_fence_version,
-                ai_control_mode
-         FROM public.conversations
-         WHERE id = $1 AND account_id = $2
+        `SELECT assigned_agent_id, ai_autoreply_disabled, ai_reply_count, c.status, c.last_inbound_at, c.whatsapp_config_id,
+                COALESCE(c.human_takeover_active, false) AS human_takeover_active,
+                COALESCE(c.manual_pause, false) AS manual_pause,
+                COALESCE(c.escalation_locked, false) AS escalation_locked,
+                COALESCE(c.takeover_fence_version, 0) AS takeover_fence_version,
+                c.ai_control_mode,
+                a.status AS account_status
+         FROM public.conversations c
+         LEFT JOIN public.accounts a ON a.id = c.account_id
+         WHERE c.id = $1 AND c.account_id = $2
          LIMIT 1`,
         [conversationId, accountId]
       );
@@ -315,6 +319,21 @@ export async function dispatchInboundToAiReply(
         model: logModel,
         replyStatus: 'skipped',
         skippedReason: 'conversation_closed',
+      });
+      return;
+    }
+
+    if (conv.account_status === 'suspended' || conv.account_status === 'cancelled') {
+      await recordAiReplyLog({
+        accountId,
+        whatsappConfigId: effectiveWhatsappConfigId,
+        conversationId,
+        contactId,
+        incomingMessageId: inboundMessageId,
+        provider: logProvider,
+        model: logModel,
+        replyStatus: 'skipped',
+        skippedReason: 'company_suspended',
       });
       return;
     }

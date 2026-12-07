@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
+import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { verifyPassword } from '@/lib/auth/password';
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from '@/lib/rate-limit';
 import {
   createAdminSession,
   recordPlatformAuditLog,
@@ -9,6 +15,15 @@ import {
 
 export async function POST(request: Request) {
   try {
+    if (!verifyCsrfOrigin(request)) {
+      return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
+    }
+    const clientIp = getClientIp(request);
+    const limit = checkRateLimit(`admin-login:${clientIp}`, {
+      limit: 10,
+      windowMs: 60_000,
+    });
+    if (!limit.success) return rateLimitResponse(limit);
     const body = await request.json().catch(() => null);
     const email =
       typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';

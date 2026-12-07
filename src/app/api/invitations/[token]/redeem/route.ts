@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server';
 
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { hashInviteToken } from '@/lib/auth/invitations';
+import { redeemInvitationForExistingUser } from '@/lib/auth/redeem-invitation';
 import { getActiveNativeSession } from '@/lib/auth/session';
-import { withTenantTransaction } from '@/lib/db/pool';
+import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
   getClientIp,
@@ -45,40 +46,29 @@ export async function POST(
   const tokenHash = hashInviteToken(token);
 
   try {
-    const result = await withTenantTransaction(
-      { accountId: session.accountId, userId: session.userId },
-      async (client) => {
-        const { rows } = await client.query<{
-          status: number;
-          error_message: string | null;
-          account_id: string | null;
-          role: string | null;
-        }>(
-          `SELECT status, error_message, account_id, role
-           FROM public.redeem_account_invitation($1, $2, $3)`,
-          [tokenHash, session.userId, session.email]
-        );
-        return rows[0];
-      }
-    );
+    const result = await redeemInvitationForExistingUser({
+      tokenHash,
+      userId: session.userId,
+      userEmail: session.email,
+    });
 
-    if (!result) {
+    if (result.status !== 200 || !result.accountId) {
       return NextResponse.json(
-        { error: t('invitations.redeemFailed') },
-        { status: 500 }
-      );
-    }
-
-    if (result.status !== 200) {
-      return NextResponse.json(
-        { error: result.error_message || t('invitations.redeemFailed') },
+        { error: result.errorMessage || t('invitations.redeemFailed') },
         { status: result.status }
       );
     }
 
+    await query(
+      `UPDATE public.user_sessions
+       SET account_id = $1, last_seen_at = now()
+       WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL`,
+      [result.accountId, session.sessionId, session.userId]
+    );
+
     return NextResponse.json({
       ok: true,
-      accountId: result.account_id,
+      accountId: result.accountId,
       role: result.role,
     });
   } catch (err) {

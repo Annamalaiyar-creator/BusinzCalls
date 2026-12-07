@@ -24,6 +24,7 @@ import {
   PanelLeftOpen,
 } from 'lucide-react';
 import { useAccess } from '@/hooks/use-access';
+import { CompanySwitcher } from '@/components/layout/company-switcher';
 import { BrandMark } from '@/components/layout/brand-mark';
 import {
   NAV_GROUPS,
@@ -387,6 +388,10 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
         {/* User section */}
         <div className="border-sidebar-border shrink-0 border-t p-3">
+          <CompanySwitcher
+            currentName={account?.name ?? t('title')}
+            collapsed={collapsed}
+          />
           {/* Account name display — surfaced only when the account
               name differs from the user's own name (see
               `showAccountStrip`). For a default solo account the two

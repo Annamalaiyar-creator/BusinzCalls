@@ -31,19 +31,24 @@ export async function GET(
       expires_at: string;
       accepted_at: string | null;
       redeemed_at: string | null;
+      revoked_at?: string | null;
       account_name: string;
     }>(
       `SELECT role, expires_at::text AS expires_at,
               accepted_at::text AS accepted_at,
               redeemed_at::text AS redeemed_at,
+              revoked_at::text AS revoked_at,
               account_name
-       FROM public.peek_account_invitation($1)`,
+       FROM public.peek_account_invitation_v2($1)`,
       [hashInviteToken(token)]
     );
 
     const inv = rows[0];
     if (!inv) {
       return NextResponse.json({ ok: false, reason: 'not_found' });
+    }
+    if (inv.revoked_at) {
+      return NextResponse.json({ ok: false, reason: 'revoked' });
     }
     if (inv.accepted_at || inv.redeemed_at) {
       return NextResponse.json({ ok: false, reason: 'used' });

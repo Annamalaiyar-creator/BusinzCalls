@@ -127,14 +127,19 @@ export async function getActiveNativeSession(
        u.id AS user_id,
        u.email,
        s.account_id,
-       p.account_role,
+       COALESCE(m.role, p.account_role) AS account_role,
        p.full_name
      FROM public.user_sessions s
      JOIN public.users u ON u.id = s.user_id
-     JOIN public.profiles p ON p.user_id = u.id AND p.account_id = s.account_id
+     JOIN public.profiles p ON p.user_id = u.id
+     JOIN public.accounts a ON a.id = s.account_id
+     LEFT JOIN public.account_memberships m
+       ON m.user_id = u.id AND m.account_id = s.account_id AND m.is_active = true
      WHERE s.token_hash = $1
        AND s.revoked_at IS NULL
        AND s.expires_at > now()
+       AND (m.id IS NOT NULL OR p.account_id = s.account_id)
+       AND COALESCE(a.status, 'active') NOT IN ('suspended', 'cancelled')
      LIMIT 1`,
     [tokenHash]
   );

@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db/pool';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { hashInviteToken } from '@/lib/auth/invitations';
 import { hashPassword } from '@/lib/auth/password';
+import { redeemInvitationForNewUser } from '@/lib/auth/redeem-invitation';
 import {
   createNativeSession,
   SESSION_COOKIE_NAME,
@@ -30,38 +30,31 @@ export async function POST(request: Request) {
   const tokenHash = hashInviteToken(token);
   const passwordHash = await hashPassword(password);
 
-  const { rows } = await query<{
-    status: number;
-    error_message: string | null;
-    user_id: string | null;
-    account_id: string | null;
-    role: string | null;
-    email: string | null;
-  }>(
-    `SELECT status, error_message, user_id, account_id, role, email
-     FROM public.redeem_invitation_new_user($1, $2, $3, $4)`,
-    [tokenHash, emailInput, passwordHash, fullName]
-  );
+  const result = await redeemInvitationForNewUser({
+    tokenHash,
+    emailInput,
+    passwordHash,
+    fullName,
+  });
 
-  const result = rows[0];
-  if (!result || result.status !== 201 || !result.user_id || !result.account_id || !result.role || !result.email) {
+  if (result.status !== 201 || !result.userId || !result.accountId || !result.role || !result.email) {
     return NextResponse.json(
-      { error: result?.error_message || 'Invalid or expired invitation.' },
-      { status: result?.status ?? 500 }
+      { error: result.errorMessage || 'Invalid or expired invitation.' },
+      { status: result.status }
     );
   }
 
   const session = await createNativeSession({
-    userId: result.user_id,
-    accountId: result.account_id,
+    userId: result.userId,
+    accountId: result.accountId,
     ipAddress: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || null,
     userAgent: request.headers.get('user-agent'),
   });
 
   const res = NextResponse.json(
     {
-      user: { id: result.user_id, email: result.email, fullName },
-      accountId: result.account_id,
+      user: { id: result.userId, email: result.email, fullName },
+      accountId: result.accountId,
       role: result.role,
     },
     { status: 201 }

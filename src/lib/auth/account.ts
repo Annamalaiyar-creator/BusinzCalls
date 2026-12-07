@@ -80,18 +80,39 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   if (!profileRow || !profileRow.account_id || !profileRow.account_role) {
     throw new ForbiddenError(t('notLinked'));
   }
-  if (!isAccountRole(profileRow.account_role)) {
-    throw new ForbiddenError(`Unknown account role: ${profileRow.account_role}`);
+
+  let effectiveAccountId = profileRow.account_id;
+  let effectiveRoleRaw = profileRow.account_role;
+
+  // Multi-company support: when session.accountId differs from the default profile
+  // workspace, verify explicit membership in account_memberships.
+  if (session.accountId && session.accountId !== profileRow.account_id) {
+    const mRes = await query<{ role: string }>(
+      `SELECT role FROM public.account_memberships
+       WHERE user_id = $1 AND account_id = $2 AND is_active = true
+       LIMIT 1`,
+      [session.userId, session.accountId]
+    ).catch(() => ({ rows: [] as Array<{ role: string }> }));
+
+    if (mRes.rows.length === 0) {
+      throw new ForbiddenError('Not an active member of the selected workspace');
+    }
+    effectiveAccountId = session.accountId;
+    effectiveRoleRaw = mRes.rows[0].role;
   }
 
-  let accountRow: { id: string; name: string } | undefined;
+  if (!isAccountRole(effectiveRoleRaw)) {
+    throw new ForbiddenError(`Unknown account role: ${effectiveRoleRaw}`);
+  }
+
+  let accountRow: { id: string; name: string; status?: string } | undefined;
   try {
-    const res = await query<{ id: string; name: string }>(
-      `SELECT id, name
+    const res = await query<{ id: string; name: string; status?: string }>(
+      `SELECT id, name, status
        FROM public.accounts
        WHERE id = $1
        LIMIT 1`,
-      [profileRow.account_id]
+      [effectiveAccountId]
     );
     accountRow = res.rows[0];
   } catch (accountErr) {
@@ -102,11 +123,14 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   if (!accountRow) {
     throw new ForbiddenError(t('notLinked'));
   }
+  if (accountRow.status === 'suspended' || accountRow.status === 'cancelled') {
+    throw new ForbiddenError('Company access is suspended');
+  }
 
   return {
     userId: session.userId,
-    accountId: profileRow.account_id,
-    role: profileRow.account_role,
+    accountId: effectiveAccountId,
+    role: effectiveRoleRaw,
     account: { id: accountRow.id, name: accountRow.name },
   };
 }
