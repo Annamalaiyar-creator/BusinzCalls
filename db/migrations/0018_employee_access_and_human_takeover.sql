@@ -66,42 +66,57 @@ BEGIN
   END IF;
 END $$;
 
--- Backfill existing profiles into workspace_employees
-INSERT INTO public.workspace_employees (
-  account_id,
-  user_id,
-  full_name,
-  email,
-  role,
-  access_mode,
-  permissions,
-  assigned_whatsapp_config_ids
-)
-SELECT
-  p.account_id,
-  p.user_id,
-  COALESCE(NULLIF(TRIM(p.full_name), ''), p.email, 'Team Member'),
-  p.email,
-  CASE
-    WHEN p.account_role IN ('owner', 'admin', 'manager') THEN p.account_role
-    ELSE 'employee'
-  END,
-  CASE
-    WHEN p.account_role IN ('owner', 'admin', 'manager') THEN 'full_access'
-    ELSE COALESCE(p.access_mode, 'limited_access')
-  END,
-  COALESCE(p.permissions, '{}'::jsonb),
-  COALESCE(
-    (SELECT array_agg(waa.whatsapp_config_id ORDER BY waa.created_at)
-     FROM public.whatsapp_account_assignments waa
-     WHERE waa.account_id = p.account_id AND waa.user_id = p.user_id),
-    ARRAY[]::uuid[]
-  )
-FROM public.profiles p
-WHERE NOT EXISTS (
-  SELECT 1 FROM public.workspace_employees we
-  WHERE we.account_id = p.account_id AND we.user_id = p.user_id
-);
+-- Backfill existing profiles into workspace_employees workspace by workspace
+-- under forced RLS (restricted migrator role has NOBYPASSRLS).
+DO $$
+DECLARE
+  v_account RECORD;
+BEGIN
+  FOR v_account IN
+    SELECT id FROM public.accounts ORDER BY created_at ASC
+  LOOP
+    PERFORM set_config('app.account_id', v_account.id::text, true);
+
+    INSERT INTO public.workspace_employees (
+      account_id,
+      user_id,
+      full_name,
+      email,
+      role,
+      access_mode,
+      permissions,
+      assigned_whatsapp_config_ids
+    )
+    SELECT
+      v_account.id,
+      p.user_id,
+      COALESCE(NULLIF(TRIM(p.full_name), ''), p.email, 'Team Member'),
+      p.email,
+      CASE
+        WHEN p.account_role IN ('owner', 'admin', 'manager') THEN p.account_role
+        ELSE 'employee'
+      END,
+      CASE
+        WHEN p.account_role IN ('owner', 'admin', 'manager') THEN 'full_access'
+        ELSE COALESCE(p.access_mode, 'limited_access')
+      END,
+      COALESCE(p.permissions, '{}'::jsonb),
+      COALESCE(
+        (SELECT array_agg(waa.whatsapp_config_id ORDER BY waa.created_at)
+         FROM public.whatsapp_account_assignments waa
+         WHERE waa.account_id = v_account.id AND waa.user_id = p.user_id),
+        ARRAY[]::uuid[]
+      )
+    FROM public.profiles p
+    WHERE p.account_id = v_account.id
+      AND NOT EXISTS (
+        SELECT 1 FROM public.workspace_employees we
+        WHERE we.account_id = v_account.id AND we.user_id = p.user_id
+      );
+  END LOOP;
+
+  PERFORM set_config('app.account_id', '', true);
+END $$;
 
 -- 3. Automatic AI Resume & Control Modes on ai_configs and whatsapp_config
 ALTER TABLE public.ai_configs

@@ -97,18 +97,20 @@ ALTER TABLE public.conversation_crm_quotations FORCE ROW LEVEL SECURITY;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'quotation_automation_settings' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.quotation_automation_settings
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'conversation_crm_quotations' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.conversation_crm_quotations
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
+  DROP POLICY IF EXISTS account_isolation ON public.quotation_automation_settings;
+  CREATE POLICY account_isolation ON public.quotation_automation_settings
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  DROP POLICY IF EXISTS account_isolation ON public.conversation_crm_quotations;
+  CREATE POLICY account_isolation ON public.conversation_crm_quotations
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_app') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.quotation_automation_settings TO businzcalls_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.conversation_crm_quotations TO businzcalls_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.ai_request_queue TO businzcalls_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.ai_provider_quota_windows TO businzcalls_app;
   END IF;
 END $$;

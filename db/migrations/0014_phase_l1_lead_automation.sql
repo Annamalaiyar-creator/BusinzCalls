@@ -85,25 +85,24 @@ ALTER TABLE public.conversation_crm_leads FORCE ROW LEVEL SECURITY;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'conversation_sales_context' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.conversation_sales_context
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'lead_automation_settings' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.lead_automation_settings
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'conversation_crm_leads' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.conversation_crm_leads
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
+  DROP POLICY IF EXISTS account_isolation ON public.conversation_sales_context;
+  CREATE POLICY account_isolation ON public.conversation_sales_context
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  DROP POLICY IF EXISTS account_isolation ON public.lead_automation_settings;
+  CREATE POLICY account_isolation ON public.lead_automation_settings
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  DROP POLICY IF EXISTS account_isolation ON public.conversation_crm_leads;
+  CREATE POLICY account_isolation ON public.conversation_crm_leads
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_app') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.conversation_sales_context TO businzcalls_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.lead_automation_settings TO businzcalls_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.conversation_crm_leads TO businzcalls_app;
   END IF;
 END $$;

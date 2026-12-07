@@ -59,18 +59,18 @@ ALTER TABLE public.integration_automation_runs FORCE ROW LEVEL SECURITY;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'integration_automation_rules' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.integration_automation_rules
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'integration_automation_runs' AND policyname = 'account_isolation'
-  ) THEN
-    CREATE POLICY account_isolation ON public.integration_automation_runs
-      USING (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid)
-      WITH CHECK (account_id = NULLIF(current_setting('app.current_account_id', true), '')::uuid);
+  DROP POLICY IF EXISTS account_isolation ON public.integration_automation_rules;
+  CREATE POLICY account_isolation ON public.integration_automation_rules
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  DROP POLICY IF EXISTS account_isolation ON public.integration_automation_runs;
+  CREATE POLICY account_isolation ON public.integration_automation_runs
+    USING (account_id = public.current_account_id())
+    WITH CHECK (account_id = public.current_account_id());
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_app') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.integration_automation_rules TO businzcalls_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public.integration_automation_runs TO businzcalls_app;
   END IF;
 END $$;
