@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { query, withTenantTransaction } from '@/lib/db/pool';
 import { encrypt } from '@/lib/whatsapp/encryption';
@@ -29,6 +30,7 @@ export async function POST(request: Request) {
 
     const { accountId, userId } = await requireRole('admin');
     accountIdForErr = accountId;
+    await assertCompanyOperationalWrite(accountId);
 
     const body = (await request.json().catch(() => null)) as {
       sessionId?: unknown;

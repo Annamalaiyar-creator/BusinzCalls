@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
 import {
   assertProviderCapability,
@@ -87,6 +88,7 @@ export async function POST(request: Request) {
     // Nothing about that is recoverable after the fact, so the check has
     // to happen here.
     const { accountId, userId } = await requireRole('agent');
+    await assertCompanyOutboundAllowed(accountId, 'broadcasts');
 
     // Per-user broadcast budget. Note: this limits how often a user
     // can *start* a campaign, not how many messages go out inside

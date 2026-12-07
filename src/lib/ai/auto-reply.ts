@@ -35,6 +35,7 @@ import {
 } from '@/lib/flows/meta-send';
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
+import { evaluateCompanyAccess, type EnabledFeatures } from '@/lib/entitlements/service';
 
 interface DispatchArgs {
   accountId: string;
@@ -213,6 +214,17 @@ export async function dispatchInboundToAiReply(
       ai_reply_count: number;
       status?: string;
       account_status?: string | null;
+      access_type?: string | null;
+      trial_days?: number | null;
+      trial_starts_at?: string | null;
+      trial_ends_at?: string | null;
+      trial_start_policy?: string | null;
+      trial_grace_days?: number | null;
+      trial_grace_ends_at?: string | null;
+      expiry_behavior?: string | null;
+      subscription_ends_at?: string | null;
+      enabled_features?: Partial<EnabledFeatures> | null;
+      timezone?: string | null;
       last_inbound_at?: string | null;
       whatsapp_config_id?: string | null;
     }>;
@@ -228,6 +240,17 @@ export async function dispatchInboundToAiReply(
         ai_reply_count: number;
         status?: string;
         account_status?: string | null;
+        access_type?: string | null;
+        trial_days?: number | null;
+        trial_starts_at?: string | null;
+        trial_ends_at?: string | null;
+        trial_start_policy?: string | null;
+        trial_grace_days?: number | null;
+        trial_grace_ends_at?: string | null;
+        expiry_behavior?: string | null;
+        subscription_ends_at?: string | null;
+        enabled_features?: Partial<EnabledFeatures> | null;
+        timezone?: string | null;
         last_inbound_at?: string | null;
         whatsapp_config_id?: string | null;
       }>(
@@ -237,7 +260,18 @@ export async function dispatchInboundToAiReply(
                 COALESCE(c.escalation_locked, false) AS escalation_locked,
                 COALESCE(c.takeover_fence_version, 0) AS takeover_fence_version,
                 c.ai_control_mode,
-                a.status AS account_status
+                a.status AS account_status,
+                a.access_type,
+                a.trial_days,
+                a.trial_starts_at::text,
+                a.trial_ends_at::text,
+                a.trial_start_policy,
+                a.trial_grace_days,
+                a.trial_grace_ends_at::text,
+                a.expiry_behavior,
+                a.subscription_ends_at::text,
+                a.enabled_features,
+                a.timezone
          FROM public.conversations c
          LEFT JOIN public.accounts a ON a.id = c.account_id
          WHERE c.id = $1 AND c.account_id = $2
@@ -323,19 +357,44 @@ export async function dispatchInboundToAiReply(
       return;
     }
 
-    if (conv.account_status === 'suspended' || conv.account_status === 'cancelled') {
-      await recordAiReplyLog({
-        accountId,
-        whatsappConfigId: effectiveWhatsappConfigId,
-        conversationId,
-        contactId,
-        incomingMessageId: inboundMessageId,
-        provider: logProvider,
-        model: logModel,
-        replyStatus: 'skipped',
-        skippedReason: 'company_suspended',
+    if (conv.account_status) {
+      const ent = evaluateCompanyAccess({
+        id: accountId,
+        name: '',
+        timezone: conv.timezone ?? 'Asia/Kolkata',
+        status: conv.account_status,
+        access_type: conv.access_type ?? 'paid',
+        trial_days: conv.trial_days ?? null,
+        trial_starts_at: conv.trial_starts_at ?? null,
+        trial_ends_at: conv.trial_ends_at ?? null,
+        trial_start_policy: conv.trial_start_policy ?? 'on_owner_accept',
+        trial_grace_days: conv.trial_grace_days ?? 0,
+        trial_grace_ends_at: conv.trial_grace_ends_at ?? null,
+        expiry_behavior: conv.expiry_behavior ?? 'read_only',
+        subscription_ends_at: conv.subscription_ends_at ?? null,
+        configured_limits: null,
+        enabled_features: conv.enabled_features ?? null,
+        owner_user_id: null,
+        lifecycle_version: 1,
       });
-      return;
+      if (!ent.canExecuteOutbound || !ent.enabledFeatures.ai_automation) {
+        await recordAiReplyLog({
+          accountId,
+          whatsappConfigId: effectiveWhatsappConfigId,
+          conversationId,
+          contactId,
+          incomingMessageId: inboundMessageId,
+          provider: logProvider,
+          model: logModel,
+          replyStatus: 'skipped',
+          skippedReason: ent.isSuspended
+            ? 'company_suspended'
+            : ent.isExpired
+              ? 'trial_expired'
+              : 'ai_automation_disabled',
+        });
+        return;
+      }
     }
 
     if (conv.last_inbound_at) {

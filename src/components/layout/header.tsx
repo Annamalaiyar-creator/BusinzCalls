@@ -19,6 +19,7 @@ import {
   isActivePath,
 } from '@/components/layout/nav-items';
 import { ModeToggle } from '@/components/layout/mode-toggle';
+import { TrialStatusBadge } from '@/components/layout/trial-status-badge';
 
 /** Pages without a heading of their own; the header supplies one. */
 const UNTITLED_PAGES = ['/inbox', '/pipelines'];
@@ -79,6 +80,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
       </div>
 
       <div className="flex items-center gap-1 sm:gap-2">
+        <TrialStatusBadge />
         <CommandMenu />
         <ModeToggle />
 

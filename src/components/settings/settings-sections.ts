@@ -1,5 +1,6 @@
 import {
   Coins,
+  CreditCard,
   FileText,
   Inbox,
   KeyRound,
@@ -35,6 +36,7 @@ export const SETTINGS_SECTIONS = [
   'deals',
   'members',
   'api',
+  'subscription',
 ] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
@@ -112,6 +114,12 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
     group: 'workspace',
   },
   api: { id: 'api', label: 'API keys', icon: KeyRound, group: 'workspace' },
+  subscription: {
+    id: 'subscription',
+    label: 'Subscription & trial',
+    icon: CreditCard,
+    group: 'workspace',
+  },
 };
 
 export const RAIL_GROUPS: {

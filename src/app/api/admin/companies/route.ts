@@ -166,6 +166,22 @@ export async function POST(request: Request) {
       ownerPhone: body.ownerPhone ?? null,
       accessType,
       trialDays: typeof body.trialDays === 'number' ? body.trialDays : 14,
+      trialStartPolicy:
+        body.trialStartPolicy === 'on_creation' || body.trialStartPolicy === 'manual'
+          ? body.trialStartPolicy
+          : 'on_owner_accept',
+      trialGraceDays:
+        typeof body.trialGraceDays === 'number' ? body.trialGraceDays : 0,
+      expiryBehavior:
+        body.expiryBehavior === 'blocked' ? 'blocked' : 'read_only',
+      trialStartsAt:
+        typeof body.trialStartsAt === 'string' ? body.trialStartsAt : null,
+      trialEndsAt:
+        typeof body.trialEndsAt === 'string' ? body.trialEndsAt : null,
+      enabledFeatures:
+        body.enabledFeatures && typeof body.enabledFeatures === 'object'
+          ? body.enabledFeatures
+          : undefined,
       configuredLimits:
         body.configuredLimits && typeof body.configuredLimits === 'object'
           ? body.configuredLimits

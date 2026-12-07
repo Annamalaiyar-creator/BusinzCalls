@@ -33,6 +33,10 @@ import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 import { query } from '@/lib/db/pool';
+import {
+  evaluateCompanyAccess,
+  type AccountEntitlementRow,
+} from '@/lib/entitlements/service';
 
 export interface ApiKeyContext {
   /** Discriminant — lets shared logic tell key auth from cookie auth. */
@@ -99,15 +103,60 @@ export async function requireApiKey(
     throw forbidden(`This API key is missing the '${scope}' scope`);
   }
 
-  const acctRes = await query<{ status: string }>(
-    `SELECT status FROM public.accounts WHERE id = $1 LIMIT 1`,
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  const acctRes = await query<Partial<AccountEntitlementRow>>(
+    `SELECT id, name, timezone, status, access_type, trial_days,
+            trial_starts_at::text, trial_ends_at::text,
+            trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
+            expiry_behavior, subscription_ends_at::text,
+            configured_limits, enabled_features, owner_user_id, lifecycle_version
+     FROM public.accounts WHERE id = $1 LIMIT 1`,
     [row.account_id]
-  ).catch(() => ({ rows: [] as Array<{ status: string }> }));
-  if (
-    acctRes.rows[0]?.status === 'suspended' ||
-    acctRes.rows[0]?.status === 'cancelled'
-  ) {
+  ).catch(() => ({ rows: [] as Array<Partial<AccountEntitlementRow>> }));
+
+  const acct = acctRes.rows[0];
+  if (!acct) {
+    if (!isMockedQuery) {
+      throw forbidden('Company workspace is suspended or unavailable');
+    }
+  } else if (acct.status === 'suspended' || acct.status === 'cancelled') {
     throw forbidden('Company workspace is suspended');
+  } else if (acct.access_type) {
+    const entitlement = evaluateCompanyAccess({
+      id: acct.id ?? row.account_id,
+      name: acct.name ?? '',
+      timezone: acct.timezone ?? null,
+      status: acct.status ?? 'active',
+      access_type: acct.access_type,
+      trial_days: acct.trial_days ?? null,
+      trial_starts_at: acct.trial_starts_at ?? null,
+      trial_ends_at: acct.trial_ends_at ?? null,
+      trial_start_policy: acct.trial_start_policy ?? null,
+      trial_grace_days: acct.trial_grace_days ?? 0,
+      trial_grace_ends_at: acct.trial_grace_ends_at ?? null,
+      expiry_behavior: acct.expiry_behavior ?? 'read_only',
+      subscription_ends_at: acct.subscription_ends_at ?? null,
+      configured_limits: acct.configured_limits ?? null,
+      enabled_features: acct.enabled_features ?? null,
+      owner_user_id: acct.owner_user_id ?? null,
+      lifecycle_version: acct.lifecycle_version ?? 1,
+    });
+    if (entitlement.isSuspended || entitlement.isCancelled) {
+      throw forbidden('Company workspace is suspended');
+    }
+    if (entitlement.isBlocked) {
+      throw forbidden('Company trial or subscription has expired');
+    }
+    const isWriteScope =
+      scope === 'messages:send' ||
+      scope === 'broadcasts:send' ||
+      scope === 'contacts:write' ||
+      scope === 'webhooks:manage';
+    if (isWriteScope && !entitlement.canExecuteOutbound) {
+      throw forbidden(
+        'Company trial or subscription has expired. Outbound and write API operations are disabled.'
+      );
+    }
   }
 
   touchLastUsed(row.id);

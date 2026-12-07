@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { getActiveNativeSession } from '@/lib/auth/session';
 import { query } from '@/lib/db/pool';
+import { getCompanyEntitlement } from '@/lib/entitlements/service';
 
 export async function POST(request: Request) {
   if (!verifyCsrfOrigin(request)) {
@@ -48,6 +49,24 @@ export async function POST(request: Request) {
   ) {
     return NextResponse.json(
       { error: 'Target company is suspended or cancelled' },
+      { status: 403 }
+    );
+  }
+
+  const entitlement = await getCompanyEntitlement(targetAccountId).catch(() => null);
+  if (entitlement?.isSuspended || entitlement?.isCancelled) {
+    return NextResponse.json(
+      { error: 'Target company is suspended or cancelled' },
+      { status: 403 }
+    );
+  }
+  if (
+    entitlement?.isBlocked &&
+    membership.role !== 'owner' &&
+    membership.role !== 'admin'
+  ) {
+    return NextResponse.json(
+      { error: 'Target company access has expired. Contact your company owner to renew.' },
       { status: 403 }
     );
   }

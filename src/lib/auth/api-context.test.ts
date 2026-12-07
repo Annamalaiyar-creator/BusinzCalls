@@ -11,6 +11,12 @@ vi.mock('@/lib/flows/admin-client', () => ({
   supabaseAdmin: () => ({ __isMockAdminClient: true }),
 }));
 
+vi.mock('@/lib/db/pool', () => ({
+  query: vi.fn(async () => ({
+    rows: [{ id: 'acct-1', status: 'active', access_type: 'paid' }],
+  })),
+}));
+
 // Mock the store so we control which row a hash resolves to.
 const findActiveKeyByHash =
   vi.fn<(hash: string) => Promise<ApiKeyRow | null>>();

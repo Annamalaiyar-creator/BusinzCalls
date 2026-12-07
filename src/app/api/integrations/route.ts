@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requirePermission, requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -60,6 +61,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const { accountId, userId } = await requireRole('admin');
+    await assertCompanyOperationalWrite(accountId, 'crm_integrations');
     const limit = checkRateLimit(
       `integrations:${userId}`,
       RATE_LIMITS.adminAction

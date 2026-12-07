@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requirePermission, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import {
   listWorkspaceEmployees,
   upsertWorkspaceEmployee,
@@ -9,6 +10,7 @@ import { isAccessMode } from '@/lib/auth/permissions';
 export async function GET() {
   try {
     const ctx = await requirePermission('members.manage');
+    await assertCompanyOperationalWrite(ctx.accountId);
     const employees = await listWorkspaceEmployees({ accountId: ctx.accountId });
     return NextResponse.json({ employees });
   } catch (err) {
@@ -19,6 +21,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const ctx = await requirePermission('members.manage');
+    await assertCompanyOperationalWrite(ctx.accountId);
     const body = await request.json().catch(() => null);
     if (!body || typeof body.full_name !== 'string' || !body.full_name.trim()) {
       return NextResponse.json(

@@ -8,6 +8,7 @@ import {
   resumePendingExecution,
 } from '@/lib/automations/engine';
 import type { AutomationContext } from '@/lib/automations/engine';
+import { checkCompanyOutboundEligibility } from '@/lib/entitlements/service';
 
 export async function GET(request: Request) {
   const expected = process.env.AUTOMATION_CRON_SECRET;
@@ -48,6 +49,8 @@ export async function GET(request: Request) {
 
   let processed = 0;
   for (const row of due) {
+    const eligibility = await checkCompanyOutboundEligibility(row.account_id as string);
+    if (!eligibility.allowed) continue;
     if (!(await claimPendingExecution(row.id as string))) continue;
 
     await resumePendingExecution({

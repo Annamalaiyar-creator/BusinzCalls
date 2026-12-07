@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -19,6 +20,7 @@ const t = getT('Api');
 export async function POST(request: Request) {
   try {
     const { accountId, userId, role } = await requireRole('agent');
+    await assertCompanyOutboundAllowed(accountId);
 
     const limit = checkRateLimit(`send:${userId}`, RATE_LIMITS.send);
     if (!limit.success) {

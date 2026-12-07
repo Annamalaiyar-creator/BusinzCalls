@@ -12,6 +12,11 @@ import {
 import { resolveUserAccessProfile } from './employees';
 import { getT } from '@/lib/i18n/translate';
 import { ConnectionAccessError } from '@/lib/whatsapp/connections';
+import {
+  EntitlementError,
+  evaluateCompanyAccess,
+  type AccountEntitlementRow,
+} from '@/lib/entitlements/service';
 
 const t = getT('LibErrors.auth');
 
@@ -35,6 +40,16 @@ export function toErrorResponse(err: unknown): NextResponse {
   if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
+  if (err instanceof EntitlementError) {
+    return NextResponse.json(
+      {
+        error: err.message,
+        code: err.code,
+        effectiveState: err.effectiveState ?? null,
+      },
+      { status: err.status }
+    );
+  }
   if (err instanceof ConnectionAccessError) {
     return NextResponse.json(
       { error: err.message, code: err.code },
@@ -56,7 +71,9 @@ export interface AccountContext {
  * Resolve the caller's user + account + role from the native HTTP-only session
  * and PostgreSQL.
  */
-export async function getCurrentAccount(): Promise<AccountContext> {
+export async function getCurrentAccount(options?: {
+  allowBlockedRenewal?: boolean;
+}): Promise<AccountContext> {
   const session = await getActiveNativeSession();
   if (!session) {
     throw new UnauthorizedError();
@@ -105,10 +122,14 @@ export async function getCurrentAccount(): Promise<AccountContext> {
     throw new ForbiddenError(`Unknown account role: ${effectiveRoleRaw}`);
   }
 
-  let accountRow: { id: string; name: string; status?: string } | undefined;
+  let accountRow: Partial<AccountEntitlementRow> & { id: string; name: string } | undefined;
   try {
-    const res = await query<{ id: string; name: string; status?: string }>(
-      `SELECT id, name, status
+    const res = await query<Partial<AccountEntitlementRow> & { id: string; name: string }>(
+      `SELECT id, name, timezone, status, access_type, trial_days,
+              trial_starts_at::text, trial_ends_at::text,
+              trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
+              expiry_behavior, subscription_ends_at::text,
+              configured_limits, enabled_features, owner_user_id, lifecycle_version
        FROM public.accounts
        WHERE id = $1
        LIMIT 1`,
@@ -124,7 +145,50 @@ export async function getCurrentAccount(): Promise<AccountContext> {
     throw new ForbiddenError(t('notLinked'));
   }
   if (accountRow.status === 'suspended' || accountRow.status === 'cancelled') {
-    throw new ForbiddenError('Company access is suspended');
+    throw new EntitlementError(
+      'Company access is suspended',
+      accountRow.status === 'cancelled' ? 'COMPANY_CANCELLED' : 'COMPANY_SUSPENDED',
+      403,
+      accountRow.status === 'cancelled' ? 'cancelled' : 'suspended'
+    );
+  }
+
+  if (accountRow.access_type) {
+    const entitlement = evaluateCompanyAccess({
+      id: accountRow.id,
+      name: accountRow.name,
+      timezone: accountRow.timezone ?? null,
+      status: accountRow.status ?? 'active',
+      access_type: accountRow.access_type,
+      trial_days: accountRow.trial_days ?? null,
+      trial_starts_at: accountRow.trial_starts_at ?? null,
+      trial_ends_at: accountRow.trial_ends_at ?? null,
+      trial_start_policy: accountRow.trial_start_policy ?? null,
+      trial_grace_days: accountRow.trial_grace_days ?? 0,
+      trial_grace_ends_at: accountRow.trial_grace_ends_at ?? null,
+      expiry_behavior: accountRow.expiry_behavior ?? 'read_only',
+      subscription_ends_at: accountRow.subscription_ends_at ?? null,
+      configured_limits: accountRow.configured_limits ?? null,
+      enabled_features: accountRow.enabled_features ?? null,
+      owner_user_id: accountRow.owner_user_id ?? null,
+      lifecycle_version: accountRow.lifecycle_version ?? 1,
+    });
+    if (entitlement.isSuspended || entitlement.isCancelled) {
+      throw new EntitlementError(
+        'Company access is suspended',
+        entitlement.isCancelled ? 'COMPANY_CANCELLED' : 'COMPANY_SUSPENDED',
+        403,
+        entitlement.effectiveState
+      );
+    }
+    if (entitlement.isBlocked && !options?.allowBlockedRenewal) {
+      throw new EntitlementError(
+        'Company subscription or trial has expired. Please renew to continue.',
+        'TRIAL_EXPIRED',
+        403,
+        entitlement.effectiveState
+      );
+    }
   }
 
   return {

@@ -28,6 +28,12 @@ export interface CreateCompanyInput {
   ownerPhone?: string | null;
   accessType: CompanyAccessType;
   trialDays?: number | null;
+  trialStartPolicy?: 'on_owner_accept' | 'on_creation' | 'manual';
+  trialGraceDays?: number | null;
+  expiryBehavior?: 'read_only' | 'blocked';
+  trialStartsAt?: string | null;
+  trialEndsAt?: string | null;
+  enabledFeatures?: Record<string, boolean>;
   configuredLimits?: ConfiguredLimits;
   baseUrl: string;
   admin: PlatformAdminContext;
@@ -48,11 +54,39 @@ export async function createCompanyWithOwnerInvitation(input: CreateCompanyInput
   const trialDays = isTrial
     ? Math.max(1, Math.min(365, Math.floor(input.trialDays ?? 14)))
     : null;
+  const trialStartPolicy =
+    input.trialStartPolicy === 'on_creation' || input.trialStartPolicy === 'manual'
+      ? input.trialStartPolicy
+      : 'on_owner_accept';
+  const trialGraceDays = Math.max(0, Math.min(90, Math.floor(input.trialGraceDays ?? 0)));
+  const expiryBehavior = input.expiryBehavior === 'blocked' ? 'blocked' : 'read_only';
   const status: CompanyStatus = isTrial ? 'trial' : 'active';
-  const trialEndsAt =
-    isTrial && trialDays
-      ? new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString()
-      : null;
+
+  let trialStartsAt: string | null = null;
+  let trialEndsAt: string | null = null;
+  let trialGraceEndsAt: string | null = null;
+
+  if (isTrial && (trialStartPolicy === 'on_creation' || input.trialEndsAt)) {
+    const startDate = input.trialStartsAt ? new Date(input.trialStartsAt) : new Date();
+    const endDate = input.trialEndsAt
+      ? new Date(input.trialEndsAt)
+      : new Date(startDate.getTime() + (trialDays ?? 14) * 24 * 60 * 60 * 1000);
+    trialStartsAt = startDate.toISOString();
+    trialEndsAt = endDate.toISOString();
+    if (trialGraceDays > 0) {
+      trialGraceEndsAt = new Date(
+        endDate.getTime() + trialGraceDays * 24 * 60 * 60 * 1000
+      ).toISOString();
+    }
+  }
+
+  const enabledFeatures = {
+    mcp: input.enabledFeatures?.mcp !== false,
+    voice_calling: input.enabledFeatures?.voice_calling !== false,
+    broadcasts: input.enabledFeatures?.broadcasts !== false,
+    ai_automation: input.enabledFeatures?.ai_automation !== false,
+    crm_integrations: input.enabledFeatures?.crm_integrations !== false,
+  };
 
   const { token, hash } = generateInviteToken();
   const inviteExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(); // 72 hours
@@ -64,15 +98,25 @@ export async function createCompanyWithOwnerInvitation(input: CreateCompanyInput
       status: string;
       access_type: string;
       trial_days: number | null;
+      trial_starts_at: string | null;
       trial_ends_at: string | null;
       created_at: string;
     }>(
       `INSERT INTO public.accounts (
          name, legal_name, contact_email, contact_phone, country, timezone,
          default_currency, company_address, tax_id, status, access_type,
-         trial_days, trial_ends_at, configured_limits
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::jsonb)
-       RETURNING id, name, status, access_type, trial_days, trial_ends_at::text, created_at::text`,
+         trial_days, trial_starts_at, trial_ends_at, trial_start_policy,
+         trial_grace_days, trial_grace_ends_at, expiry_behavior,
+         enabled_features, configured_limits
+       ) VALUES (
+         $1, $2, $3, $4, $5, $6,
+         $7, $8, $9, $10, $11,
+         $12, $13::timestamptz, $14::timestamptz, $15,
+         $16, $17::timestamptz, $18,
+         $19::jsonb, $20::jsonb
+       )
+       RETURNING id, name, status, access_type, trial_days,
+                 trial_starts_at::text, trial_ends_at::text, created_at::text`,
       [
         companyName,
         input.legalName?.trim() || null,
@@ -86,7 +130,13 @@ export async function createCompanyWithOwnerInvitation(input: CreateCompanyInput
         status,
         input.accessType,
         trialDays,
+        trialStartsAt,
         trialEndsAt,
+        trialStartPolicy,
+        trialGraceDays,
+        trialGraceEndsAt,
+        expiryBehavior,
+        JSON.stringify(enabledFeatures),
         JSON.stringify(input.configuredLimits ?? {}),
       ]
     );

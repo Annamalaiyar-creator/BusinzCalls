@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { executeIntegrationTool } from '@/lib/integrations/tool-executor';
 
 export async function POST(
@@ -8,6 +9,7 @@ export async function POST(
 ) {
   try {
     const { accountId, userId } = await requireRole('admin');
+    await assertCompanyOutboundAllowed(accountId, 'crm_integrations');
     const { id, toolId } = await params;
     const body = await request.json().catch(() => ({}));
 
