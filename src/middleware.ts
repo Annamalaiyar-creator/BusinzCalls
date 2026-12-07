@@ -1,9 +1,20 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
 const SESSION_COOKIE_NAME = 'bc_session';
+const ADMIN_SESSION_COOKIE_NAME = 'bc_admin_session';
+const ADMIN_HMAC_DOMAIN = 'businzcalls-platform-admin:';
 
 function getSessionSecret(): string | null {
   const secret = process.env.AUTH_SESSION_SECRET || process.env.ENCRYPTION_KEY;
+  if (!secret || secret.length < 32) return null;
+  return secret;
+}
+
+function getAdminSessionSecret(): string | null {
+  const secret =
+    process.env.ADMIN_SESSION_SECRET ||
+    process.env.AUTH_SESSION_SECRET ||
+    process.env.ENCRYPTION_KEY;
   if (!secret || secret.length < 32) return null;
   return secret;
 }
@@ -52,9 +63,72 @@ async function hasValidSessionCookie(request: NextRequest): Promise<boolean> {
   return timingSafeEqualStr(sig, expected);
 }
 
+async function hasValidAdminCookie(request: NextRequest): Promise<boolean> {
+  const cookieValue = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)?.value;
+  if (!cookieValue) return false;
+
+  const dot = cookieValue.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const rawToken = cookieValue.slice(0, dot);
+  const sig = cookieValue.slice(dot + 1);
+  if (!rawToken || !sig) return false;
+
+  const secret = getAdminSessionSecret();
+  if (!secret) return false;
+
+  const enc = new TextEncoder();
+  const key = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const mac = await globalThis.crypto.subtle.sign(
+    'HMAC',
+    key,
+    enc.encode(`${ADMIN_HMAC_DOMAIN}${rawToken}`)
+  );
+  const expected = toBase64Url(mac);
+  return timingSafeEqualStr(sig, expected);
+}
+
 export async function middleware(request: NextRequest) {
-  const authenticated = await hasValidSessionCookie(request);
   const { pathname } = request.nextUrl;
+
+  // Separate Super Admin Portal (/admin) and APIs (/api/admin)
+  if (pathname.startsWith('/admin')) {
+    const adminAuthed = await hasValidAdminCookie(request);
+    if (pathname === '/admin/login') {
+      if (adminAuthed) {
+        const url = request.nextUrl.clone();
+        url.pathname = '/admin';
+        url.search = '';
+        return NextResponse.redirect(url);
+      }
+      return NextResponse.next({ request });
+    }
+    if (!adminAuthed) {
+      const url = request.nextUrl.clone();
+      url.pathname = '/admin/login';
+      url.search = '';
+      return NextResponse.redirect(url);
+    }
+    return NextResponse.next({ request });
+  }
+
+  if (
+    pathname.startsWith('/api/admin/') &&
+    pathname !== '/api/admin/auth/login'
+  ) {
+    const adminAuthed = await hasValidAdminCookie(request);
+    if (!adminAuthed) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return NextResponse.next({ request });
+  }
+
+  const authenticated = await hasValidSessionCookie(request);
 
   if (
     authenticated &&
