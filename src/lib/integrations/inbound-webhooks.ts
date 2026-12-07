@@ -6,15 +6,21 @@ import { evaluateAutomationRulesForInboundEvent } from './automation-rules';
 export function verifyHmacSignature(
   rawBody: string,
   secret: string,
-  signatureHeader: string | null
+  signatureHeader: string | null,
+  timestampHeader?: string | null,
+  eventIdHeader?: string | null
 ): boolean {
   if (!secret || !signatureHeader) return false;
   const cleaned = signatureHeader.replace(/^sha256=/i, '').trim();
   if (!/^[0-9a-f]{64}$/i.test(cleaned)) return false;
 
+  const signingInput = timestampHeader
+    ? (eventIdHeader ? `${timestampHeader}.${eventIdHeader}.${rawBody}` : `${timestampHeader}.${rawBody}`)
+    : rawBody;
+
   const expected = crypto
     .createHmac('sha256', secret)
-    .update(rawBody, 'utf8')
+    .update(signingInput, 'utf8')
     .digest('hex');
 
   const a = Buffer.from(cleaned, 'hex');
@@ -29,6 +35,7 @@ export async function processInboundIntegrationWebhook(params: {
   signatureHeader: string | null;
   authHeader: string | null;
   timestampHeader?: string | null;
+  eventIdHeader?: string | null;
 }): Promise<{ ok: boolean; status: number; duplicate?: boolean; error?: string }> {
   if (params.timestampHeader) {
     const ts = Number(params.timestampHeader);
@@ -80,7 +87,13 @@ export async function processInboundIntegrationWebhook(params: {
     return { ok: false, status: 401, error: 'Webhook verification secret not configured' };
   }
 
-  const sigOk = verifyHmacSignature(params.rawBody, secret, params.signatureHeader);
+  const sigOk = verifyHmacSignature(
+    params.rawBody,
+    secret,
+    params.signatureHeader,
+    params.timestampHeader,
+    params.eventIdHeader
+  );
   const bearerToken = params.authHeader?.startsWith('Bearer ')
     ? params.authHeader.slice(7).trim()
     : '';
@@ -100,9 +113,16 @@ export async function processInboundIntegrationWebhook(params: {
     return { ok: false, status: 400, error: 'Invalid JSON payload' };
   }
 
-  const externalEventId =
+  const payloadEventId =
     (typeof payload.event_id === 'string' && payload.event_id.trim()) ||
     (typeof payload.id === 'string' && payload.id.trim()) ||
+    '';
+  if (params.eventIdHeader && payloadEventId && params.eventIdHeader.trim() !== payloadEventId) {
+    return { ok: false, status: 401, error: 'Webhook event ID header mismatch' };
+  }
+  const externalEventId =
+    params.eventIdHeader?.trim() ||
+    payloadEventId ||
     crypto.createHash('sha256').update(params.rawBody).digest('hex');
 
   const eventType =

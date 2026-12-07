@@ -23,6 +23,8 @@ export function WebhookAutomationPanel({
   const [rules, setRules] = useState<IntegrationAutomationRule[]>([]);
   const [runs, setRuns] = useState<IntegrationAutomationRun[]>([]);
   const [creating, setCreating] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [eventFilter, setEventFilter] = useState('all');
 
   const [name, setName] = useState('');
   const [triggerEvent, setTriggerEvent] = useState('quotation.approved');
@@ -189,18 +191,48 @@ export function WebhookAutomationPanel({
       </div>
 
       <div className="border-border bg-card space-y-2 rounded-xl border p-5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold">Automation Activity ({runs.length})</h3>
-          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={load}>
-            <RefreshCw className="mr-1 h-3 w-3" />
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by status"
+              className="border-border bg-background h-7 rounded-md border px-2 text-xs"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="all">All statuses</option>
+              <option value="completed">Completed</option>
+              <option value="awaiting_approval">Awaiting approval</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="dead_letter">Dead letter</option>
+            </select>
+            <select
+              aria-label="Filter by event"
+              className="border-border bg-background h-7 rounded-md border px-2 text-xs"
+              value={eventFilter}
+              onChange={(e) => setEventFilter(e.target.value)}
+            >
+              <option value="all">All events</option>
+              <option value="quotation.approved">quotation.approved</option>
+              <option value="lead.created">lead.created</option>
+              <option value="lead.assigned">lead.assigned</option>
+              <option value="invoice.created">invoice.created</option>
+              <option value="dispatch.updated">dispatch.updated</option>
+            </select>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={load}>
+              <RefreshCw className="mr-1 h-3 w-3" />
+              Refresh
+            </Button>
+          </div>
         </div>
-        {runs.length === 0 ? (
+        {runs.filter((r) => (statusFilter === 'all' || r.status === statusFilter) && (eventFilter === 'all' || r.eventType === eventFilter)).length === 0 ? (
           <p className="text-muted-foreground text-xs">No webhook automation runs yet.</p>
         ) : (
           <div className="space-y-2">
-            {runs.map((run) => (
+            {runs
+              .filter((r) => (statusFilter === 'all' || r.status === statusFilter) && (eventFilter === 'all' || r.eventType === eventFilter))
+              .map((run) => (
               <div key={run.id} className="border-border flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs">
                 <div>
                   <span className="font-mono font-semibold">{run.eventType}</span> ·{' '}

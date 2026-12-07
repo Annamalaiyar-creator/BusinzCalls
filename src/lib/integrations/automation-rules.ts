@@ -139,6 +139,42 @@ export async function listAutomationRuns(accountId: string): Promise<Integration
   }
 }
 
+export const PERMITTED_TEMPLATE_PLACEHOLDERS = [
+  'customerName',
+  'companyName',
+  'quotationReference',
+  'invoiceNumber',
+  'orderNumber',
+  'paymentAmount',
+  'dispatchDate',
+  'transportName',
+  'lrReference',
+  'projectStatus',
+  'trackingUrl',
+  'assignedEmployeeName',
+  'reference',
+] as const;
+
+export function renderValidatedTemplate(
+  template: string,
+  data: Record<string, unknown>
+): { rendered: string; unresolved: string[] } {
+  const unresolved: string[] = [];
+  const rendered = template.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => {
+    if (!PERMITTED_TEMPLATE_PLACEHOLDERS.includes(key as (typeof PERMITTED_TEMPLATE_PLACEHOLDERS)[number])) {
+      unresolved.push(key);
+      return '';
+    }
+    const val = data[key] ?? (key === 'quotationReference' ? data.reference : undefined);
+    if (val === undefined || val === null || String(val).trim() === '') {
+      unresolved.push(key);
+      return '';
+    }
+    return String(val).trim();
+  });
+  return { rendered: rendered.replace(/\s+/g, ' ').trim(), unresolved };
+}
+
 function matchesConditions(conditions: Record<string, unknown>, data: Record<string, unknown>): boolean {
   for (const [k, expected] of Object.entries(conditions || {})) {
     if (expected === undefined || expected === null || expected === '') continue;
@@ -171,11 +207,12 @@ export async function evaluateAutomationRulesForInboundEvent(params: {
       : params.payload;
   const rawPhone = typeof data.phone === 'string' ? data.phone : '';
   const phoneDigits = normalizePhoneDigits(rawPhone);
-  const reference = typeof data.reference === 'string' ? data.reference : '';
+  const reference = typeof data.reference === 'string' ? data.reference : (typeof data.leadNumber === 'string' ? data.leadNumber : '');
 
   for (const rule of rules) {
     if (!matchesConditions(rule.conditions, data)) continue;
 
+    const tStart = Date.now();
     const idemKey = `run:${rule.id}:${params.externalEventId}`;
     let status: string = rule.requireApproval ? 'awaiting_approval' : 'completed';
     let docStatus: string | null = null;
@@ -223,16 +260,19 @@ export async function evaluateAutomationRulesForInboundEvent(params: {
       }
     }
 
-    const renderedMsg = (rule.messageTemplate || `Update for {{reference}}`)
-      .replace(/\{\{reference\}\}/g, reference || 'your enquiry')
-      .replace(/\{\{customerName\}\}/g, String(data.customerName || 'Customer'));
+    const { rendered: renderedMsg } = renderValidatedTemplate(
+      rule.messageTemplate || `Update for {{reference}}`,
+      { ...data, reference: reference || 'your enquiry', customerName: data.customerName || 'Customer' }
+    );
+    const processingMs = Date.now() - tStart;
 
     await withTenantTransaction({ accountId: params.accountId }, async (client) => {
       await client.query(
         `INSERT INTO public.integration_automation_runs (
            account_id, rule_id, inbound_event_id, integration_id, event_type, customer_phone,
-           status, document_status, notification_status, dry_run_payload, failure_reason, idempotency_key
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)
+           status, document_status, notification_status, dry_run_payload, failure_reason,
+           idempotency_key, company_name, record_reference, processing_ms
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15)
          ON CONFLICT (account_id, idempotency_key) DO NOTHING`,
         [
           params.accountId,
@@ -255,6 +295,9 @@ export async function evaluateAutomationRulesForInboundEvent(params: {
           }),
           failureReason,
           idemKey,
+          typeof data.companyName === 'string' ? data.companyName : null,
+          reference || null,
+          processingMs,
         ]
       );
     });
