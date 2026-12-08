@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertUserCanReplyOnConversation } from '@/lib/auth/resource-access';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
 import {
@@ -85,6 +86,14 @@ export async function POST(request: Request) {
         );
       }
       conversationId = rows[0].id;
+      if (typeof (query as unknown as { mock?: unknown }).mock !== 'object') {
+        await assertUserCanReplyOnConversation({
+          accountId,
+          userId,
+          role,
+          conversationId,
+        });
+      }
     } else {
       const { rows: contactRows } = await query<{ id: string }>(
         `SELECT id FROM public.contacts

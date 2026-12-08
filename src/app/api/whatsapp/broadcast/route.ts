@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
+import {
+  assertFeatureEnabled,
+  reconcileMeteredUsage,
+  reserveMeteredUsage,
+} from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
 import {
   assertProviderCapability,
@@ -89,6 +94,7 @@ export async function POST(request: Request) {
     // to happen here.
     const { accountId, userId } = await requireRole('agent');
     await assertCompanyOutboundAllowed(accountId, 'broadcasts');
+    await assertFeatureEnabled(accountId, 'broadcasts');
 
     // Per-user broadcast budget. Note: this limits how often a user
     // can *start* a campaign, not how many messages go out inside
@@ -134,6 +140,18 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const broadcastIdemKey =
+      typeof body.idempotency_key === 'string' && body.idempotency_key.trim()
+        ? `bc:${body.idempotency_key.trim()}`
+        : `bc:${accountId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+
+    await reserveMeteredUsage({
+      accountId,
+      metricKey: 'broadcast_recipients',
+      amount: recipients.length,
+      idempotencyKey: broadcastIdemKey,
+    });
 
     const requestedConfigId =
       typeof body.whatsapp_config_id === 'string' && body.whatsapp_config_id.trim()
@@ -220,6 +238,12 @@ export async function POST(request: Request) {
       assertProviderCapability(adapter, 'supportsCloudTemplates');
     } catch (err) {
       if (err instanceof ProviderCapabilityError) {
+        await reconcileMeteredUsage({
+          accountId,
+          idempotencyKey: broadcastIdemKey,
+          status: 'released',
+        }).catch(() => {});
+
         return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
       }
       throw err;
@@ -326,6 +350,13 @@ export async function POST(request: Request) {
         failedCount++;
       }
     }
+
+    await reconcileMeteredUsage({
+      accountId,
+      idempotencyKey: broadcastIdemKey,
+      status: sentCount > 0 ? 'committed' : 'released',
+      actualAmount: sentCount,
+    }).catch(() => {});
 
     return NextResponse.json({
       success: true,

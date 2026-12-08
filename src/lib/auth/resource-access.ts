@@ -39,52 +39,87 @@ export async function resolveScopedWhatsappIds(params: {
 
   const ids = new Set<string>(assignedRes.rows.map((r) => r.id));
 
-  if (role === 'manager') {
-    const mgrRes = await runQuery<{
-      assigned_whatsapp_config_ids: string[] | null;
-      managed_employee_ids: string[] | null;
-      department: string | null;
-      branch: string | null;
-    }>(
+  // Include employee's own active team WhatsApp accounts
+  const selfEmpRes = await runQuery<{
+    id: string;
+    team_id: string | null;
+    assigned_whatsapp_config_ids: string[] | null;
+    managed_employee_ids: string[] | null;
+    department: string | null;
+    branch: string | null;
+  }>(
+    client,
+    `SELECT id, team_id::text, assigned_whatsapp_config_ids, managed_employee_ids, department, branch
+     FROM public.workspace_employees
+     WHERE account_id = $1 AND user_id = $2
+     LIMIT 1`,
+    [accountId, userId]
+  ).catch(() => ({ rows: [] as Array<{
+    id: string;
+    team_id: string | null;
+    assigned_whatsapp_config_ids: string[] | null;
+    managed_employee_ids: string[] | null;
+    department: string | null;
+    branch: string | null;
+  }> }));
+
+  const selfEmp = selfEmpRes.rows[0];
+  if (selfEmp) {
+    for (const cid of selfEmp.assigned_whatsapp_config_ids ?? []) ids.add(cid);
+    if (selfEmp.team_id) {
+      const teamWaRes = await runQuery<{ id: string }>(
+        client,
+        `SELECT twa.whatsapp_config_id::text AS id
+         FROM public.team_whatsapp_accounts twa
+         JOIN public.workspace_teams t ON t.id = twa.team_id
+         WHERE twa.account_id = $1 AND twa.team_id = $2 AND t.is_archived = false`,
+        [accountId, selfEmp.team_id]
+      ).catch(() => ({ rows: [] as Array<{ id: string }> }));
+      for (const r of teamWaRes.rows) ids.add(r.id);
+    }
+  }
+
+  if (role === 'manager' && selfEmp) {
+    // Teams managed by this manager
+    const mgrTeamsRes = await runQuery<{ id: string }>(
       client,
-      `SELECT assigned_whatsapp_config_ids, managed_employee_ids, department, branch
+      `SELECT twa.whatsapp_config_id::text AS id
+       FROM public.team_whatsapp_accounts twa
+       JOIN public.workspace_teams t ON t.id = twa.team_id
+       WHERE t.account_id = $1 AND t.manager_employee_id = $2 AND t.is_archived = false`,
+      [accountId, selfEmp.id]
+    ).catch(() => ({ rows: [] as Array<{ id: string }> }));
+    for (const r of mgrTeamsRes.rows) ids.add(r.id);
+
+    // Direct reports via reporting_manager_id or managed_employee_ids
+    const subRes = await runQuery<{ assigned_whatsapp_config_ids: string[] | null }>(
+      client,
+      `SELECT assigned_whatsapp_config_ids
        FROM public.workspace_employees
-       WHERE account_id = $1 AND user_id = $2
-       LIMIT 1`,
-      [accountId, userId]
-    ).catch(() => ({ rows: [] }));
+       WHERE account_id = $1
+         AND (
+           reporting_manager_id = $2
+           OR ($3::uuid[] IS NOT NULL AND id = ANY($3::uuid[]))
+         )`,
+      [accountId, selfEmp.id, selfEmp.managed_employee_ids ?? null]
+    ).catch(() => ({ rows: [] as Array<{ assigned_whatsapp_config_ids: string[] | null }> }));
+    for (const r of subRes.rows) {
+      for (const cid of r.assigned_whatsapp_config_ids ?? []) ids.add(cid);
+    }
 
-    const mgr = mgrRes.rows[0];
-    if (mgr) {
-      for (const cid of mgr.assigned_whatsapp_config_ids ?? []) ids.add(cid);
-
-      if (Array.isArray(mgr.managed_employee_ids) && mgr.managed_employee_ids.length > 0) {
-        const subRes = await runQuery<{ assigned_whatsapp_config_ids: string[] | null }>(
-          client,
-          `SELECT assigned_whatsapp_config_ids
-           FROM public.workspace_employees
-           WHERE account_id = $1 AND id = ANY($2::uuid[])`,
-          [accountId, mgr.managed_employee_ids]
-        ).catch(() => ({ rows: [] }));
-        for (const r of subRes.rows) {
-          for (const cid of r.assigned_whatsapp_config_ids ?? []) ids.add(cid);
-        }
-      }
-
-      if (mgr.department || mgr.branch) {
-        const deptBranchRes = await runQuery<{ id: string }>(
-          client,
-          `SELECT id::text AS id
-           FROM public.whatsapp_config
-           WHERE account_id = $1
-             AND (
-               ($2::text IS NOT NULL AND department = $2)
-               OR ($3::text IS NOT NULL AND branch = $3)
-             )`,
-          [accountId, mgr.department ?? null, mgr.branch ?? null]
-        ).catch(() => ({ rows: [] }));
-        for (const r of deptBranchRes.rows) ids.add(r.id);
-      }
+    if (selfEmp.department || selfEmp.branch) {
+      const deptBranchRes = await runQuery<{ id: string }>(
+        client,
+        `SELECT id::text AS id
+         FROM public.whatsapp_config
+         WHERE account_id = $1
+           AND (
+             ($2::text IS NOT NULL AND department = $2)
+             OR ($3::text IS NOT NULL AND branch = $3)
+           )`,
+        [accountId, selfEmp.department ?? null, selfEmp.branch ?? null]
+      ).catch(() => ({ rows: [] as Array<{ id: string }> }));
+      for (const r of deptBranchRes.rows) ids.add(r.id);
     }
   }
 
@@ -204,4 +239,73 @@ export async function assertUserCanAccessContact(params: {
     'You do not have access to this contact',
     403
   );
+}
+
+/**
+ * Enforces both conversation visibility and reply capability (blocks 'read_only'
+ * WhatsApp account assignments from sending outbound replies).
+ */
+export async function assertUserCanReplyOnConversation(params: {
+  accountId: string;
+  userId: string;
+  role: AccountRole | string;
+  permissions?: Partial<PermissionMap>;
+  conversationId: string;
+  client?: PoolClient;
+}): Promise<{ whatsappConfigId: string | null }> {
+  const { whatsappConfigId } = await assertUserCanAccessConversation(params);
+  if (isAdminRole(params.role)) {
+    return { whatsappConfigId };
+  }
+  if (params.permissions && params.permissions['inbox.reply'] === false) {
+    throw new ConnectionAccessError(
+      'REPLY_FORBIDDEN',
+      'Missing permission to send replies',
+      403
+    );
+  }
+  if (!whatsappConfigId) {
+    return { whatsappConfigId };
+  }
+
+  const directRes = await runQuery<{ access_level: string }>(
+    params.client,
+    `SELECT access_level FROM public.whatsapp_account_assignments
+     WHERE account_id = $1 AND user_id = $2 AND whatsapp_config_id = $3
+     LIMIT 1`,
+    [params.accountId, params.userId, whatsappConfigId]
+  ).catch(() => ({ rows: [] as Array<{ access_level: string }> }));
+
+  if (directRes.rows[0]) {
+    if (directRes.rows[0].access_level === 'read_only') {
+      throw new ConnectionAccessError(
+        'READ_ONLY_WHATSAPP_ACCESS',
+        'You only have read-only access on this WhatsApp account.',
+        403
+      );
+    }
+    return { whatsappConfigId };
+  }
+
+  const teamLevelRes = await runQuery<{ access_level: string }>(
+    params.client,
+    `SELECT twa.access_level
+     FROM public.team_whatsapp_accounts twa
+     JOIN public.workspace_employees e ON e.team_id = twa.team_id
+     WHERE twa.account_id = $1 AND e.user_id = $2 AND twa.whatsapp_config_id = $3`,
+    [params.accountId, params.userId, whatsappConfigId]
+  ).catch(() => ({ rows: [] as Array<{ access_level: string }> }));
+
+  if (
+    teamLevelRes.rows.length > 0 &&
+    teamLevelRes.rows.every((r) => r.access_level === 'read_only')
+  ) {
+    throw new ConnectionAccessError(
+      'READ_ONLY_WHATSAPP_ACCESS',
+      'You only have read-only access on this WhatsApp account.',
+      403
+    );
+  }
+
+  return { whatsappConfigId };
 }

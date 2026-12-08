@@ -13,19 +13,25 @@ import { generateReply } from '@/lib/ai/generate';
 import { buildSystemPrompt } from '@/lib/ai/defaults';
 import { latestUserMessage } from '@/lib/ai/query';
 import { logAiUsage } from '@/lib/ai/usage';
-import { AiError } from '@/lib/ai/types';
+import { AiError, type AiUsage } from '@/lib/ai/types';
 import { getT } from '@/lib/i18n/translate';
 import {
   assertUserCanAccessConnection,
   ConnectionAccessError,
   isAdminRole,
 } from '@/lib/whatsapp/connections';
+import {
+  assertFeatureEnabled,
+  reconcileMeteredUsage,
+  reserveMeteredUsage,
+} from '@/lib/entitlements/quotas';
 
 const t = getT('Api');
 
 export async function POST(request: Request) {
   try {
     const { accountId, userId, role } = await requireRole('agent');
+    await assertFeatureEnabled(accountId, 'ai_agents');
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft);
     if (!userLimit.success) return rateLimitResponse(userLimit);
@@ -132,11 +138,70 @@ export async function POST(request: Request) {
       knowledge,
     });
 
-    const { text, usage } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
+    const draftReqKey = `draft:${accountId}:${conversationId}:${Date.now()}`;
+    const draftTokKey = `${draftReqKey}:tokens`;
+    const boundedTokens = 500;
+    await reserveMeteredUsage({
+      accountId,
+      metricKey: 'ai_requests',
+      amount: 1,
+      idempotencyKey: draftReqKey,
     });
+    try {
+      await reserveMeteredUsage({
+        accountId,
+        metricKey: 'ai_tokens',
+        amount: boundedTokens,
+        idempotencyKey: draftTokKey,
+      });
+    } catch (tokErr) {
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: draftReqKey,
+        status: 'released',
+      }).catch(() => {});
+      throw tokErr;
+    }
+
+    let text: string;
+    let usage: AiUsage | null = null;
+    try {
+      const res = await generateReply({
+        config,
+        systemPrompt,
+        messages,
+      });
+      text = res.text;
+      usage = res.usage;
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: draftReqKey,
+        status: 'committed',
+        actualAmount: 1,
+        inputTokens: usage?.promptTokens ?? 0,
+        outputTokens: usage?.completionTokens ?? 0,
+      }).catch(() => {});
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: draftTokKey,
+        status: 'committed',
+        actualAmount: (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0),
+        inputTokens: usage?.promptTokens ?? 0,
+        outputTokens: usage?.completionTokens ?? 0,
+      }).catch(() => {});
+    } catch (genErr) {
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: draftReqKey,
+        status: 'released',
+      }).catch(() => {});
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: draftTokKey,
+        status: 'released',
+      }).catch(() => {});
+      throw genErr;
+    }
 
     void logAiUsage({
       accountId,

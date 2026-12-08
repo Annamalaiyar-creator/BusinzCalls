@@ -12,6 +12,7 @@ import { buildSystemPrompt } from '@/lib/ai/defaults';
 import { latestUserMessage } from '@/lib/ai/query';
 import { AiError, type ChatMessage } from '@/lib/ai/types';
 import { getT } from '@/lib/i18n/translate';
+import { assertFeatureEnabled, withAiMeteredUsage } from '@/lib/entitlements/quotas';
 
 const t = getT('Api');
 
@@ -31,6 +32,7 @@ const MAX_TURNS = 20;
 export async function POST(request: Request) {
   try {
     const { accountId, userId } = await requireRole('agent');
+    await assertFeatureEnabled(accountId, 'ai_agents');
 
     const limit = checkRateLimit(
       `ai-playground:${userId}`,
@@ -96,10 +98,16 @@ export async function POST(request: Request) {
       knowledge,
     });
 
-    const { text, handoff } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
+    const { text, handoff } = await withAiMeteredUsage({
+      accountId,
+      idempotencyPrefix: `playground:${accountId}:${userId}:${Date.now()}`,
+      boundedTokens: 500,
+      fn: () =>
+        generateReply({
+          config,
+          systemPrompt,
+          messages,
+        }),
     });
     return NextResponse.json({ reply: text, handoff });
   } catch (err) {

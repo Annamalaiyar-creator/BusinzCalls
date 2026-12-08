@@ -839,4 +839,79 @@ export function computeOverLimitQuotas(
   return over;
 }
 
+/**
+ * Executes an external AI provider call with bounded pre-execution
+ * ai_requests + ai_tokens reservations and post-execution token reconciliation.
+ */
+export async function withAiMeteredUsage<
+  T extends { usage?: { promptTokens?: number; completionTokens?: number } | null }
+>(params: {
+  accountId: string;
+  idempotencyPrefix: string;
+  boundedTokens?: number;
+  fn: () => Promise<T>;
+}): Promise<T> {
+  const reqKey = params.idempotencyPrefix;
+  const tokKey = `${reqKey}:tokens`;
+  const bounded = Math.max(100, Math.min(8192, params.boundedTokens ?? 500));
+
+  await reserveMeteredUsage({
+    accountId: params.accountId,
+    metricKey: 'ai_requests',
+    amount: 1,
+    idempotencyKey: reqKey,
+  });
+
+  try {
+    await reserveMeteredUsage({
+      accountId: params.accountId,
+      metricKey: 'ai_tokens',
+      amount: bounded,
+      idempotencyKey: tokKey,
+    });
+  } catch (err) {
+    await reconcileMeteredUsage({
+      accountId: params.accountId,
+      idempotencyKey: reqKey,
+      status: 'released',
+    }).catch(() => {});
+    throw err;
+  }
+
+  try {
+    const result = await params.fn();
+    const inTok = result.usage?.promptTokens ?? 0;
+    const outTok = result.usage?.completionTokens ?? 0;
+    await reconcileMeteredUsage({
+      accountId: params.accountId,
+      idempotencyKey: reqKey,
+      status: 'committed',
+      actualAmount: 1,
+      inputTokens: inTok,
+      outputTokens: outTok,
+    }).catch(() => {});
+    await reconcileMeteredUsage({
+      accountId: params.accountId,
+      idempotencyKey: tokKey,
+      status: 'committed',
+      actualAmount: inTok + outTok,
+      inputTokens: inTok,
+      outputTokens: outTok,
+    }).catch(() => {});
+    return result;
+  } catch (err) {
+    await reconcileMeteredUsage({
+      accountId: params.accountId,
+      idempotencyKey: reqKey,
+      status: 'released',
+    }).catch(() => {});
+    await reconcileMeteredUsage({
+      accountId: params.accountId,
+      idempotencyKey: tokKey,
+      status: 'released',
+    }).catch(() => {});
+    throw err;
+  }
+}
+
 export { normalizePlanFeatures, normalizePlanLimits };

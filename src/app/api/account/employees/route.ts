@@ -11,7 +11,10 @@ import {
   listWorkspaceEmployees,
   upsertWorkspaceEmployee,
 } from '@/lib/auth/employees';
-import { isAccessMode } from '@/lib/auth/permissions';
+import {
+  assertCanGrantRoleAndPermissions,
+  isAccessMode,
+} from '@/lib/auth/permissions';
 
 export async function GET() {
   try {
@@ -63,6 +66,23 @@ export async function POST(request: Request) {
       await assertFeatureEnabled(ctx.accountId, 'custom_permissions');
     }
 
+    try {
+      assertCanGrantRoleAndPermissions({
+        actorRole: ctx.role,
+        actorPermissions: ctx.permissions,
+        targetRole: role,
+        targetPermissions:
+          body.permissions && typeof body.permissions === 'object'
+            ? (body.permissions as Record<string, unknown>)
+            : undefined,
+      });
+    } catch (escErr) {
+      return NextResponse.json(
+        { error: escErr instanceof Error ? escErr.message : 'Forbidden' },
+        { status: 403 }
+      );
+    }
+
     const empResv = await reserveResourceQuota({
       accountId: ctx.accountId,
       resourceKey: 'employees',
@@ -84,6 +104,7 @@ export async function POST(request: Request) {
         accountId: ctx.accountId,
         actorUserId: ctx.userId,
         userId: typeof body.user_id === 'string' && body.user_id.trim() ? body.user_id.trim() : null,
+        employeeCode: typeof body.employee_code === 'string' ? body.employee_code : null,
         fullName: body.full_name.trim(),
         email: typeof body.email === 'string' ? body.email.trim() || null : null,
         phone: typeof body.phone === 'string' ? body.phone.trim() || null : null,
@@ -98,6 +119,20 @@ export async function POST(request: Request) {
               (id: unknown): id is string => typeof id === 'string' && id.trim().length > 0
             )
           : [],
+        whatsappAccessLevels:
+          body.whatsapp_access_levels && typeof body.whatsapp_access_levels === 'object'
+            ? body.whatsapp_access_levels
+            : undefined,
+        department: typeof body.department === 'string' ? body.department : null,
+        branch: typeof body.branch === 'string' ? body.branch : null,
+        reportingManagerId:
+          typeof body.reporting_manager_id === 'string' && body.reporting_manager_id.trim()
+            ? body.reporting_manager_id.trim()
+            : null,
+        teamId:
+          typeof body.team_id === 'string' && body.team_id.trim()
+            ? body.team_id.trim()
+            : null,
         isActive: typeof body.is_active === 'boolean' ? body.is_active : true,
         notes: typeof body.notes === 'string' ? body.notes.trim() || null : null,
       });

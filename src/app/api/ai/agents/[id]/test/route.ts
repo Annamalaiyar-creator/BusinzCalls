@@ -12,6 +12,7 @@ import { buildSystemPrompt } from '@/lib/ai/defaults';
 import { generateReplyWithAuthorizedTools } from '@/lib/ai/tool-runner';
 import { retrieveKnowledge } from '@/lib/ai/knowledge';
 import { AiError } from '@/lib/ai/types';
+import { assertFeatureEnabled, withAiMeteredUsage } from '@/lib/entitlements/quotas';
 
 export async function POST(
   request: Request,
@@ -23,6 +24,7 @@ export async function POST(
     }
     const { id } = await context.params;
     const { accountId, userId } = await requireRole('agent');
+    await assertFeatureEnabled(accountId, 'ai_agents');
 
     const body = (await request.json().catch(() => null)) as {
       message?: unknown;
@@ -61,14 +63,20 @@ export async function POST(
       language: agent.language,
     });
 
-    const result = await generateReplyWithAuthorizedTools({
+    const result = await withAiMeteredUsage({
       accountId,
-      agentId: agent.id,
-      conversationId: 'test-playground',
-      inboundMessageId: null,
-      config: runtimeConfig,
-      systemPrompt,
-      messages: [{ role: 'user', content: sampleMessage }],
+      idempotencyPrefix: `agent-test:${accountId}:${agent.id}:${Date.now()}`,
+      boundedTokens: 500,
+      fn: () =>
+        generateReplyWithAuthorizedTools({
+          accountId,
+          agentId: agent.id,
+          conversationId: 'test-playground',
+          inboundMessageId: null,
+          config: runtimeConfig,
+          systemPrompt,
+          messages: [{ role: 'user', content: sampleMessage }],
+        }),
     });
 
     const responseTimeMs = Date.now() - startedAt;

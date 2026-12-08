@@ -612,12 +612,29 @@ export async function dispatchInboundToAiReply(
     const usageIdemKey = inboundMessageId
       ? `ai_req:${inboundMessageId}`
       : `ai_req:${conversationId}:${Date.now()}`;
+    const tokenIdemKey = `${usageIdemKey}:tokens`;
+    const boundedTokens = 500;
     await reserveMeteredUsage({
       accountId,
       metricKey: 'ai_requests',
       amount: 1,
       idempotencyKey: usageIdemKey,
     });
+    try {
+      await reserveMeteredUsage({
+        accountId,
+        metricKey: 'ai_tokens',
+        amount: boundedTokens,
+        idempotencyKey: tokenIdemKey,
+      });
+    } catch (tokErr) {
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: usageIdemKey,
+        status: 'released',
+      }).catch(() => {});
+      throw tokErr;
+    }
 
     let text: string | null = null;
     let handoff = false;
@@ -649,10 +666,23 @@ export async function dispatchInboundToAiReply(
         inputTokens: usage?.promptTokens ?? 0,
         outputTokens: usage?.completionTokens ?? 0,
       }).catch(() => {});
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: tokenIdemKey,
+        status: 'committed',
+        actualAmount: (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0),
+        inputTokens: usage?.promptTokens ?? 0,
+        outputTokens: usage?.completionTokens ?? 0,
+      }).catch(() => {});
     } catch (genErr) {
       await reconcileMeteredUsage({
         accountId,
         idempotencyKey: usageIdemKey,
+        status: 'released',
+      }).catch(() => {});
+      await reconcileMeteredUsage({
+        accountId,
+        idempotencyKey: tokenIdemKey,
         status: 'released',
       }).catch(() => {});
       throw genErr;

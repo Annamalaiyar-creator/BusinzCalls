@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { withTenantTransaction } from '@/lib/db/pool';
+import { recordWorkspaceAccessAudit } from '@/lib/auth/teams';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -30,12 +31,25 @@ export async function DELETE(
     try {
       const res = await withTenantTransaction(
         { accountId: ctx.accountId, userId: ctx.userId },
-        (client) =>
-          client.query(
-            `DELETE FROM public.account_invitations
-             WHERE id = $1 AND account_id = $2`,
+        async (client) => {
+          const upd = await client.query(
+            `UPDATE public.account_invitations
+             SET revoked_at = now()
+             WHERE id = $1 AND account_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL`,
             [id, ctx.accountId]
-          )
+          );
+          if ((upd.rowCount ?? 0) > 0) {
+            await recordWorkspaceAccessAudit({
+              accountId: ctx.accountId,
+              actorUserId: ctx.userId,
+              action: 'invitation.revoked',
+              resourceType: 'account_invitation',
+              resourceId: id,
+              client,
+            });
+          }
+          return upd;
+        }
       );
       rowCount = res.rowCount ?? 0;
     } catch (error) {

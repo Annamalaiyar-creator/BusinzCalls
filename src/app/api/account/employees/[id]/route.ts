@@ -1,7 +1,16 @@
 import { NextResponse } from 'next/server';
 import { requirePermission, toErrorResponse } from '@/lib/auth/account';
 import { upsertWorkspaceEmployee } from '@/lib/auth/employees';
-import { isAccessMode } from '@/lib/auth/permissions';
+import {
+  assertCanGrantRoleAndPermissions,
+  isAccessMode,
+} from '@/lib/auth/permissions';
+import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import { withTenantTransaction } from '@/lib/db/pool';
 
 type Params = { params: Promise<{ id: string }> };
@@ -65,46 +74,116 @@ export async function PATCH(request: Request, { params }: Params) {
         ? existing.access_mode
         : 'limited_access';
 
-    const employee = await upsertWorkspaceEmployee({
-      accountId: ctx.accountId,
-      actorUserId: ctx.userId,
-      employeeId: id,
-      fullName:
-        typeof body.full_name === 'string' && body.full_name.trim()
-          ? body.full_name.trim()
-          : existing.full_name,
-      email:
-        body.email !== undefined
-          ? typeof body.email === 'string'
-            ? body.email.trim() || null
-            : null
-          : existing.email,
-      phone:
-        body.phone !== undefined
-          ? typeof body.phone === 'string'
-            ? body.phone.trim() || null
-            : null
-          : existing.phone,
-      role,
-      accessMode,
-      permissions:
-        body.permissions && typeof body.permissions === 'object'
-          ? (body.permissions as Record<string, boolean>)
-          : existing.permissions,
-      assignedWhatsappConfigIds: Array.isArray(body.assigned_whatsapp_config_ids)
-        ? body.assigned_whatsapp_config_ids.filter(
-            (cid: unknown): cid is string => typeof cid === 'string' && cid.trim().length > 0
-          )
-        : existing.assigned_whatsapp_config_ids,
-      isActive:
-        typeof body.is_active === 'boolean' ? body.is_active : existing.is_active,
-      notes:
-        body.notes !== undefined
-          ? typeof body.notes === 'string'
-            ? body.notes.trim() || null
-            : null
-          : existing.notes,
-    });
+    if (accessMode === 'custom_access' && existing.role !== 'owner') {
+      await assertFeatureEnabled(ctx.accountId, 'custom_permissions');
+    }
+
+    if (existing.role !== 'owner') {
+      try {
+        assertCanGrantRoleAndPermissions({
+          actorRole: ctx.role,
+          actorPermissions: ctx.permissions,
+          targetRole: role,
+          targetPermissions:
+            body.permissions && typeof body.permissions === 'object'
+              ? (body.permissions as Record<string, unknown>)
+              : undefined,
+        });
+      } catch (escErr) {
+        return NextResponse.json(
+          { error: escErr instanceof Error ? escErr.message : 'Forbidden' },
+          { status: 403 }
+        );
+      }
+    }
+
+    const nextIsActive =
+      typeof body.is_active === 'boolean' ? body.is_active : existing.is_active;
+
+    // Enforce quota on reactivation or promotion to admin/manager
+    const reactivationResv =
+      !existing.is_active && nextIsActive
+        ? await reserveResourceQuota({
+            accountId: ctx.accountId,
+            resourceKey: 'employees',
+          })
+        : null;
+
+    let employee;
+    try {
+      employee = await upsertWorkspaceEmployee({
+        accountId: ctx.accountId,
+        actorUserId: ctx.userId,
+        employeeId: id,
+        employeeCode:
+          body.employee_code !== undefined
+            ? typeof body.employee_code === 'string'
+              ? body.employee_code.trim() || null
+              : null
+            : undefined,
+        fullName:
+          typeof body.full_name === 'string' && body.full_name.trim()
+            ? body.full_name.trim()
+            : existing.full_name,
+        email:
+          body.email !== undefined
+            ? typeof body.email === 'string'
+              ? body.email.trim() || null
+              : null
+            : existing.email,
+        phone:
+          body.phone !== undefined
+            ? typeof body.phone === 'string'
+              ? body.phone.trim() || null
+              : null
+            : existing.phone,
+        role,
+        accessMode,
+        permissions:
+          body.permissions && typeof body.permissions === 'object'
+            ? (body.permissions as Record<string, boolean>)
+            : existing.permissions,
+        assignedWhatsappConfigIds: Array.isArray(body.assigned_whatsapp_config_ids)
+          ? body.assigned_whatsapp_config_ids.filter(
+              (cid: unknown): cid is string => typeof cid === 'string' && cid.trim().length > 0
+            )
+          : existing.assigned_whatsapp_config_ids,
+        whatsappAccessLevels:
+          body.whatsapp_access_levels && typeof body.whatsapp_access_levels === 'object'
+            ? body.whatsapp_access_levels
+            : undefined,
+        reportingManagerId:
+          body.reporting_manager_id !== undefined
+            ? typeof body.reporting_manager_id === 'string' && body.reporting_manager_id.trim()
+              ? body.reporting_manager_id.trim()
+              : null
+            : undefined,
+        teamId:
+          body.team_id !== undefined
+            ? typeof body.team_id === 'string' && body.team_id.trim()
+              ? body.team_id.trim()
+              : null
+            : undefined,
+        isActive: nextIsActive,
+        notes:
+          body.notes !== undefined
+            ? typeof body.notes === 'string'
+              ? body.notes.trim() || null
+              : null
+            : existing.notes,
+      });
+      if (reactivationResv) {
+        await commitResourceReservation(reactivationResv.reservationId);
+      }
+    } catch (err) {
+      if (reactivationResv) {
+        await releaseResourceReservation(reactivationResv.reservationId);
+      }
+      if (err instanceof Error && (err.message.includes('cycle') || err.message.includes('last active') || err.message.includes('does not belong'))) {
+        return NextResponse.json({ error: err.message }, { status: 400 });
+      }
+      throw err;
+    }
 
     return NextResponse.json({ employee });
   } catch (err) {

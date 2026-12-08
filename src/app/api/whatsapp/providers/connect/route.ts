@@ -5,6 +5,11 @@ import { query, withTenantTransaction } from '@/lib/db/pool';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { recordConnectionAudit } from '@/lib/whatsapp/connections';
 import {
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
+import {
   ProviderCapabilityError,
   resolveAdapterForWorkspaceConnection,
   type ProviderKey,
@@ -20,6 +25,10 @@ export async function POST(request: Request) {
     }
 
     const { accountId, userId } = await requireRole('admin');
+    const waResv = await reserveResourceQuota({
+      accountId,
+      resourceKey: 'whatsapp_accounts',
+    });
     const body = (await request.json().catch(() => null)) as {
       provider_key?: unknown;
       display_name?: unknown;
@@ -120,7 +129,9 @@ export async function POST(request: Request) {
 
     const encryptedToken = encrypt(rawToken);
 
-    const savedId = await withTenantTransaction({ accountId, userId }, async (client) => {
+    let savedId: string;
+    try {
+      savedId = await withTenantTransaction({ accountId, userId }, async (client) => {
       const ins = await client.query<{ id: string }>(
         `INSERT INTO public.whatsapp_config (
            account_id, user_id, phone_number_id, waba_id, access_token,
@@ -161,7 +172,12 @@ export async function POST(request: Request) {
       });
 
       return ins.rows[0].id;
-    });
+      });
+      await commitResourceReservation(waResv.reservationId);
+    } catch (err) {
+      await releaseResourceReservation(waResv.reservationId);
+      throw err;
+    }
 
     return NextResponse.json(
       {

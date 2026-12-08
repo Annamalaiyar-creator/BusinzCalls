@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
+import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
 import {
   acquireWizardDeliveryLease,
@@ -11,6 +12,7 @@ export async function POST(request: Request) {
   try {
     const { accountId } = await requireRole('agent');
     await assertCompanyOutboundAllowed(accountId, 'broadcasts');
+    await assertFeatureEnabled(accountId, 'broadcasts');
     const body = (await request.json()) as {
       action?: 'acquire' | 'renew';
       broadcastId?: string;

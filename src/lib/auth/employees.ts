@@ -7,11 +7,18 @@ import {
   type AccessMode,
   type PermissionMap,
 } from './permissions';
+import {
+  recordWorkspaceAccessAudit,
+  validateReportingManager,
+  validateWorkspaceWhatsappIds,
+  type WhatsappAccessLevel,
+} from './teams';
 
 export interface WorkspaceEmployee {
   id: string;
   account_id: string;
   user_id: string | null;
+  employee_code: string | null;
   full_name: string;
   email: string | null;
   phone: string | null;
@@ -22,9 +29,14 @@ export interface WorkspaceEmployee {
   assigned_whatsapp_config_ids: string[];
   department: string | null;
   branch: string | null;
+  reporting_manager_id: string | null;
+  reporting_manager_name?: string | null;
+  team_id: string | null;
+  team_name?: string | null;
   managed_employee_ids: string[];
   is_active: boolean;
   has_login: boolean;
+  last_activity_at: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
@@ -34,6 +46,7 @@ interface EmployeeRow {
   id: string;
   account_id: string;
   user_id: string | null;
+  employee_code?: string | null;
   full_name: string;
   email: string | null;
   phone: string | null;
@@ -43,8 +56,13 @@ interface EmployeeRow {
   assigned_whatsapp_config_ids: string[] | null;
   department?: string | null;
   branch?: string | null;
+  reporting_manager_id?: string | null;
+  reporting_manager_name?: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
   managed_employee_ids?: string[] | null;
   is_active: boolean;
+  last_activity_at?: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
@@ -78,6 +96,7 @@ function mapEmployeeRow(row: EmployeeRow): WorkspaceEmployee {
     id: row.id,
     account_id: row.account_id,
     user_id: row.user_id,
+    employee_code: row.employee_code ?? null,
     full_name: row.full_name,
     email: row.email,
     phone: row.phone,
@@ -90,11 +109,16 @@ function mapEmployeeRow(row: EmployeeRow): WorkspaceEmployee {
       : [],
     department: row.department ?? null,
     branch: row.branch ?? null,
+    reporting_manager_id: row.reporting_manager_id ?? null,
+    reporting_manager_name: row.reporting_manager_name ?? null,
+    team_id: row.team_id ?? null,
+    team_name: row.team_name ?? null,
     managed_employee_ids: Array.isArray(row.managed_employee_ids)
       ? row.managed_employee_ids
       : [],
     is_active: row.is_active,
     has_login: Boolean(row.user_id) && accessMode !== 'whatsapp_only',
+    last_activity_at: row.last_activity_at ?? null,
     notes: row.notes,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -110,19 +134,25 @@ export async function listWorkspaceEmployees(params: {
     : (sql: string, values: unknown[]) => query<EmployeeRow>(sql, values);
 
   const res = await exec(
-    `SELECT id, account_id, user_id, full_name, email, phone, role, access_mode,
-            permissions, assigned_whatsapp_config_ids, department, branch, managed_employee_ids,
-            is_active, notes, created_at::text, updated_at::text
-     FROM public.workspace_employees
-     WHERE account_id = $1
+    `SELECT e.id, e.account_id, e.user_id, e.employee_code, e.full_name, e.email, e.phone,
+            e.role, e.access_mode, e.permissions, e.assigned_whatsapp_config_ids,
+            e.department, e.branch, e.reporting_manager_id::text,
+            mgr.full_name AS reporting_manager_name,
+            e.team_id::text, t.name AS team_name,
+            e.managed_employee_ids, e.is_active, e.last_activity_at::text, e.notes,
+            e.created_at::text, e.updated_at::text
+     FROM public.workspace_employees e
+     LEFT JOIN public.workspace_employees mgr ON mgr.id = e.reporting_manager_id
+     LEFT JOIN public.workspace_teams t ON t.id = e.team_id
+     WHERE e.account_id = $1
      ORDER BY
-       CASE role
+       CASE e.role
          WHEN 'owner' THEN 1
          WHEN 'admin' THEN 2
          WHEN 'manager' THEN 3
          ELSE 4
        END,
-       created_at ASC`,
+       e.created_at ASC`,
     [params.accountId]
   );
   return res.rows.map(mapEmployeeRow);
@@ -193,9 +223,10 @@ export async function syncEmployeeWhatsappAssignments(params: {
   accountId: string;
   userId: string;
   whatsappConfigIds: string[];
+  accessLevels?: Record<string, WhatsappAccessLevel>;
   client: PoolClient;
 }): Promise<void> {
-  const { accountId, userId, whatsappConfigIds, client } = params;
+  const { accountId, userId, whatsappConfigIds, accessLevels, client } = params;
   await client.query(
     `DELETE FROM public.whatsapp_account_assignments
      WHERE account_id = $1 AND user_id = $2`,
@@ -203,13 +234,16 @@ export async function syncEmployeeWhatsappAssignments(params: {
   );
 
   for (const configId of whatsappConfigIds) {
+    const rawLevel = accessLevels?.[configId];
+    const level: WhatsappAccessLevel =
+      rawLevel === 'read_only' || rawLevel === 'manage' ? rawLevel : 'reply';
     await client.query(
-      `INSERT INTO public.whatsapp_account_assignments (account_id, whatsapp_config_id, user_id)
-       SELECT $1, wc.id, $3
+      `INSERT INTO public.whatsapp_account_assignments (account_id, whatsapp_config_id, user_id, access_level)
+       SELECT $1, wc.id, $3, $4
        FROM public.whatsapp_config wc
        WHERE wc.id = $2 AND wc.account_id = $1
-       ON CONFLICT DO NOTHING`,
-      [accountId, configId, userId]
+       ON CONFLICT (whatsapp_config_id, user_id) DO UPDATE SET access_level = EXCLUDED.access_level`,
+      [accountId, configId, userId, level]
     );
   }
 }
@@ -219,6 +253,7 @@ export async function upsertWorkspaceEmployee(params: {
   actorUserId: string;
   employeeId?: string;
   userId?: string | null;
+  employeeCode?: string | null;
   fullName: string;
   email?: string | null;
   phone?: string | null;
@@ -226,8 +261,11 @@ export async function upsertWorkspaceEmployee(params: {
   accessMode: AccessMode;
   permissions?: Partial<Record<string, boolean>>;
   assignedWhatsappConfigIds?: string[];
+  whatsappAccessLevels?: Record<string, WhatsappAccessLevel>;
   department?: string | null;
   branch?: string | null;
+  reportingManagerId?: string | null;
+  teamId?: string | null;
   managedEmployeeIds?: string[];
   isActive?: boolean;
   notes?: string | null;
@@ -239,8 +277,65 @@ export async function upsertWorkspaceEmployee(params: {
       const managedIds = Array.from(new Set(params.managedEmployeeIds ?? []));
       const permsJson = JSON.stringify(params.permissions ?? {});
 
+      await validateWorkspaceWhatsappIds({
+        accountId: params.accountId,
+        whatsappConfigIds: configIds,
+        client,
+      });
+
+      if (params.reportingManagerId) {
+        await validateReportingManager({
+          accountId: params.accountId,
+          employeeId: params.employeeId ?? null,
+          reportingManagerId: params.reportingManagerId,
+          client,
+        });
+      }
+
+      if (params.teamId) {
+        const teamRes = await client.query<{ id: string; is_archived: boolean }>(
+          `SELECT id, is_archived FROM public.workspace_teams
+           WHERE id = $1 AND account_id = $2 LIMIT 1`,
+          [params.teamId, params.accountId]
+        );
+        if (!teamRes.rows[0] || teamRes.rows[0].is_archived) {
+          throw new Error('Selected team does not exist or is archived.');
+        }
+      }
+
+      let previousRow: EmployeeRow | null = null;
       let savedRow: EmployeeRow;
       if (params.employeeId) {
+        const prevRes = await client.query<EmployeeRow>(
+          `SELECT id, account_id, user_id, employee_code, full_name, email, phone, role, access_mode,
+                  permissions, assigned_whatsapp_config_ids, department, branch, reporting_manager_id::text,
+                  team_id::text, managed_employee_ids, is_active, last_activity_at::text, notes,
+                  created_at::text, updated_at::text
+           FROM public.workspace_employees
+           WHERE id = $1 AND account_id = $2
+           LIMIT 1 FOR UPDATE`,
+          [params.employeeId, params.accountId]
+        );
+        previousRow = prevRes.rows[0] ?? null;
+        if (!previousRow) {
+          throw new Error('Employee not found');
+        }
+
+        // Last-owner protection: never deactivate the last active owner
+        if (previousRow.role === 'owner' && params.isActive === false) {
+          const ownerCountRes = await client.query<{ count: string }>(
+            `SELECT count(*)::text AS count
+             FROM public.workspace_employees
+             WHERE account_id = $1 AND role = 'owner' AND is_active = true AND id <> $2`,
+            [params.accountId, params.employeeId]
+          );
+          if (Number(ownerCountRes.rows[0]?.count ?? 0) === 0) {
+            throw new Error(
+              'Cannot deactivate the last active company owner. Transfer ownership first.'
+            );
+          }
+        }
+
         const res = await client.query<EmployeeRow>(
           `UPDATE public.workspace_employees
            SET full_name = $3,
@@ -255,11 +350,15 @@ export async function upsertWorkspaceEmployee(params: {
                department = COALESCE($12, department),
                branch = COALESCE($13, branch),
                managed_employee_ids = $14::uuid[],
+               employee_code = COALESCE($15, employee_code),
+               reporting_manager_id = $16,
+               team_id = $17,
                updated_at = now()
            WHERE id = $1 AND account_id = $2
-           RETURNING id, account_id, user_id, full_name, email, phone, role, access_mode,
-                     permissions, assigned_whatsapp_config_ids, department, branch, managed_employee_ids,
-                     is_active, notes, created_at::text, updated_at::text`,
+           RETURNING id, account_id, user_id, employee_code, full_name, email, phone, role, access_mode,
+                     permissions, assigned_whatsapp_config_ids, department, branch, reporting_manager_id::text,
+                     team_id::text, managed_employee_ids, is_active, last_activity_at::text, notes,
+                     created_at::text, updated_at::text`,
           [
             params.employeeId,
             params.accountId,
@@ -275,25 +374,39 @@ export async function upsertWorkspaceEmployee(params: {
             params.department ?? null,
             params.branch ?? null,
             managedIds,
+            params.employeeCode?.trim() || null,
+            params.reportingManagerId ?? null,
+            params.teamId ?? null,
           ]
         );
-        if (res.rows.length === 0) {
-          throw new Error('Employee not found');
-        }
         savedRow = res.rows[0];
       } else {
+        // Prevent duplicate employee by email within same workspace
+        if (params.email?.trim()) {
+          const dupRes = await client.query<{ id: string }>(
+            `SELECT id FROM public.workspace_employees
+             WHERE account_id = $1 AND lower(email) = $2 LIMIT 1`,
+            [params.accountId, params.email.trim().toLowerCase()]
+          );
+          if (dupRes.rows[0]) {
+            throw new Error('An employee with this email already exists in this workspace.');
+          }
+        }
+
         const res = await client.query<EmployeeRow>(
           `INSERT INTO public.workspace_employees (
-             account_id, user_id, full_name, email, phone, role, access_mode,
+             account_id, user_id, employee_code, full_name, email, phone, role, access_mode,
              permissions, assigned_whatsapp_config_ids, is_active, notes,
-             department, branch, managed_employee_ids
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::uuid[], $10, $11, $12, $13, $14::uuid[])
-           RETURNING id, account_id, user_id, full_name, email, phone, role, access_mode,
-                     permissions, assigned_whatsapp_config_ids, department, branch, managed_employee_ids,
-                     is_active, notes, created_at::text, updated_at::text`,
+             department, branch, reporting_manager_id, team_id, managed_employee_ids
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::uuid[], $11, $12, $13, $14, $15, $16, $17::uuid[])
+           RETURNING id, account_id, user_id, employee_code, full_name, email, phone, role, access_mode,
+                     permissions, assigned_whatsapp_config_ids, department, branch, reporting_manager_id::text,
+                     team_id::text, managed_employee_ids, is_active, last_activity_at::text, notes,
+                     created_at::text, updated_at::text`,
           [
             params.accountId,
             params.userId ?? null,
+            params.employeeCode?.trim() || null,
             params.fullName,
             params.email ?? null,
             params.phone ?? null,
@@ -305,6 +418,8 @@ export async function upsertWorkspaceEmployee(params: {
             params.notes ?? null,
             params.department ?? null,
             params.branch ?? null,
+            params.reportingManagerId ?? null,
+            params.teamId ?? null,
             managedIds,
           ]
         );
@@ -322,21 +437,68 @@ export async function upsertWorkspaceEmployee(params: {
              WHERE account_id = $1 AND user_id = $2`,
             [params.accountId, savedRow.user_id, savedRow.role, savedRow.access_mode, permsJson]
           );
+          await client.query(
+            `UPDATE public.account_memberships
+             SET role = $3,
+                 is_active = $4,
+                 updated_at = now()
+             WHERE account_id = $1 AND user_id = $2`,
+            [params.accountId, savedRow.user_id, savedRow.role, savedRow.is_active]
+          ).catch(() => {});
         }
         if (savedRow.access_mode === 'whatsapp_only' || !savedRow.is_active) {
-          // Immediately revoke active dashboard sessions when switching to WhatsApp Only or deactivating
+          // Revoke sessions ONLY for this workspace so other company memberships stay intact
           await client.query(
-            `DELETE FROM public.user_sessions WHERE user_id = $1`,
-            [savedRow.user_id]
+            `UPDATE public.user_sessions
+             SET revoked_at = now()
+             WHERE user_id = $1 AND account_id = $2 AND revoked_at IS NULL`,
+            [savedRow.user_id, params.accountId]
+          ).catch(() => {});
+          await client.query(
+            `DELETE FROM public.member_presence WHERE user_id = $1 AND account_id = $2`,
+            [savedRow.user_id, params.accountId]
           ).catch(() => {});
         }
         await syncEmployeeWhatsappAssignments({
           accountId: params.accountId,
           userId: savedRow.user_id,
           whatsappConfigIds: configIds,
+          accessLevels: params.whatsappAccessLevels,
           client,
         });
       }
+
+      await recordWorkspaceAccessAudit({
+        accountId: params.accountId,
+        actorUserId: params.actorUserId,
+        action: params.employeeId
+          ? previousRow?.is_active && !savedRow.is_active
+            ? 'employee.deactivated'
+            : !previousRow?.is_active && savedRow.is_active
+              ? 'employee.reactivated'
+              : 'employee.updated'
+          : 'employee.created',
+        resourceType: 'workspace_employee',
+        resourceId: savedRow.id,
+        previousValue: previousRow
+          ? {
+              role: previousRow.role,
+              accessMode: previousRow.access_mode,
+              isActive: previousRow.is_active,
+              teamId: previousRow.team_id ?? null,
+              reportingManagerId: previousRow.reporting_manager_id ?? null,
+            }
+          : {},
+        newValue: {
+          role: savedRow.role,
+          accessMode: savedRow.access_mode,
+          isActive: savedRow.is_active,
+          teamId: savedRow.team_id ?? null,
+          reportingManagerId: savedRow.reporting_manager_id ?? null,
+          whatsappCount: configIds.length,
+        },
+        client,
+      });
 
       return mapEmployeeRow(savedRow);
     }

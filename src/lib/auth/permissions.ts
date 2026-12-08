@@ -18,17 +18,31 @@ export const PERMISSION_KEYS = [
   'inbox.view_all',
   'inbox.reply',
   'inbox.takeover',
+  'inbox.reassign',
+  'contacts.view',
+  'contacts.edit',
+  'leads.view_assigned',
+  'leads.create',
+  'leads.assign',
+  'leads.manage_all',
+  'quotations.view',
+  'quotations.create',
   'ai.view_drafts',
   'ai.edit_send_drafts',
   'ai.control_assigned_number',
+  'ai.manage_agents',
+  'ai.manage_knowledge',
   'ai.manage_global',
-  'leads.view_assigned',
-  'leads.manage_all',
+  'whatsapp.manage_assigned',
+  'broadcasts.manage',
+  'data.export',
   'integrations.manage',
   'credentials.view',
   'billing.manage',
   'members.manage',
   'monitoring.view',
+  'analytics.view_team',
+  'analytics.view_own',
 ] as const;
 
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
@@ -42,17 +56,31 @@ const ALL_FALSE: PermissionMap = {
   'inbox.view_all': false,
   'inbox.reply': false,
   'inbox.takeover': false,
+  'inbox.reassign': false,
+  'contacts.view': false,
+  'contacts.edit': false,
+  'leads.view_assigned': false,
+  'leads.create': false,
+  'leads.assign': false,
+  'leads.manage_all': false,
+  'quotations.view': false,
+  'quotations.create': false,
   'ai.view_drafts': false,
   'ai.edit_send_drafts': false,
   'ai.control_assigned_number': false,
+  'ai.manage_agents': false,
+  'ai.manage_knowledge': false,
   'ai.manage_global': false,
-  'leads.view_assigned': false,
-  'leads.manage_all': false,
+  'whatsapp.manage_assigned': false,
+  'broadcasts.manage': false,
+  'data.export': false,
   'integrations.manage': false,
   'credentials.view': false,
   'billing.manage': false,
   'members.manage': false,
   'monitoring.view': false,
+  'analytics.view_team': false,
+  'analytics.view_own': false,
 };
 
 const ALL_TRUE: PermissionMap = {
@@ -60,17 +88,31 @@ const ALL_TRUE: PermissionMap = {
   'inbox.view_all': true,
   'inbox.reply': true,
   'inbox.takeover': true,
+  'inbox.reassign': true,
+  'contacts.view': true,
+  'contacts.edit': true,
+  'leads.view_assigned': true,
+  'leads.create': true,
+  'leads.assign': true,
+  'leads.manage_all': true,
+  'quotations.view': true,
+  'quotations.create': true,
   'ai.view_drafts': true,
   'ai.edit_send_drafts': true,
   'ai.control_assigned_number': true,
+  'ai.manage_agents': true,
+  'ai.manage_knowledge': true,
   'ai.manage_global': true,
-  'leads.view_assigned': true,
-  'leads.manage_all': true,
+  'whatsapp.manage_assigned': true,
+  'broadcasts.manage': true,
+  'data.export': true,
   'integrations.manage': true,
   'credentials.view': true,
   'billing.manage': true,
   'members.manage': true,
   'monitoring.view': true,
+  'analytics.view_team': true,
+  'analytics.view_own': true,
 };
 
 const LIMITED_EMPLOYEE_DEFAULTS: PermissionMap = {
@@ -78,17 +120,26 @@ const LIMITED_EMPLOYEE_DEFAULTS: PermissionMap = {
   'inbox.view_assigned': true,
   'inbox.reply': true,
   'inbox.takeover': true,
+  'contacts.view': true,
   'ai.view_drafts': true,
   'ai.edit_send_drafts': true,
   'leads.view_assigned': true,
+  'quotations.view': true,
+  'analytics.view_own': true,
 };
 
 const MANAGER_DEFAULTS: PermissionMap = {
   ...LIMITED_EMPLOYEE_DEFAULTS,
   'inbox.view_all': false,
+  'inbox.reassign': true,
+  'contacts.edit': true,
+  'leads.create': true,
+  'leads.assign': true,
+  'quotations.create': true,
   'ai.control_assigned_number': true,
   'leads.manage_all': false,
   'monitoring.view': true,
+  'analytics.view_team': true,
 };
 
 const EMPLOYEE_CUSTOMIZABLE_KEYS: ReadonlySet<PermissionKey> = new Set([
@@ -96,12 +147,26 @@ const EMPLOYEE_CUSTOMIZABLE_KEYS: ReadonlySet<PermissionKey> = new Set([
   'inbox.view_all',
   'inbox.reply',
   'inbox.takeover',
+  'inbox.reassign',
+  'contacts.view',
+  'contacts.edit',
+  'leads.view_assigned',
+  'leads.create',
+  'leads.assign',
+  'leads.manage_all',
+  'quotations.view',
+  'quotations.create',
   'ai.view_drafts',
   'ai.edit_send_drafts',
   'ai.control_assigned_number',
-  'leads.view_assigned',
-  'leads.manage_all',
+  'ai.manage_agents',
+  'ai.manage_knowledge',
+  'whatsapp.manage_assigned',
+  'broadcasts.manage',
+  'data.export',
   'monitoring.view',
+  'analytics.view_team',
+  'analytics.view_own',
 ]);
 
 export function isAccessMode(value: unknown): value is AccessMode {
@@ -245,6 +310,18 @@ export const PERMISSION_LABELS: Record<
     label: 'Human Takeover & AI Pause',
     description: 'Take over conversations, pause AI, and resume AI.',
   },
+  'inbox.reassign': {
+    label: 'Reassign Conversations',
+    description: 'Reassign conversations to permitted team members.',
+  },
+  'contacts.view': {
+    label: 'View Contacts',
+    description: 'View permitted customer contact records.',
+  },
+  'contacts.edit': {
+    label: 'Edit Contacts',
+    description: 'Create and update permitted contact details and tags.',
+  },
   'ai.view_drafts': {
     label: 'View AI Drafts',
     description: 'View AI-generated draft replies in My AI and Inbox.',
@@ -257,6 +334,14 @@ export const PERMISSION_LABELS: Record<
     label: 'Toggle Assigned Number AI',
     description: 'Temporarily disable or enable AI for assigned WhatsApp numbers.',
   },
+  'ai.manage_agents': {
+    label: 'Manage AI Agents',
+    description: 'Create and configure workspace AI agents.',
+  },
+  'ai.manage_knowledge': {
+    label: 'Manage Knowledge Base',
+    description: 'Upload and reindex AI knowledge base documents.',
+  },
   'ai.manage_global': {
     label: 'Global AI Settings',
     description: 'Edit company-wide AI agents, models, and knowledge base.',
@@ -266,9 +351,37 @@ export const PERMISSION_LABELS: Record<
     label: 'My Leads (Assigned)',
     description: 'View leads & enquiries from assigned WhatsApp accounts.',
   },
+  'leads.create': {
+    label: 'Create Leads',
+    description: 'Create CRM leads from permitted conversations.',
+  },
+  'leads.assign': {
+    label: 'Assign Leads',
+    description: 'Assign leads to employees within permitted scope.',
+  },
   'leads.manage_all': {
     label: 'Manage All Leads',
     description: 'View and manage all workspace CRM leads.',
+  },
+  'quotations.view': {
+    label: 'View Quotations',
+    description: 'View CRM quotations linked to permitted conversations.',
+  },
+  'quotations.create': {
+    label: 'Create Quotations',
+    description: 'Request or create CRM quotations for permitted conversations.',
+  },
+  'whatsapp.manage_assigned': {
+    label: 'Manage Permitted WhatsApp Accounts',
+    description: 'Manage settings for explicitly assigned WhatsApp numbers.',
+  },
+  'broadcasts.manage': {
+    label: 'Manage Broadcasts',
+    description: 'Create and send WhatsApp broadcast campaigns.',
+  },
+  'data.export': {
+    label: 'Export Data',
+    description: 'Export authorized contacts and conversation reports.',
   },
   'integrations.manage': {
     label: 'Company Integrations',
@@ -294,4 +407,47 @@ export const PERMISSION_LABELS: Record<
     label: 'Owner & Manager Monitoring',
     description: 'View employee AI status, takeover history, and live metrics.',
   },
+  'analytics.view_team': {
+    label: 'View Team Analytics',
+    description: 'View performance metrics for assigned team.',
+  },
+  'analytics.view_own': {
+    label: 'View Own Analytics',
+    description: 'View personal activity and response metrics.',
+  },
 };
+
+const ROLE_RANK: Record<string, number> = {
+  viewer: 1,
+  agent: 2,
+  employee: 2,
+  manager: 3,
+  admin: 4,
+  owner: 5,
+};
+
+/**
+ * Prevents privilege escalation: callers cannot assign a role >= their own
+ * (except owner) or grant permissions they do not themselves hold.
+ */
+export function assertCanGrantRoleAndPermissions(params: {
+  actorRole: AccountRole;
+  actorPermissions: PermissionMap;
+  targetRole: AccountRole | string;
+  targetPermissions?: Partial<Record<string, unknown>> | null;
+}): void {
+  const actorRank = ROLE_RANK[params.actorRole] ?? 0;
+  const targetRank = ROLE_RANK[params.targetRole] ?? 0;
+
+  if (params.actorRole !== 'owner' && targetRank >= actorRank) {
+    throw new Error(`Cannot assign role "${params.targetRole}" equal to or higher than your own.`);
+  }
+
+  if (params.targetPermissions && params.actorRole !== 'owner') {
+    for (const [key, val] of Object.entries(params.targetPermissions)) {
+      if (val === true && !params.actorPermissions[key as PermissionKey]) {
+        throw new Error(`Cannot grant permission "${key}" that you do not hold.`);
+      }
+    }
+  }
+}
