@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 
 const SESSION_COOKIE_NAME = 'bc_session';
 const ADMIN_SESSION_COOKIE_NAME = 'bc_admin_session';
@@ -118,8 +119,25 @@ export async function middleware(request: NextRequest) {
   }
 
   if (
+    pathname.startsWith('/api/') &&
+    !pathname.startsWith('/api/v1/') &&
+    !pathname.startsWith('/api/whatsapp/webhook') &&
+    !pathname.startsWith('/api/integrations/webhooks/') &&
+    !pathname.startsWith('/api/meta/') &&
+    !(pathname.startsWith('/api/whatsapp/providers/') && pathname.endsWith('/webhook')) &&
+    pathname !== '/api/automations/cron' &&
+    pathname !== '/api/flows/cron' &&
+    pathname !== '/api/admin/trials/notifications' &&
+    pathname !== '/api/ai/voice-test/live' &&
+    !verifyCsrfOrigin(request)
+  ) {
+    return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
+  }
+
+  if (
     pathname.startsWith('/api/admin/') &&
-    pathname !== '/api/admin/auth/login'
+    pathname !== '/api/admin/auth/login' &&
+    !(pathname === '/api/admin/trials/notifications' && Boolean(request.headers.get('x-cron-secret')))
   ) {
     const adminAuthed = await hasValidAdminCookie(request);
     if (!adminAuthed) {

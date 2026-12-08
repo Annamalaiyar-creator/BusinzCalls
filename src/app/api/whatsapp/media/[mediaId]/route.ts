@@ -56,7 +56,7 @@ export async function GET(
       [accountId, `/api/whatsapp/media/${mediaId}`]
     );
 
-    let config = msgRows[0];
+    const config = msgRows[0];
     if (config?.whatsapp_config_id && !isAdminRole(role)) {
       try {
         await assertUserCanAccessConnection({
@@ -74,45 +74,9 @@ export async function GET(
     }
 
     if (!config) {
-      const { rows } = await query<{
-        id: string;
-        access_token: string;
-      }>(
-        `SELECT id, access_token FROM public.whatsapp_config
-         WHERE account_id = $1
-         ORDER BY is_default DESC, created_at ASC
-         LIMIT 1`,
-        [accountId]
-      );
-      if (rows[0]) {
-        if (!isAdminRole(role)) {
-          try {
-            await assertUserCanAccessConnection({
-              accountId,
-              userId,
-              role,
-              whatsappConfigId: rows[0].id,
-            });
-          } catch (err) {
-            if (err instanceof ConnectionAccessError) {
-              return NextResponse.json(
-                { error: err.message },
-                { status: err.status }
-              );
-            }
-            throw err;
-          }
-        }
-        config = {
-          whatsapp_config_id: rows[0].id,
-          access_token: rows[0].access_token,
-        };
-      }
-    }
-    if (!config) {
       return NextResponse.json(
-        { error: t('common.whatsappNotConfigured') },
-        { status: 400 }
+        { error: 'Media not found' },
+        { status: 404 }
       );
     }
 

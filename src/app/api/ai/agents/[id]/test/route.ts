@@ -76,6 +76,7 @@ export async function POST(
           config: runtimeConfig,
           systemPrompt,
           messages: [{ role: 'user', content: sampleMessage }],
+          dryRun: true,
         }),
     });
 

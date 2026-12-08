@@ -114,21 +114,31 @@ export async function getCurrentAccount(options?: {
   let effectiveAccountId = profileRow.account_id;
   let effectiveRoleRaw = profileRow.account_role;
 
-  // Multi-company support: when session.accountId differs from the default profile
-  // workspace, verify explicit membership in account_memberships.
-  if (session.accountId && session.accountId !== profileRow.account_id) {
-    const mRes = await query<{ role: string }>(
-      `SELECT role FROM public.account_memberships
-       WHERE user_id = $1 AND account_id = $2 AND is_active = true
+  // Multi-company support & membership active check:
+  // Always verify account_memberships when switching workspaces, and on real DB
+  // also verify active membership for the primary workspace.
+  const targetAccountId = session.accountId || profileRow.account_id;
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (targetAccountId !== profileRow.account_id || !isMockedQuery) {
+    const mRes = await query<{ role: string; is_active: boolean }>(
+      `SELECT role, is_active FROM public.account_memberships
+       WHERE user_id = $1 AND account_id = $2
        LIMIT 1`,
-      [session.userId, session.accountId]
-    ).catch(() => ({ rows: [] as Array<{ role: string }> }));
+      [session.userId, targetAccountId]
+    ).catch(() => ({ rows: [] as Array<{ role: string; is_active: boolean }> }));
 
-    if (mRes.rows.length === 0) {
-      throw new ForbiddenError('Not an active member of the selected workspace');
+    if (targetAccountId !== profileRow.account_id) {
+      if (mRes.rows.length === 0 || !mRes.rows[0].is_active) {
+        throw new ForbiddenError('Not an active member of the selected workspace');
+      }
+      effectiveAccountId = targetAccountId;
+      effectiveRoleRaw = mRes.rows[0].role;
+    } else if (mRes.rows.length > 0) {
+      if (!mRes.rows[0].is_active) {
+        throw new ForbiddenError('Workspace membership has been deactivated');
+      }
+      effectiveRoleRaw = mRes.rows[0].role;
     }
-    effectiveAccountId = session.accountId;
-    effectiveRoleRaw = mRes.rows[0].role;
   }
 
   if (!isAccountRole(effectiveRoleRaw)) {

@@ -5,6 +5,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { submitMessageTemplate } from '@/lib/whatsapp/meta-api';
@@ -153,6 +154,7 @@ async function saveTemplateRow(
 export async function POST(request: Request) {
   try {
     const { accountId, userId } = await requireRole('admin');
+    await assertCompanyOutboundAllowed(accountId);
 
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,

@@ -72,7 +72,11 @@ async function handleNormalizedMessage(
   event: NormalizedInboundMessageEvent
 ): Promise<'processed' | 'deduped' | 'skipped'> {
   const conn = await resolveConnectionForInbound(event);
-  if (!conn || !conn.is_active) {
+  if (
+    !conn ||
+    !conn.is_active ||
+    ['disconnected', 'token_expired', 'revoked', 'archived'].includes(conn.connection_state)
+  ) {
     return 'skipped';
   }
 
@@ -222,6 +226,12 @@ async function handleNormalizedMessage(
     text: event.textBody ?? null,
   }).catch(() => {});
 
+  const { checkCompanyOutboundEligibility } = await import('@/lib/entitlements/service');
+  const outboundEligibility = await checkCompanyOutboundEligibility(conn.account_id);
+  if (!outboundEligibility.allowed) {
+    return 'processed';
+  }
+
   const text = event.textBody ?? '';
   const resumed = await resumeAwaitingReply({
     accountId: conn.account_id,
@@ -255,25 +265,25 @@ async function handleNormalizedMessage(
         conversation_id: conversationId,
       },
     }).catch(() => {});
-  }
 
-  ensureProvidersRegistered();
-  const adapter = getRegisteredProviderAdapter(conn.provider_key);
-  const providerEnabled = await isProviderEnabledForWorkspace({
-    accountId: conn.account_id,
-    userId: conn.user_id,
-    providerKey: conn.provider_key,
-  }).catch(() => false);
-  if (providerEnabled && adapter?.capabilities.supportsAiAutoReply) {
-    await dispatchInboundToAiReply({
+    ensureProvidersRegistered();
+    const adapter = getRegisteredProviderAdapter(conn.provider_key);
+    const providerEnabled = await isProviderEnabledForWorkspace({
       accountId: conn.account_id,
-      conversationId,
-      contactId: contact.id,
-      configOwnerUserId: conn.user_id,
-      inboundMessageId: savedMessageId,
-      contentType: event.contentType,
-      whatsappConfigId: conn.id,
-    }).catch(() => {});
+      userId: conn.user_id,
+      providerKey: conn.provider_key,
+    }).catch(() => false);
+    if (providerEnabled && adapter?.capabilities.supportsAiAutoReply) {
+      await dispatchInboundToAiReply({
+        accountId: conn.account_id,
+        conversationId,
+        contactId: contact.id,
+        configOwnerUserId: conn.user_id,
+        inboundMessageId: savedMessageId,
+        contentType: event.contentType,
+        whatsappConfigId: conn.id,
+      }).catch(() => {});
+    }
   }
 
   return 'processed';

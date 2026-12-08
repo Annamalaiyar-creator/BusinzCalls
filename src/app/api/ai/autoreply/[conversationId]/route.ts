@@ -72,10 +72,19 @@ export async function POST(request: Request, { params }: Params) {
                ai_autoreply_disabled = false,
                manual_pause = false,
                ai_control_mode = 'draft_only',
+               takeover_fence_version = COALESCE(takeover_fence_version, 0) + 1,
                updated_at = now()
            WHERE id = $1 AND account_id = $2`,
           [conversationId, accountId]
         );
+        await client.query(
+          `UPDATE public.ai_request_queue
+           SET status = 'cancelled',
+               cancelled_reason = 'draft_only_enabled',
+               updated_at = now()
+           WHERE account_id = $1 AND conversation_id = $2 AND status IN ('queued', 'processing')`,
+          [accountId, conversationId]
+        ).catch(() => {});
         await client.query(
           `INSERT INTO public.conversation_takeover_events (
              account_id, conversation_id, whatsapp_config_id, actor_user_id,

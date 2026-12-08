@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import { withTenantTransaction } from '@/lib/db/pool';
 import {
   assertUserCanAccessConnection,
@@ -61,6 +62,7 @@ export async function PATCH(
 ) {
   try {
     const { accountId, userId, role } = await requireRole('agent');
+    await assertCompanyOperationalWrite(accountId);
     const { id } = await context.params;
     const body = (await request.json().catch(() => null)) as Record<
       string,
@@ -93,6 +95,22 @@ export async function PATCH(
     }
 
     const updated = await withTenantTransaction({ accountId, userId }, async (client) => {
+      for (const assignKey of ['assigned_to', 'assigned_agent_id'] as const) {
+        const val = body[assignKey];
+        if (typeof val === 'string' && val.trim()) {
+          const memberCheck = await client.query(
+            `SELECT 1 FROM public.profiles p
+             LEFT JOIN public.account_memberships m
+               ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
+             WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
+             LIMIT 1`,
+            [val.trim(), accountId]
+          );
+          if (memberCheck.rows.length === 0) {
+            return 'INVALID_ASSIGNEE' as const;
+          }
+        }
+      }
       const convRes = await client.query<{ id: string; whatsapp_config_id: string | null }>(
         `SELECT id, whatsapp_config_id FROM public.conversations WHERE id = $1 AND account_id = $2 LIMIT 1`,
         [id, accountId]
@@ -120,6 +138,13 @@ export async function PATCH(
       );
       return res.rows[0] ?? null;
     });
+
+    if (updated === 'INVALID_ASSIGNEE') {
+      return NextResponse.json(
+        { error: 'Assigned user is not an active member of this workspace' },
+        { status: 400 }
+      );
+    }
 
     if (!updated) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { ForbiddenError, requireRole, toErrorResponse } from '@/lib/auth/account';
 import { withTenantTransaction } from '@/lib/db/pool';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 
 export async function PATCH(
   request: Request,
@@ -8,6 +9,7 @@ export async function PATCH(
 ) {
   try {
     const { accountId, userId, role } = await requireRole('admin');
+    await assertCompanyOperationalWrite(accountId);
     const { id, toolId } = await params;
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object') {
@@ -29,9 +31,19 @@ export async function PATCH(
       const existing = existingRows[0];
       if (!existing) return null;
 
-      // Only workspace owner (or owner role) should explicitly approve write/MCP tools
-      if (body.is_approved === true && role !== 'owner' && existing.risk_level !== 'read_only') {
-        throw new Error('Only the workspace owner can approve write tools');
+      // Only workspace owner should explicitly approve non-read-only tools or mutate risk/method on approved tools
+      const nextRiskLevel =
+        ['read_only', 'low_risk_write', 'approval_required', 'prohibited'].includes(
+          body.risk_level
+        )
+          ? String(body.risk_level)
+          : existing.risk_level;
+      if (
+        role !== 'owner' &&
+        ((body.is_approved === true && (existing.risk_level !== 'read_only' || nextRiskLevel !== 'read_only')) ||
+          (existing.risk_level === 'read_only' && nextRiskLevel !== 'read_only'))
+      ) {
+        throw new ForbiddenError('Only the workspace owner can approve or escalate write tools');
       }
 
       const sets: string[] = ['updated_at = now()'];

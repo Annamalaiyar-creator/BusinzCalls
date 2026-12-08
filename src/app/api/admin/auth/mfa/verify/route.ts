@@ -1,19 +1,34 @@
 import { NextResponse } from 'next/server';
+import { verifyCsrfOrigin } from '@/lib/auth/csrf';
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from '@/lib/rate-limit';
 import {
   recordPlatformAuditLog,
   requireSuperAdmin,
   toAdminErrorResponse,
   withPlatformAdminContext,
 } from '@/lib/admin/auth';
-import { verifyTotpCode } from '@/lib/admin/totp';
+import { verifyTotpCodeWithStep } from '@/lib/admin/totp';
 import { decrypt } from '@/lib/whatsapp/encryption';
 
 export async function POST(request: Request) {
   try {
+    if (!verifyCsrfOrigin(request)) {
+      return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
+    }
     const ctx = await requireSuperAdmin({
       allowPendingMfa: true,
       allowedRoles: ['super_admin', 'support_admin', 'billing_admin'],
     });
+    const clientIp = getClientIp(request);
+    const limit = checkRateLimit(`admin-mfa:${clientIp}:${ctx.adminId}`, {
+      limit: 5,
+      windowMs: 60_000,
+    });
+    if (!limit.success) return rateLimitResponse(limit);
     const body = await request.json().catch(() => null);
     const code = typeof body?.code === 'string' ? body.code.trim() : '';
     if (!code) {
@@ -27,8 +42,10 @@ export async function POST(request: Request) {
       const res = await client.query<{
         mfa_secret_enc: string | null;
         mfa_enabled: boolean;
+        mfa_last_used_step: string | null;
       }>(
-        `SELECT mfa_secret_enc, mfa_enabled FROM public.platform_admins WHERE id = $1 LIMIT 1`,
+        `SELECT mfa_secret_enc, mfa_enabled, mfa_last_used_step::text
+         FROM public.platform_admins WHERE id = $1 LIMIT 1`,
         [ctx.adminId]
       );
       return res.rows[0] ?? null;
@@ -42,17 +59,30 @@ export async function POST(request: Request) {
     }
 
     const secret = decrypt(row.mfa_secret_enc);
-    if (!verifyTotpCode(secret, code)) {
+    const totp = verifyTotpCodeWithStep(secret, code);
+    if (!totp.valid || totp.step === null) {
       return NextResponse.json({ error: 'Invalid MFA code' }, { status: 401 });
     }
 
+    if (
+      row.mfa_last_used_step !== null &&
+      totp.step <= Number(row.mfa_last_used_step)
+    ) {
+      return NextResponse.json(
+        { error: 'MFA code already used. Please wait for the next code.' },
+        { status: 401 }
+      );
+    }
+
     await withPlatformAdminContext(async (client) => {
-      if (!row.mfa_enabled) {
-        await client.query(
-          `UPDATE public.platform_admins SET mfa_enabled = true, updated_at = now() WHERE id = $1`,
-          [ctx.adminId]
-        );
-      }
+      await client.query(
+        `UPDATE public.platform_admins
+         SET mfa_enabled = true,
+             mfa_last_used_step = $2,
+             updated_at = now()
+         WHERE id = $1`,
+        [ctx.adminId, totp.step]
+      );
       await client.query(
         `UPDATE public.platform_admin_sessions SET mfa_verified = true WHERE id = $1`,
         [ctx.sessionId]

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
 import {
@@ -36,6 +37,7 @@ export async function POST(request: Request) {
     // missing role check let a read-only viewer put a visible reaction on
     // the customer's message even though RLS blocked the local mirror.
     const { accountId, userId, role } = await requireRole('agent');
+    await assertCompanyOutboundAllowed(accountId);
 
     const limit = checkRateLimit(`react:${userId}`, RATE_LIMITS.react);
     if (!limit.success) {

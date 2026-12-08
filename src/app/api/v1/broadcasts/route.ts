@@ -25,6 +25,12 @@
 import { after } from 'next/server';
 
 import { requireApiKey } from '@/lib/auth/api-context';
+import {
+  assertFeatureEnabled,
+  reconcileMeteredUsage,
+  reserveMeteredUsage,
+} from '@/lib/entitlements/quotas';
+import { EntitlementError } from '@/lib/entitlements/service';
 
 // The `after()` fan-out below sends to every recipient sequentially and
 // runs within this route's max duration (the same constraint the
@@ -44,8 +50,12 @@ import {
 } from '@/lib/whatsapp/broadcast-core';
 
 export async function POST(request: Request) {
+  let reservedIdemKey: string | null = null;
+  let reservedAmount = 0;
+  let reservedAccountId: string | null = null;
   try {
     const ctx = await requireApiKey(request, 'broadcasts:send');
+    await assertFeatureEnabled(ctx.accountId, 'broadcasts');
 
     const body = (await request.json().catch(() => null)) as Record<
       string,
@@ -58,6 +68,18 @@ export async function POST(request: Request) {
     const templateName =
       typeof body.template_name === 'string' ? body.template_name : '';
     const recipients = Array.isArray(body.recipients) ? body.recipients : [];
+
+    if (recipients.length > 0) {
+      reservedAccountId = ctx.accountId;
+      reservedAmount = recipients.length;
+      reservedIdemKey = `v1-broadcast:${ctx.accountId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+      await reserveMeteredUsage({
+        accountId: ctx.accountId,
+        metricKey: 'broadcast_recipients',
+        amount: reservedAmount,
+        idempotencyKey: reservedIdemKey,
+      });
+    }
 
     const auditUserId = await resolveAuditUserId(ctx.accountId);
 
@@ -78,6 +100,16 @@ export async function POST(request: Request) {
       }
     );
 
+    if (reservedIdemKey && reservedAccountId) {
+      await reconcileMeteredUsage({
+        accountId: reservedAccountId,
+        idempotencyKey: reservedIdemKey,
+        status: 'committed',
+        actualAmount: plan.planned.length,
+      }).catch(() => {});
+      reservedIdemKey = null;
+    }
+
     // Fan out after the response is sent. Uses the same service-role
     // client — no request-scoped auth needed for the Meta calls or
     // the account-scoped row updates.
@@ -95,6 +127,16 @@ export async function POST(request: Request) {
       202
     );
   } catch (err) {
+    if (reservedIdemKey && reservedAccountId) {
+      await reconcileMeteredUsage({
+        accountId: reservedAccountId,
+        idempotencyKey: reservedIdemKey,
+        status: 'released',
+      }).catch(() => {});
+    }
+    if (err instanceof EntitlementError) {
+      return fail(err.code, err.message, err.status);
+    }
     if (err instanceof BroadcastError) {
       return fail(err.code, err.message, err.status);
     }

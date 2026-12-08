@@ -345,6 +345,7 @@ export async function generateReplyWithAuthorizedTools(params: {
   config: AiConfig;
   systemPrompt: string;
   messages: ChatTurn[];
+  dryRun?: boolean;
 }) {
   const salesCtx = await loadConversationSalesContext(params.accountId, params.conversationId);
   const salesCtxPrompt = formatSalesContextForPrompt(salesCtx);
@@ -498,17 +499,19 @@ export async function generateReplyWithAuthorizedTools(params: {
         seenCalls.add(callSig);
 
         const tStart = Date.now();
-        const execRes = await executeIntegrationTool({
-          accountId: params.accountId,
-          integrationId: target.integrationId,
-          toolId: target.toolId,
-          input: parsedArgs,
-          agentId: params.agentId,
-          conversationId: params.conversationId,
-          idempotencyKey: params.inboundMessageId
-            ? `${params.inboundMessageId}:${target.toolId}:${step}:${idx}`
-            : null,
-        });
+        const execRes = params.dryRun
+          ? { ok: true, status: 'simulated_dry_run', data: { simulated: true, tool: target.name }, mappedFields: undefined, error: undefined }
+          : await executeIntegrationTool({
+              accountId: params.accountId,
+              integrationId: target.integrationId,
+              toolId: target.toolId,
+              input: parsedArgs,
+              agentId: params.agentId,
+              conversationId: params.conversationId,
+              idempotencyKey: params.inboundMessageId
+                ? `${params.inboundMessageId}:${target.toolId}:${step}:${idx}`
+                : null,
+            });
         const durationMs = Date.now() - tStart;
 
         executedTools.push({
@@ -598,17 +601,19 @@ export async function generateReplyWithAuthorizedTools(params: {
     seenCalls.add(callSig);
 
     const tStart = Date.now();
-    const execRes = await executeIntegrationTool({
-      accountId: params.accountId,
-      integrationId: target.integrationId,
-      toolId: target.toolId,
-      input: args,
-      agentId: params.agentId,
-      conversationId: params.conversationId,
-      idempotencyKey: params.inboundMessageId
-        ? `${params.inboundMessageId}:${target.toolId}:${step}`
-        : null,
-    });
+    const execRes = params.dryRun
+      ? { ok: true, status: 'simulated_dry_run', data: { simulated: true, tool: target.name }, mappedFields: undefined, error: undefined }
+      : await executeIntegrationTool({
+          accountId: params.accountId,
+          integrationId: target.integrationId,
+          toolId: target.toolId,
+          input: args,
+          agentId: params.agentId,
+          conversationId: params.conversationId,
+          idempotencyKey: params.inboundMessageId
+            ? `${params.inboundMessageId}:${target.toolId}:${step}`
+            : null,
+        });
     executedTools.push({
       toolName: target.name,
       integrationName: target.integrationName,

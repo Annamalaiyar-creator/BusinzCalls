@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { after } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
+import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 import {
   BroadcastError,
   deliverBroadcast,
@@ -34,6 +36,8 @@ export async function POST(
 
   try {
     const { accountId, userId } = await requireRole('agent');
+    await assertCompanyOutboundAllowed(accountId, 'broadcasts');
+    await assertFeatureEnabled(accountId, 'broadcasts');
 
     const limit = checkRateLimit(
       `broadcast-resume:${userId}`,

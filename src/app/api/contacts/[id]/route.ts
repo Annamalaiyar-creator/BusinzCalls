@@ -97,6 +97,13 @@ export async function PATCH(
     // Custom field values update
     if (body?.custom_field_id !== undefined) {
       const fieldId = String(body.custom_field_id);
+      const cfCheck = await query(
+        `SELECT 1 FROM public.contact_custom_fields WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [fieldId, accountId]
+      );
+      if (cfCheck.rows.length === 0) {
+        return NextResponse.json({ error: 'Custom field not found' }, { status: 404 });
+      }
       const val = body.value === null || body.value === '' ? null : String(body.value);
       if (val === null) {
         await query(

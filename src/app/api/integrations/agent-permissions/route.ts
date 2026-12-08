@@ -60,6 +60,15 @@ export async function POST(request: Request) {
     }
 
     const record = await withTenantTransaction({ accountId, userId }, async (client) => {
+      const checkRes = await client.query<{ ok: boolean }>(
+        `SELECT EXISTS(SELECT 1 FROM public.ai_agents WHERE id = $1 AND account_id = $4)
+            AND EXISTS(SELECT 1 FROM public.integrations WHERE id = $2 AND account_id = $4)
+            AND EXISTS(SELECT 1 FROM public.integration_tools WHERE id = $3 AND integration_id = $2 AND account_id = $4) AS ok`,
+        [agentId, integrationId, toolId, accountId]
+      );
+      if (!checkRes.rows[0]?.ok) {
+        return null;
+      }
       const { rows } = await client.query(
         `INSERT INTO public.ai_agent_integration_tools (
            account_id, agent_id, integration_id, tool_id, is_enabled, allow_write
@@ -72,6 +81,13 @@ export async function POST(request: Request) {
       );
       return rows[0];
     });
+
+    if (!record) {
+      return NextResponse.json(
+        { error: 'Agent, integration, or tool not found in this workspace' },
+        { status: 404 }
+      );
+    }
 
     return NextResponse.json({ permission: record });
   } catch (err) {

@@ -11,6 +11,7 @@ import {
   releaseResourceReservation,
   reserveResourceQuota,
 } from '@/lib/entitlements/quotas';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import { withTenantTransaction } from '@/lib/db/pool';
 
 type Params = { params: Promise<{ id: string }> };
@@ -100,6 +101,8 @@ export async function PATCH(request: Request, { params }: Params) {
     const nextIsActive =
       typeof body.is_active === 'boolean' ? body.is_active : existing.is_active;
 
+    await assertCompanyOperationalWrite(ctx.accountId);
+
     // Enforce quota on reactivation or promotion to admin/manager
     const reactivationResv =
       !existing.is_active && nextIsActive
@@ -108,6 +111,18 @@ export async function PATCH(request: Request, { params }: Params) {
             resourceKey: 'employees',
           })
         : null;
+    const rolePromotionResv =
+      nextIsActive && role === 'admin' && (existing.role !== 'admin' || !existing.is_active)
+        ? await reserveResourceQuota({
+            accountId: ctx.accountId,
+            resourceKey: 'admins',
+          })
+        : nextIsActive && role === 'manager' && (existing.role !== 'manager' || !existing.is_active)
+          ? await reserveResourceQuota({
+              accountId: ctx.accountId,
+              resourceKey: 'managers',
+            })
+          : null;
 
     let employee;
     try {
@@ -175,9 +190,15 @@ export async function PATCH(request: Request, { params }: Params) {
       if (reactivationResv) {
         await commitResourceReservation(reactivationResv.reservationId);
       }
+      if (rolePromotionResv) {
+        await commitResourceReservation(rolePromotionResv.reservationId);
+      }
     } catch (err) {
       if (reactivationResv) {
         await releaseResourceReservation(reactivationResv.reservationId);
+      }
+      if (rolePromotionResv) {
+        await releaseResourceReservation(rolePromotionResv.reservationId);
       }
       if (err instanceof Error && (err.message.includes('cycle') || err.message.includes('last active') || err.message.includes('does not belong'))) {
         return NextResponse.json({ error: err.message }, { status: 400 });
@@ -194,6 +215,7 @@ export async function PATCH(request: Request, { params }: Params) {
 export async function DELETE(_request: Request, { params }: Params) {
   try {
     const ctx = await requirePermission('members.manage');
+    await assertCompanyOperationalWrite(ctx.accountId);
     const { id } = await params;
 
     const deleted = await withTenantTransaction(
@@ -205,6 +227,7 @@ export async function DELETE(_request: Request, { params }: Params) {
         );
         if (res.rows.length === 0) return 'NOT_FOUND' as const;
         if (res.rows[0].role === 'owner') return 'OWNER' as const;
+        if (res.rows[0].role === 'admin' && ctx.role !== 'owner') return 'ADMIN_PROTECTED' as const;
 
         await client.query(
           `DELETE FROM public.workspace_employees WHERE id = $1 AND account_id = $2`,
@@ -220,6 +243,12 @@ export async function DELETE(_request: Request, { params }: Params) {
     if (deleted === 'OWNER') {
       return NextResponse.json(
         { error: 'Workspace Owner cannot be removed' },
+        { status: 403 }
+      );
+    }
+    if (deleted === 'ADMIN_PROTECTED') {
+      return NextResponse.json(
+        { error: 'Only workspace owner can remove an admin' },
         { status: 403 }
       );
     }

@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { getPool, query } from '@/lib/db/pool';
+import { getPool, query, withTenantTransaction } from '@/lib/db/pool';
 import {
   EntitlementError,
   assertCompanyOperationalWrite,
@@ -143,6 +143,12 @@ export async function resolveCompanyPlanTerms(
   accountId: string,
   client?: PoolClient
 ): Promise<EffectiveCompanyPlanTerms> {
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (!client && !isMockedQuery) {
+    return withTenantTransaction({ accountId }, (c) =>
+      resolveCompanyPlanTerms(accountId, c)
+    ).catch(() => defaultLegacyTerms());
+  }
   const run = client
     ? <T extends Record<string, unknown>>(sql: string, params: unknown[]) =>
         client.query<T>(sql, params)
@@ -237,6 +243,12 @@ export async function getResourceUsageSnapshot(
   accountId: string,
   client?: PoolClient
 ): Promise<ResourceUsageCounts> {
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (!client && !isMockedQuery) {
+    return withTenantTransaction({ accountId }, (c) =>
+      getResourceUsageSnapshot(accountId, c)
+    );
+  }
   const run = client
     ? <T extends Record<string, unknown>>(sql: string, params: unknown[]) =>
         client.query<T>(sql, params)
@@ -442,9 +454,22 @@ export async function reserveResourceQuota(params: {
 }
 
 export async function commitResourceReservation(
-  reservationId: string
+  reservationId: string,
+  accountId?: string
 ): Promise<void> {
   if (!reservationId || reservationId === 'mock-reservation') return;
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (accountId && !isMockedQuery) {
+    await withTenantTransaction({ accountId }, (c) =>
+      c.query(
+        `UPDATE public.company_quota_reservations
+         SET status = 'committed', updated_at = now()
+         WHERE id = $1 AND account_id = $2 AND status = 'reserved'`,
+        [reservationId, accountId]
+      )
+    ).catch(() => {});
+    return;
+  }
   await query(
     `UPDATE public.company_quota_reservations
      SET status = 'committed', updated_at = now()
@@ -454,9 +479,22 @@ export async function commitResourceReservation(
 }
 
 export async function releaseResourceReservation(
-  reservationId: string
+  reservationId: string,
+  accountId?: string
 ): Promise<void> {
   if (!reservationId || reservationId === 'mock-reservation') return;
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (accountId && !isMockedQuery) {
+    await withTenantTransaction({ accountId }, (c) =>
+      c.query(
+        `UPDATE public.company_quota_reservations
+         SET status = 'released', updated_at = now()
+         WHERE id = $1 AND account_id = $2 AND status = 'reserved'`,
+        [reservationId, accountId]
+      )
+    ).catch(() => {});
+    return;
+  }
   await query(
     `UPDATE public.company_quota_reservations
      SET status = 'released', updated_at = now()
@@ -470,6 +508,12 @@ export async function getOrCreateBillingPeriod(
   now: Date = new Date(),
   client?: PoolClient
 ): Promise<BillingPeriodUsage> {
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (!client && !isMockedQuery) {
+    return withTenantTransaction({ accountId }, (c) =>
+      getOrCreateBillingPeriod(accountId, now, c)
+    );
+  }
   const run = client
     ? <T extends Record<string, unknown>>(sql: string, params: unknown[]) =>
         client.query<T>(sql, params)

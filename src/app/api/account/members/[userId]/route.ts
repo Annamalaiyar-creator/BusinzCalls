@@ -3,6 +3,12 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { isAccountRole } from '@/lib/auth/roles';
 import { withTenantTransaction } from '@/lib/db/pool';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
+import {
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -53,35 +59,70 @@ export async function PATCH(
       );
     }
 
-    const result = await withTenantTransaction(
+    await assertCompanyOperationalWrite(ctx.accountId);
+
+    const currentRoleRes = await withTenantTransaction(
       { accountId: ctx.accountId, userId: ctx.userId },
       async (client) => {
-        const { rows } = await client.query<{ account_role: string }>(
-          `SELECT account_role FROM public.profiles
-           WHERE user_id = $1 AND account_id = $2
+        const r = await client.query<{ account_role: string }>(
+          `SELECT COALESCE(m.role, p.account_role) AS account_role
+           FROM public.profiles p
+           LEFT JOIN public.account_memberships m
+             ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
+           WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
            LIMIT 1`,
           [userId, ctx.accountId]
         );
-        const target = rows[0];
-        if (!target) {
-          return { status: 400, error: 'Member not found in this account' };
-        }
-        if (target.account_role === 'owner') {
-          return { status: 403, error: 'Cannot change the account owner role' };
-        }
-
-        await client.query(
-          `UPDATE public.profiles
-           SET account_role = $1, updated_at = now()
-           WHERE user_id = $2 AND account_id = $3`,
-          [role, userId, ctx.accountId]
-        );
-        return { status: 200 as const };
+        return r.rows[0] ?? null;
       }
     );
 
-    if (result.status !== 200) {
-      return NextResponse.json({ error: result.error }, { status: result.status });
+    if (!currentRoleRes) {
+      return NextResponse.json({ error: 'Member not found in this account' }, { status: 400 });
+    }
+    if (currentRoleRes.account_role === 'owner') {
+      return NextResponse.json({ error: 'Cannot change the account owner role' }, { status: 403 });
+    }
+    if (currentRoleRes.account_role === 'admin' && ctx.role !== 'owner') {
+      return NextResponse.json({ error: 'Only workspace owner can modify an admin' }, { status: 403 });
+    }
+
+    const roleQuotaKey =
+      role === 'admin' && currentRoleRes.account_role !== 'admin'
+        ? ('admins' as const)
+        : null;
+    const quotaResv = roleQuotaKey
+      ? await reserveResourceQuota({ accountId: ctx.accountId, resourceKey: roleQuotaKey })
+      : null;
+
+    try {
+      await withTenantTransaction(
+        { accountId: ctx.accountId, userId: ctx.userId },
+        async (client) => {
+          await client.query(
+            `UPDATE public.profiles
+             SET account_role = $1, updated_at = now()
+             WHERE user_id = $2 AND account_id = $3`,
+            [role, userId, ctx.accountId]
+          );
+          await client.query(
+            `UPDATE public.account_memberships
+             SET role = $1, updated_at = now()
+             WHERE user_id = $2 AND account_id = $3`,
+            [role, userId, ctx.accountId]
+          ).catch(() => {});
+          await client.query(
+            `UPDATE public.workspace_employees
+             SET role = $1, updated_at = now()
+             WHERE user_id = $2 AND account_id = $3`,
+            [role, userId, ctx.accountId]
+          ).catch(() => {});
+        }
+      );
+      if (quotaResv) await commitResourceReservation(quotaResv.reservationId);
+    } catch (err) {
+      if (quotaResv) await releaseResourceReservation(quotaResv.reservationId);
+      throw err;
     }
 
     return NextResponse.json({ ok: true });
@@ -105,6 +146,8 @@ export async function DELETE(
 
     const { userId } = await params;
 
+    await assertCompanyOperationalWrite(ctx.accountId);
+
     if (userId === ctx.userId) {
       return NextResponse.json(
         { error: 'Cannot remove yourself from the account' },
@@ -118,9 +161,15 @@ export async function DELETE(
         const { rows } = await client.query<{
           account_role: string;
           full_name: string | null;
+          is_primary_account: boolean;
         }>(
-          `SELECT account_role, full_name FROM public.profiles
-           WHERE user_id = $1 AND account_id = $2
+          `SELECT COALESCE(m.role, p.account_role) AS account_role,
+                  p.full_name,
+                  (p.account_id = $2) AS is_primary_account
+           FROM public.profiles p
+           LEFT JOIN public.account_memberships m
+             ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
+           WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
            LIMIT 1`,
           [userId, ctx.accountId]
         );
@@ -131,24 +180,44 @@ export async function DELETE(
         if (target.account_role === 'owner') {
           return { status: 403, error: 'Cannot remove the account owner' };
         }
+        if (target.account_role === 'admin' && ctx.role !== 'owner') {
+          return { status: 403, error: 'Only workspace owner can remove an admin' };
+        }
 
-        const acctRes = await client.query<{ id: string }>(
-          `INSERT INTO public.accounts (name, owner_user_id)
-           VALUES ($1, $2)
-           RETURNING id`,
-          [
-            target.full_name ? `${target.full_name}'s Account` : 'Personal Account',
-            userId,
-          ]
-        );
-        const newPersonalAccountId = acctRes.rows[0].id;
+        let newPersonalAccountId: string | null = null;
+        if (target.is_primary_account) {
+          const acctRes = await client.query<{ id: string }>(
+            `INSERT INTO public.accounts (name, owner_user_id)
+             VALUES ($1, $2)
+             RETURNING id`,
+            [
+              target.full_name ? `${target.full_name}'s Account` : 'Personal Account',
+              userId,
+            ]
+          );
+          newPersonalAccountId = acctRes.rows[0].id;
+
+          await client.query(
+            `UPDATE public.profiles
+             SET account_id = $1, account_role = 'owner', updated_at = now()
+             WHERE user_id = $2`,
+            [newPersonalAccountId, userId]
+          );
+        }
 
         await client.query(
-          `UPDATE public.profiles
-           SET account_id = $1, account_role = 'owner', updated_at = now()
-           WHERE user_id = $2`,
-          [newPersonalAccountId, userId]
-        );
+          `UPDATE public.account_memberships
+           SET is_active = false, updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [userId, ctx.accountId]
+        ).catch(() => {});
+
+        await client.query(
+          `UPDATE public.workspace_employees
+           SET is_active = false, updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [userId, ctx.accountId]
+        ).catch(() => {});
 
         await client.query(
           `UPDATE public.user_sessions

@@ -4,6 +4,12 @@ import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { withTenantTransaction } from '@/lib/db/pool';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import {
+  assertFeatureEnabled,
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
+import {
   archiveAiAgent,
   getDecryptedAiAgent,
   setAgentAssignment,
@@ -41,10 +47,28 @@ export async function PATCH(
 
     const { id } = await context.params;
     const { accountId, userId } = await requireRole('admin');
+    await assertFeatureEnabled(accountId, 'ai_agents');
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) {
       return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
     }
+
+    let agentResvId: string | null = null;
+    if (body.is_active === true) {
+      const currentlyActive = await withTenantTransaction({ accountId, userId }, async (client) => {
+        const r = await client.query<{ is_active: boolean }>(
+          `SELECT is_active FROM public.ai_agents WHERE id = $1 AND account_id = $2 LIMIT 1`,
+          [id, accountId]
+        );
+        return r.rows[0]?.is_active ?? null;
+      });
+      if (currentlyActive === false) {
+        const resv = await reserveResourceQuota({ accountId, resourceKey: 'ai_agents' });
+        agentResvId = resv.reservationId;
+      }
+    }
+
+    try {
 
     const updated = await withTenantTransaction({ accountId, userId }, async (client) => {
       const { rows: existing } = await client.query<{ id: string }>(
@@ -168,6 +192,7 @@ export async function PATCH(
     });
 
     if (!updated) {
+      if (agentResvId) await releaseResourceReservation(agentResvId);
       return NextResponse.json({ error: 'AI agent not found.' }, { status: 404 });
     }
 
@@ -191,6 +216,8 @@ export async function PATCH(
       }
     }
 
+    if (agentResvId) await commitResourceReservation(agentResvId);
+
     const refreshed = await getDecryptedAiAgent(accountId, id, userId);
     if (!refreshed) {
       return NextResponse.json({ error: 'AI agent not found.' }, { status: 404 });
@@ -199,6 +226,10 @@ export async function PATCH(
     void _k;
     void _ek;
     return NextResponse.json({ ok: true, agent: safe });
+    } catch (innerErr) {
+      if (agentResvId) await releaseResourceReservation(agentResvId);
+      throw innerErr;
+    }
   } catch (err) {
     return toErrorResponse(err);
   }

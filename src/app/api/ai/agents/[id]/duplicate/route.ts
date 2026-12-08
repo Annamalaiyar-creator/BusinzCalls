@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { createAiAgent, getDecryptedAiAgent } from '@/lib/ai/agents';
+import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 
 export async function POST(
   request: Request,
@@ -13,6 +14,7 @@ export async function POST(
     }
     const { id } = await context.params;
     const { accountId, userId } = await requireRole('admin');
+    await assertFeatureEnabled(accountId, 'ai_agents');
     const source = await getDecryptedAiAgent(accountId, id, userId);
     if (!source) {
       return NextResponse.json({ error: 'Source AI agent not found.' }, { status: 404 });

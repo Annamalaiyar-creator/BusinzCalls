@@ -216,10 +216,16 @@ export async function POST(request: Request) {
         }
       }
 
+      await commitResourceReservation(crmResv.reservationId);
+      if (mcpResv) await commitResourceReservation(mcpResv.reservationId);
+
       return NextResponse.json({ integration: created }, { status: 201 });
     } catch (error) {
+      await releaseResourceReservation(crmResv.reservationId);
+      if (mcpResv) await releaseResourceReservation(mcpResv.reservationId);
+      console.error('[api/integrations] create error:', error);
       return NextResponse.json(
-        { error: error instanceof Error ? error.message : String(error) },
+        { error: 'Failed to create integration' },
         { status: 500 }
       );
     }

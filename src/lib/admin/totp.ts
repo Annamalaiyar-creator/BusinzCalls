@@ -56,28 +56,38 @@ export function computeTotpAt(secretBase32: string, counter: number): string {
   return String(code % 1_000_000).padStart(6, '0');
 }
 
+export function verifyTotpCodeWithStep(
+  secretBase32: string,
+  code: string,
+  windowSteps = 1,
+  nowMs = Date.now()
+): { valid: boolean; step: number | null } {
+  const normalized = code.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(normalized)) return { valid: false, step: null };
+
+  const currentCounter = Math.floor(nowMs / 1000 / 30);
+  const suppliedBuf = Buffer.from(normalized);
+  for (let delta = -windowSteps; delta <= windowSteps; delta++) {
+    const step = currentCounter + delta;
+    const candidate = computeTotpAt(secretBase32, step);
+    const candidateBuf = Buffer.from(candidate);
+    if (
+      suppliedBuf.length === candidateBuf.length &&
+      crypto.timingSafeEqual(suppliedBuf, candidateBuf)
+    ) {
+      return { valid: true, step };
+    }
+  }
+  return { valid: false, step: null };
+}
+
 export function verifyTotpCode(
   secretBase32: string,
   code: string,
   windowSteps = 1,
   nowMs = Date.now()
 ): boolean {
-  const normalized = code.replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(normalized)) return false;
-
-  const currentCounter = Math.floor(nowMs / 1000 / 30);
-  const suppliedBuf = Buffer.from(normalized);
-  for (let delta = -windowSteps; delta <= windowSteps; delta++) {
-    const candidate = computeTotpAt(secretBase32, currentCounter + delta);
-    const candidateBuf = Buffer.from(candidate);
-    if (
-      suppliedBuf.length === candidateBuf.length &&
-      crypto.timingSafeEqual(suppliedBuf, candidateBuf)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return verifyTotpCodeWithStep(secretBase32, code, windowSteps, nowMs).valid;
 }
 
 export function buildOtpAuthUri(params: {

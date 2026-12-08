@@ -14,6 +14,11 @@ import {
   listAuthorizedConnections,
   recordConnectionAudit,
 } from '@/lib/whatsapp/connections';
+import {
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 
 export async function GET() {
   try {
@@ -32,6 +37,11 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const { accountId, userId } = await requireRole('admin');
+    const waResv = await reserveResourceQuota({
+      accountId,
+      resourceKey: 'whatsapp_accounts',
+    });
+    try {
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
@@ -217,7 +227,13 @@ export async function POST(request: Request) {
       details: { phone_number_id: phoneNumberId, waba_id: wabaId },
     });
 
+    await commitResourceReservation(waResv.reservationId);
+
     return NextResponse.json({ id: created, ok: true }, { status: 201 });
+    } catch (innerErr) {
+      await releaseResourceReservation(waResv.reservationId);
+      throw innerErr;
+    }
   } catch (err) {
     return toErrorResponse(err);
   }

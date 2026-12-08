@@ -560,6 +560,10 @@ export async function dispatchInboundToAiReply(
         await query(
           `UPDATE public.conversations
            SET ai_autoreply_disabled = true,
+               human_takeover_active = true,
+               escalation_locked = true,
+               ai_control_mode = 'human_active',
+               takeover_fence_version = COALESCE(takeover_fence_version, 0) + 1,
                ai_handoff_summary = $2,
                ai_handover_reason = $4
            WHERE id = $1 AND account_id = $3`,
@@ -733,15 +737,23 @@ export async function dispatchInboundToAiReply(
       await query(
         `UPDATE public.conversations
          SET ai_autoreply_disabled = true,
+             human_takeover_active = true,
+             escalation_locked = true,
+             ai_control_mode = 'human_active',
+             takeover_fence_version = COALESCE(takeover_fence_version, 0) + 1,
              ai_handoff_summary = $2
          WHERE id = $1 AND account_id = $3`,
         [conversationId, summary, accountId]
       );
       if (config.handoffAgentId) {
         await query(
-          `UPDATE public.conversations
+          `UPDATE public.conversations c
            SET assigned_agent_id = $2
-           WHERE id = $1 AND account_id = $3 AND assigned_agent_id IS NULL`,
+           WHERE c.id = $1 AND c.account_id = $3 AND c.assigned_agent_id IS NULL
+             AND EXISTS (
+               SELECT 1 FROM public.workspace_employees we
+               WHERE we.account_id = $3 AND we.user_id = $2 AND we.is_active = true
+             )`,
           [conversationId, config.handoffAgentId, accountId]
         );
       }
@@ -883,14 +895,25 @@ export async function dispatchInboundToAiReply(
     }
 
     metaSendAttempted = true;
-    const sendResult = await engineSendText({
-      accountId,
-      userId: configOwnerUserId,
-      conversationId,
-      contactId,
-      text: text.trim(),
-      aiGenerated: true,
-    });
+    let sendResult: { whatsapp_message_id: string };
+    try {
+      sendResult = await engineSendText({
+        accountId,
+        userId: configOwnerUserId,
+        conversationId,
+        contactId,
+        text: text.trim(),
+        aiGenerated: true,
+      });
+    } catch (sendErr) {
+      await query(
+        `UPDATE public.conversations
+         SET ai_reply_count = GREATEST(0, ai_reply_count - 1)
+         WHERE id = $1 AND account_id = $2`,
+        [conversationId, accountId]
+      ).catch(() => {});
+      throw sendErr;
+    }
 
     await finalizeAiReplyLog(claimId, {
       accountId,

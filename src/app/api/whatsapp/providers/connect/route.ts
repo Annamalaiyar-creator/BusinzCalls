@@ -43,6 +43,7 @@ export async function POST(request: Request) {
         ? (body.provider_key.trim() as ProviderKey)
         : ('' as ProviderKey);
     if (!ALLOWED_BSP_PROVIDERS.has(providerKey)) {
+      await releaseResourceReservation(waResv.reservationId);
       return NextResponse.json(
         { error: 'Unsupported optional BSP provider.' },
         { status: 400 }
@@ -67,12 +68,14 @@ export async function POST(request: Request) {
       typeof body?.access_token === 'string' ? body.access_token.trim() : '';
 
     if (!rawPhoneId || !rawToken) {
+      await releaseResourceReservation(waResv.reservationId);
       return NextResponse.json(
         { error: 'phone_number_id and access_token are required.' },
         { status: 400 }
       );
     }
     if (providerKey === 'bsp_twilio' && !accountSid) {
+      await releaseResourceReservation(waResv.reservationId);
       return NextResponse.json(
         { error: 'Twilio Account SID is required.' },
         { status: 400 }
@@ -96,6 +99,7 @@ export async function POST(request: Request) {
       [normalizedPhoneId]
     );
     if (dupRows[0]) {
+      await releaseResourceReservation(waResv.reservationId);
       return NextResponse.json(
         {
           error:
@@ -121,6 +125,7 @@ export async function POST(request: Request) {
     });
 
     if (!health.healthy) {
+      await releaseResourceReservation(waResv.reservationId);
       return NextResponse.json(
         { error: health.errorMessage || 'Provider credential verification failed.' },
         { status: 400 }

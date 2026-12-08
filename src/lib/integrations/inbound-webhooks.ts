@@ -67,6 +67,12 @@ export async function processInboundIntegrationWebhook(params: {
     return { ok: false, status: 404, error: 'Integration not found or disabled' };
   }
 
+  const { checkCompanyOutboundEligibility } = await import('@/lib/entitlements/service');
+  const eligibility = await checkCompanyOutboundEligibility(integration.account_id);
+  if (!eligibility.allowed) {
+    return { ok: false, status: 403, error: eligibility.reason || 'Company access restricted' };
+  }
+
   let creds: Record<string, unknown> = {};
   const enc = integration.credentials || integration.encrypted_credentials || '';
   if (enc) {

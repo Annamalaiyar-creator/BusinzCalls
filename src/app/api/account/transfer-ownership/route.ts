@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { withTenantTransaction } from '@/lib/db/pool';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -21,6 +22,7 @@ function looksLikeUuid(v: unknown): v is string {
 export async function POST(request: Request) {
   try {
     const ctx = await requireRole('owner');
+    await assertCompanyOperationalWrite(ctx.accountId);
 
     const limit = checkRateLimit(
       `admin:transferOwnership:${ctx.userId}`,
@@ -51,8 +53,11 @@ export async function POST(request: Request) {
       { accountId: ctx.accountId, userId: ctx.userId },
       async (client) => {
         const { rows } = await client.query<{ user_id: string }>(
-          `SELECT user_id FROM public.profiles
-           WHERE user_id = $1 AND account_id = $2
+          `SELECT p.user_id
+           FROM public.profiles p
+           LEFT JOIN public.account_memberships m
+             ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
+           WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
            LIMIT 1`,
           [newOwnerUserId, ctx.accountId]
         );
@@ -72,6 +77,30 @@ export async function POST(request: Request) {
            WHERE user_id = $1 AND account_id = $2`,
           [newOwnerUserId, ctx.accountId]
         );
+        await client.query(
+          `UPDATE public.account_memberships
+           SET role = 'admin', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [ctx.userId, ctx.accountId]
+        ).catch(() => {});
+        await client.query(
+          `UPDATE public.account_memberships
+           SET role = 'owner', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [newOwnerUserId, ctx.accountId]
+        ).catch(() => {});
+        await client.query(
+          `UPDATE public.workspace_employees
+           SET role = 'admin', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [ctx.userId, ctx.accountId]
+        ).catch(() => {});
+        await client.query(
+          `UPDATE public.workspace_employees
+           SET role = 'owner', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [newOwnerUserId, ctx.accountId]
+        ).catch(() => {});
         await client.query(
           `UPDATE public.accounts
            SET owner_user_id = $1, updated_at = now()

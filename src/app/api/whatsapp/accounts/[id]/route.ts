@@ -4,6 +4,12 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account';
+import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
+import {
+  commitResourceReservation,
+  releaseResourceReservation,
+  reserveResourceQuota,
+} from '@/lib/entitlements/quotas';
 import { query, withTenantTransaction } from '@/lib/db/pool';
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption';
 import {
@@ -22,19 +28,26 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const { accountId, userId } = await requireRole('admin');
+    await assertCompanyOperationalWrite(accountId);
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
     }
 
-    const { rows: existingRows } = await query<{ id: string }>(
-      `SELECT id FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
+    const { rows: existingRows } = await query<{ id: string; status: string }>(
+      `SELECT id, status FROM public.whatsapp_config WHERE id = $1 AND account_id = $2 LIMIT 1`,
       [id, accountId]
     );
     if (existingRows.length === 0) {
       return NextResponse.json({ error: 'WhatsApp account not found.' }, { status: 404 });
     }
 
+    const waResv =
+      body.is_active === true && existingRows[0].status !== 'connected'
+        ? await reserveResourceQuota({ accountId, resourceKey: 'whatsapp_accounts' })
+        : null;
+
+    try {
     await withTenantTransaction({ accountId }, async (client) => {
       if (body.is_default === true) {
         await client.query(
@@ -103,7 +116,13 @@ export async function PATCH(
       },
     });
 
+    if (waResv) await commitResourceReservation(waResv.reservationId);
+
     return NextResponse.json({ ok: true });
+    } catch (innerErr) {
+      if (waResv) await releaseResourceReservation(waResv.reservationId);
+      throw innerErr;
+    }
   } catch (err) {
     return toErrorResponse(err);
   }
