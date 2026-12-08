@@ -6,17 +6,32 @@ const ADMIN_SESSION_COOKIE_NAME = 'bc_admin_session';
 const ADMIN_HMAC_DOMAIN = 'businzcalls-platform-admin:';
 
 function getSessionSecret(): string | null {
-  const secret = process.env.AUTH_SESSION_SECRET || process.env.ENCRYPTION_KEY;
+  const isProd = process.env.NODE_ENV === 'production';
+  const secret = isProd
+    ? process.env.AUTH_SESSION_SECRET
+    : process.env.AUTH_SESSION_SECRET || process.env.ENCRYPTION_KEY;
   if (!secret || secret.length < 32) return null;
+  if (isProd && process.env.ENCRYPTION_KEY && secret === process.env.ENCRYPTION_KEY) {
+    return null;
+  }
   return secret;
 }
 
 function getAdminSessionSecret(): string | null {
-  const secret =
-    process.env.ADMIN_SESSION_SECRET ||
-    process.env.AUTH_SESSION_SECRET ||
-    process.env.ENCRYPTION_KEY;
+  const isProd = process.env.NODE_ENV === 'production';
+  const secret = isProd
+    ? process.env.ADMIN_SESSION_SECRET
+    : process.env.ADMIN_SESSION_SECRET ||
+      process.env.AUTH_SESSION_SECRET ||
+      process.env.ENCRYPTION_KEY;
   if (!secret || secret.length < 32) return null;
+  if (
+    isProd &&
+    ((process.env.AUTH_SESSION_SECRET && secret === process.env.AUTH_SESSION_SECRET) ||
+      (process.env.ENCRYPTION_KEY && secret === process.env.ENCRYPTION_KEY))
+  ) {
+    return null;
+  }
   return secret;
 }
 

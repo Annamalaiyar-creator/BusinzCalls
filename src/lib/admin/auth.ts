@@ -53,12 +53,27 @@ export function toAdminErrorResponse(err: unknown): NextResponse {
 }
 
 function getAdminSessionSecret(): string {
-  const secret =
-    process.env.ADMIN_SESSION_SECRET ||
-    process.env.AUTH_SESSION_SECRET ||
-    process.env.ENCRYPTION_KEY;
+  const isProd = process.env.NODE_ENV === 'production';
+  const secret = isProd
+    ? process.env.ADMIN_SESSION_SECRET
+    : process.env.ADMIN_SESSION_SECRET ||
+      process.env.AUTH_SESSION_SECRET ||
+      process.env.ENCRYPTION_KEY;
   if (!secret || secret.length < 32) {
-    throw new Error('ADMIN_SESSION_SECRET (or AUTH_SESSION_SECRET) is required.');
+    throw new Error(
+      isProd
+        ? 'ADMIN_SESSION_SECRET (>= 32 chars) is required in production.'
+        : 'ADMIN_SESSION_SECRET (or AUTH_SESSION_SECRET) is required.'
+    );
+  }
+  if (
+    isProd &&
+    ((process.env.AUTH_SESSION_SECRET && secret === process.env.AUTH_SESSION_SECRET) ||
+      (process.env.ENCRYPTION_KEY && secret === process.env.ENCRYPTION_KEY))
+  ) {
+    throw new Error(
+      'ADMIN_SESSION_SECRET must be distinct from AUTH_SESSION_SECRET and ENCRYPTION_KEY in production.'
+    );
   }
   return secret;
 }

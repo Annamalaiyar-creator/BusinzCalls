@@ -26,9 +26,19 @@ export interface NativeSessionContext {
 }
 
 function getSessionSecret(): string {
-  const secret = process.env.AUTH_SESSION_SECRET || process.env.ENCRYPTION_KEY;
+  const isProd = process.env.NODE_ENV === 'production';
+  const secret = isProd
+    ? process.env.AUTH_SESSION_SECRET
+    : process.env.AUTH_SESSION_SECRET || process.env.ENCRYPTION_KEY;
   if (!secret || secret.length < 32) {
-    throw new Error('AUTH_SESSION_SECRET (or 64-char ENCRYPTION_KEY) is required.');
+    throw new Error(
+      isProd
+        ? 'AUTH_SESSION_SECRET (>= 32 chars) is required in production.'
+        : 'AUTH_SESSION_SECRET (or 64-char ENCRYPTION_KEY) is required.'
+    );
+  }
+  if (isProd && process.env.ENCRYPTION_KEY && secret === process.env.ENCRYPTION_KEY) {
+    throw new Error('AUTH_SESSION_SECRET must be distinct from ENCRYPTION_KEY in production.');
   }
   return secret;
 }
