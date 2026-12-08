@@ -51,7 +51,7 @@ const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   { id: 'trials', label: 'Trials', href: '/admin/trials', icon: Clock },
   { id: 'plans', label: 'Plans', href: '/admin/plans', icon: Layers },
   { id: 'subscriptions', label: 'Subscriptions', href: '/admin/subscriptions', icon: CreditCard },
-  { id: 'usage', label: 'Usage', icon: Activity, pendingLabel: 'M4' },
+  { id: 'monitoring', label: 'Monitoring', href: '/admin/monitoring', icon: Activity },
   { id: 'admin-users', label: 'Admin Users', href: '/admin/users', icon: Users },
   { id: 'support', label: 'Support', icon: Headphones, pendingLabel: 'M3' },
   { id: 'audit-logs', label: 'Audit Logs', href: '/admin/audit-logs', icon: FileSearch },
