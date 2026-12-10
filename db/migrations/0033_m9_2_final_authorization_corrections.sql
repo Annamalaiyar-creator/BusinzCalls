@@ -550,11 +550,51 @@ DROP POLICY IF EXISTS company_renewal_requests_delete ON public.company_renewal_
 CREATE POLICY company_renewal_requests_select ON public.company_renewal_requests FOR SELECT
   USING (public.is_trusted_platform_admin() OR account_id = public.current_account_id());
 CREATE POLICY company_renewal_requests_insert ON public.company_renewal_requests FOR INSERT
-  WITH CHECK (public.is_trusted_platform_admin() OR account_id = public.current_account_id());
+  WITH CHECK (
+    public.is_trusted_platform_admin()
+    OR (
+      account_id = public.current_account_id()
+      AND status = 'pending'
+      AND requested_by_user_id = public.current_user_id()
+    )
+  );
 CREATE POLICY company_renewal_requests_update ON public.company_renewal_requests FOR UPDATE
   USING (public.is_trusted_platform_admin()) WITH CHECK (public.is_trusted_platform_admin());
 CREATE POLICY company_renewal_requests_delete ON public.company_renewal_requests FOR DELETE
   USING (public.is_trusted_platform_admin());
+
+CREATE OR REPLACE FUNCTION public.enforce_quota_reservations_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF public.is_trusted_platform_admin()
+     OR current_user IN ('businzcalls_worker', 'businzcalls_migrator', 'postgres') THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.account_id IS DISTINCT FROM OLD.account_id
+     OR NEW.resource_key IS DISTINCT FROM OLD.resource_key
+     OR NEW.amount IS DISTINCT FROM OLD.amount THEN
+    RAISE EXCEPTION 'Cannot alter protected quota reservation identity or amount'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF OLD.status <> 'reserved' OR NEW.status NOT IN ('committed', 'released', 'expired') THEN
+    RAISE EXCEPTION 'Invalid quota reservation status transition'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_company_quota_reservations_guard ON public.company_quota_reservations;
+CREATE TRIGGER trg_company_quota_reservations_guard
+  BEFORE UPDATE ON public.company_quota_reservations
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_quota_reservations_guard();
 
 -- ---------------------------------------------------------------------------
 -- 3. S05/S06/S07: Restrict legacy SECURITY DEFINER functions
@@ -619,20 +659,50 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
-  v_count integer := 0;
+  v_trimmed TEXT := btrim(COALESCE(p_meta_user_id, ''));
+  v_count INTEGER := 0;
+  v_rec RECORD;
+  v_prev_acct TEXT := COALESCE(current_setting('app.account_id', true), '');
 BEGIN
-  IF p_meta_user_id IS NULL OR length(btrim(p_meta_user_id)) = 0 THEN
+  IF v_trimmed = '' THEN
     RETURN 0;
   END IF;
 
   PERFORM set_config('app.webhook_lookup_fn', '1', true);
-  UPDATE public.whatsapp_config
-  SET is_active = false,
-      status = 'disconnected',
-      connection_state = 'disconnected',
-      updated_at = NOW()
-  WHERE meta_user_id = btrim(p_meta_user_id);
-  GET DIAGNOSTICS v_count = ROW_COUNT;
+  FOR v_rec IN
+    UPDATE public.whatsapp_config
+    SET is_active = false,
+        status = 'disconnected',
+        connection_state = 'disconnected',
+        last_health_error = 'Meta app authorization was revoked by the user.',
+        last_health_check_at = now(),
+        updated_at = now()
+    WHERE meta_user_id = v_trimmed
+      AND connection_method IN ('embedded_signup', 'coexistence')
+      AND (is_active = true OR connection_state <> 'disconnected')
+    RETURNING id, account_id, phone_number_id, waba_id
+  LOOP
+    v_count := v_count + 1;
+    PERFORM set_config('app.account_id', v_rec.account_id::text, true);
+    INSERT INTO public.whatsapp_config_audit_logs (
+      account_id,
+      whatsapp_config_id,
+      actor_user_id,
+      action,
+      details
+    ) VALUES (
+      v_rec.account_id,
+      v_rec.id,
+      NULL,
+      'meta_deauthorized',
+      jsonb_build_object(
+        'phone_number_id', v_rec.phone_number_id,
+        'waba_id', v_rec.waba_id,
+        'source', 'meta_deauthorize_callback'
+      )
+    );
+  END LOOP;
+  PERFORM set_config('app.account_id', v_prev_acct, true);
   PERFORM set_config('app.webhook_lookup_fn', '0', true);
 
   RETURN v_count;
@@ -740,9 +810,88 @@ REVOKE ALL ON FUNCTION public.get_meta_data_deletion_status(text)
 GRANT EXECUTE ON FUNCTION public.get_meta_data_deletion_status(text)
   TO businzcalls_webhook, businzcalls_migrator;
 
--- Allow businzcalls_webhook to clear whatsapp_config & whatsapp_onboarding_sessions during Meta deletion
-GRANT SELECT, UPDATE ON TABLE public.whatsapp_config TO businzcalls_webhook;
-GRANT SELECT, DELETE ON TABLE public.whatsapp_onboarding_sessions TO businzcalls_webhook;
+-- Narrowly scoped trusted Meta data deletion workflow (replaces broad webhook table writes)
+CREATE OR REPLACE FUNCTION public.execute_meta_data_deletion(
+  p_confirmation_code text,
+  p_meta_user_id text
+)
+RETURNS TABLE(
+  confirmation_code text,
+  status text,
+  deauthorized_connections integer,
+  cleared_configs integer,
+  deleted_onboarding_sessions integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_code text := trim(COALESCE(p_confirmation_code, ''));
+  v_meta_uid text := trim(COALESCE(p_meta_user_id, ''));
+  v_deauth integer := 0;
+  v_cleared integer := 0;
+  v_sessions integer := 0;
+  v_cleared_ids uuid[];
+  v_rec RECORD;
+BEGIN
+  PERFORM * FROM public.record_meta_data_deletion_request(
+    v_code,
+    v_meta_uid,
+    'pending',
+    jsonb_build_object('source', 'meta_signed_request')
+  );
+
+  v_deauth := public.deauthorize_meta_user_connections(v_meta_uid);
+
+  PERFORM set_config('app.webhook_lookup_fn', '1', true);
+  WITH cleared AS (
+    UPDATE public.whatsapp_config
+    SET access_token = '',
+        is_active = false,
+        status = 'disconnected',
+        connection_state = 'disconnected',
+        meta_user_id = 'deleted:' || v_code,
+        updated_at = NOW()
+    WHERE meta_user_id = v_meta_uid
+    RETURNING id
+  )
+  SELECT array_agg(id), count(*)::integer INTO v_cleared_ids, v_cleared FROM cleared;
+
+  IF v_cleared_ids IS NOT NULL AND array_length(v_cleared_ids, 1) > 0 THEN
+    DELETE FROM public.whatsapp_onboarding_sessions
+    WHERE whatsapp_config_id = ANY(v_cleared_ids);
+    GET DIAGNOSTICS v_sessions = ROW_COUNT;
+  END IF;
+  PERFORM set_config('app.webhook_lookup_fn', '0', true);
+
+  SELECT r.confirmation_code, r.status INTO v_rec
+  FROM public.record_meta_data_deletion_request(
+    v_code,
+    v_meta_uid,
+    'completed',
+    jsonb_build_object(
+      'source', 'meta_signed_request',
+      'deauthorizedConnections', v_deauth,
+      'clearedConfigs', v_cleared,
+      'deletedOnboardingSessions', v_sessions,
+      'processedAt', now()
+    )
+  ) r;
+
+  RETURN QUERY SELECT v_rec.confirmation_code, v_rec.status, v_deauth, v_cleared, v_sessions;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.execute_meta_data_deletion(text, text)
+  FROM PUBLIC, businzcalls_app, businzcalls_auth, businzcalls_worker, businzcalls_admin;
+GRANT EXECUTE ON FUNCTION public.execute_meta_data_deletion(text, text)
+  TO businzcalls_webhook, businzcalls_migrator;
+
+-- Revoke direct webhook write permissions on whatsapp_config / onboarding_sessions (narrowly scoped functions handle writes)
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.whatsapp_config, public.whatsapp_onboarding_sessions
+  FROM businzcalls_webhook;
 
 -- ---------------------------------------------------------------------------
 -- 4. S10: AI Reservation & Reconciliation Accounting
@@ -792,7 +941,8 @@ CREATE OR REPLACE FUNCTION public.reserve_ai_provider_quota(
 RETURNS TABLE (
   reservation_id UUID,
   request_count INTEGER,
-  reserved_tokens INTEGER
+  reserved_tokens INTEGER,
+  window_minute TIMESTAMPTZ
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -818,16 +968,28 @@ BEGIN
   PERFORM set_config('app.ai_quota_fn', '1', true);
 
   IF p_idempotency_key IS NOT NULL AND trim(p_idempotency_key) <> '' THEN
-    SELECT r.id, w.request_count, w.reserved_tokens INTO v_existing
+    SELECT r.id, r.account_id, r.quota_key, r.window_minute, r.estimated_tokens, r.status,
+           w.request_count, w.reserved_tokens
+    INTO v_existing
     FROM public.ai_quota_reservations r
     JOIN public.ai_provider_quota_windows w
       ON w.quota_key = r.quota_key AND w.window_minute = r.window_minute
     WHERE r.idempotency_key = p_idempotency_key
-    LIMIT 1;
+    FOR UPDATE OF r;
 
     IF FOUND THEN
+      IF v_existing.account_id IS DISTINCT FROM p_account_id
+         OR v_existing.quota_key IS DISTINCT FROM p_quota_key
+         OR v_existing.estimated_tokens IS DISTINCT FROM p_estimated_tokens THEN
+        PERFORM set_config('app.ai_quota_fn', '0', true);
+        RAISE EXCEPTION 'Conflicting reservation payload for idempotency_key' USING ERRCODE = '22023';
+      END IF;
+      IF v_existing.status IN ('released', 'reconciled') THEN
+        PERFORM set_config('app.ai_quota_fn', '0', true);
+        RAISE EXCEPTION 'Cannot reuse % AI quota reservation', v_existing.status USING ERRCODE = '22023';
+      END IF;
       PERFORM set_config('app.ai_quota_fn', '0', true);
-      RETURN QUERY SELECT v_existing.id, v_existing.request_count, v_existing.reserved_tokens;
+      RETURN QUERY SELECT v_existing.id, v_existing.request_count, v_existing.reserved_tokens, v_existing.window_minute;
       RETURN;
     END IF;
   END IF;
@@ -856,7 +1018,7 @@ BEGIN
   RETURNING id INTO v_res_id;
 
   PERFORM set_config('app.ai_quota_fn', '0', true);
-  RETURN QUERY SELECT v_res_id, v_req, v_tok;
+  RETURN QUERY SELECT v_res_id, v_req, v_tok, p_window_minute;
 END;
 $$;
 
@@ -905,19 +1067,21 @@ CREATE OR REPLACE FUNCTION public.reconcile_ai_provider_quota(
   p_quota_key TEXT,
   p_window_minute TIMESTAMPTZ,
   p_actual_tokens INTEGER,
-  p_delta_tokens INTEGER,
   p_idempotency_key TEXT,
-  p_reservation_id UUID DEFAULT NULL
+  p_reservation_id UUID,
+  p_account_id UUID DEFAULT NULL
 )
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
+#variable_conflict use_column
 DECLARE
   v_existing_rec RECORD;
   v_res RECORD;
   v_win RECORD;
+  v_delta_tokens INTEGER;
 BEGIN
   IF p_quota_key IS NULL OR trim(p_quota_key) = '' OR length(p_quota_key) > 256 THEN
     RAISE EXCEPTION 'Invalid quota key' USING ERRCODE = '22023';
@@ -928,17 +1092,17 @@ BEGIN
   IF p_actual_tokens IS NULL OR p_actual_tokens < 0 OR p_actual_tokens > 1000000 THEN
     RAISE EXCEPTION 'Invalid actual_tokens bound' USING ERRCODE = '22023';
   END IF;
-  IF p_delta_tokens IS NULL OR p_delta_tokens < -1000000 OR p_delta_tokens > 1000000 THEN
-    RAISE EXCEPTION 'Invalid delta_tokens bound' USING ERRCODE = '22023';
-  END IF;
   IF p_idempotency_key IS NULL OR trim(p_idempotency_key) = '' OR length(p_idempotency_key) > 256 THEN
     RAISE EXCEPTION 'Invalid reconciliation idempotency_key' USING ERRCODE = '22023';
+  END IF;
+  IF p_reservation_id IS NULL THEN
+    RAISE EXCEPTION 'Reservation identity is required for reconciliation' USING ERRCODE = '22023';
   END IF;
 
   PERFORM set_config('app.ai_quota_fn', '1', true);
 
   -- 1. Check existing reconciliation idempotency record
-  SELECT quota_key, window_minute, actual_tokens, delta_tokens
+  SELECT quota_key, window_minute, actual_tokens
   INTO v_existing_rec
   FROM public.ai_quota_reconciliations
   WHERE idempotency_key = p_idempotency_key
@@ -947,8 +1111,7 @@ BEGIN
   IF FOUND THEN
     IF v_existing_rec.quota_key IS DISTINCT FROM p_quota_key
        OR v_existing_rec.window_minute IS DISTINCT FROM p_window_minute
-       OR v_existing_rec.actual_tokens IS DISTINCT FROM p_actual_tokens
-       OR v_existing_rec.delta_tokens IS DISTINCT FROM p_delta_tokens THEN
+       OR v_existing_rec.actual_tokens IS DISTINCT FROM p_actual_tokens THEN
       PERFORM set_config('app.ai_quota_fn', '0', true);
       RAISE EXCEPTION 'Conflicting reconciliation payload for idempotency_key'
         USING ERRCODE = '22023';
@@ -957,20 +1120,21 @@ BEGIN
     RETURN false;
   END IF;
 
-  -- 2. Verify matching reservation (if p_reservation_id supplied) and matching window row
-  IF p_reservation_id IS NOT NULL THEN
-    SELECT id, status INTO v_res
-    FROM public.ai_quota_reservations
-    WHERE id = p_reservation_id
-      AND quota_key = p_quota_key
-      AND window_minute = p_window_minute
-    FOR UPDATE;
+  -- 2. Verify matching active reservation and derive delta from stored estimated_tokens
+  SELECT id, account_id, estimated_tokens, status INTO v_res
+  FROM public.ai_quota_reservations
+  WHERE id = p_reservation_id
+    AND quota_key = p_quota_key
+    AND window_minute = p_window_minute
+    AND (p_account_id IS NULL OR account_id = p_account_id)
+  FOR UPDATE;
 
-    IF NOT FOUND OR v_res.status <> 'reserved' THEN
-      PERFORM set_config('app.ai_quota_fn', '0', true);
-      RETURN false;
-    END IF;
+  IF NOT FOUND OR v_res.status <> 'reserved' THEN
+    PERFORM set_config('app.ai_quota_fn', '0', true);
+    RETURN false;
   END IF;
+
+  v_delta_tokens := p_actual_tokens - v_res.estimated_tokens;
 
   SELECT quota_key, window_minute INTO v_win
   FROM public.ai_provider_quota_windows
@@ -987,22 +1151,20 @@ BEGIN
     idempotency_key, quota_key, window_minute, actual_tokens, delta_tokens
   )
   VALUES (
-    p_idempotency_key, p_quota_key, p_window_minute, p_actual_tokens, p_delta_tokens
+    p_idempotency_key, p_quota_key, p_window_minute, p_actual_tokens, v_delta_tokens
   );
 
   UPDATE public.ai_provider_quota_windows
   SET actual_tokens = actual_tokens + p_actual_tokens,
-      reserved_tokens = GREATEST(0, reserved_tokens + p_delta_tokens)
+      reserved_tokens = GREATEST(0, reserved_tokens + v_delta_tokens)
   WHERE quota_key = p_quota_key AND window_minute = p_window_minute;
 
-  IF p_reservation_id IS NOT NULL THEN
-    UPDATE public.ai_quota_reservations
-    SET status = 'reconciled',
-        actual_tokens = p_actual_tokens,
-        delta_tokens = p_delta_tokens,
-        reconciled_at = now()
-    WHERE id = p_reservation_id;
-  END IF;
+  UPDATE public.ai_quota_reservations
+  SET status = 'reconciled',
+      actual_tokens = p_actual_tokens,
+      delta_tokens = v_delta_tokens,
+      reconciled_at = now()
+  WHERE id = p_reservation_id;
 
   PERFORM set_config('app.ai_quota_fn', '0', true);
   RETURN true;
@@ -1019,13 +1181,14 @@ REVOKE ALL ON FUNCTION public.release_ai_provider_quota(UUID)
 GRANT EXECUTE ON FUNCTION public.release_ai_provider_quota(UUID)
   TO businzcalls_worker, businzcalls_migrator;
 
-REVOKE ALL ON FUNCTION public.reconcile_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER, INTEGER, TEXT, UUID)
+REVOKE ALL ON FUNCTION public.reconcile_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER, TEXT, UUID, UUID)
   FROM PUBLIC, businzcalls_app, businzcalls_auth, businzcalls_webhook, businzcalls_admin;
-GRANT EXECUTE ON FUNCTION public.reconcile_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER, INTEGER, TEXT, UUID)
+GRANT EXECUTE ON FUNCTION public.reconcile_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER, TEXT, UUID, UUID)
   TO businzcalls_worker, businzcalls_migrator;
 
 -- ---------------------------------------------------------------------------
--- 5. S11: Harden persistent rate limiting (service-role-only + server bounds)
+-- 5. S11: Harden persistent rate limiting (actual auth_rate_limits schema +
+--    service-role-only + server bounds)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.check_persistent_rate_limit(
   p_bucket_key text,
@@ -1039,6 +1202,7 @@ SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   v_now TIMESTAMPTZ := clock_timestamp();
+  v_window INTERVAL;
   v_reset_at TIMESTAMPTZ;
   v_count INTEGER;
   v_is_auth_bucket BOOLEAN;
@@ -1046,7 +1210,7 @@ BEGIN
   IF p_bucket_key IS NULL OR length(trim(p_bucket_key)) = 0 OR length(p_bucket_key) > 200 THEN
     RAISE EXCEPTION 'Invalid rate limit bucket key' USING ERRCODE = '22023';
   END IF;
-  IF p_bucket_key !~ '^(admin-login|admin-mfa-verify|admin-mfa-setup|admin-mfa-recover|native-forgot|native-reset|native-login|native-invite|webhook|api):[A-Za-z0-9._:@-]+$' THEN
+  IF p_bucket_key !~ '^(admin-login|admin-mfa|admin-mfa-setup|admin-mfa-recover|native-forgot|native-reset|native-login|native-invite|webhook|api):[A-Za-z0-9._:@-]+$' THEN
     RAISE EXCEPTION 'Disallowed rate limit bucket prefix or format' USING ERRCODE = '22023';
   END IF;
   IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
@@ -1061,6 +1225,8 @@ BEGIN
     RAISE EXCEPTION 'Authentication rate limit policy bounds exceeded' USING ERRCODE = '22023';
   END IF;
 
+  v_window := (p_window_ms || ' milliseconds')::interval;
+
   -- Bounded cleanup of expired buckets to prevent unbounded table growth
   DELETE FROM public.auth_rate_limits
   WHERE bucket_key IN (
@@ -1069,25 +1235,27 @@ BEGIN
     LIMIT 50
   );
 
-  INSERT INTO public.auth_rate_limits (bucket_key, hit_count, reset_at, updated_at)
+  INSERT INTO public.auth_rate_limits (bucket_key, attempt_count, window_started_at, reset_at)
   VALUES (
     p_bucket_key,
     1,
-    v_now + (p_window_ms || ' milliseconds')::interval,
-    v_now
+    v_now,
+    v_now + v_window
   )
   ON CONFLICT (bucket_key) DO UPDATE SET
-    hit_count = CASE
+    attempt_count = CASE
       WHEN public.auth_rate_limits.reset_at <= v_now THEN 1
-      ELSE public.auth_rate_limits.hit_count + 1
+      ELSE public.auth_rate_limits.attempt_count + 1
+    END,
+    window_started_at = CASE
+      WHEN public.auth_rate_limits.reset_at <= v_now THEN v_now
+      ELSE public.auth_rate_limits.window_started_at
     END,
     reset_at = CASE
-      WHEN public.auth_rate_limits.reset_at <= v_now
-        THEN v_now + (p_window_ms || ' milliseconds')::interval
+      WHEN public.auth_rate_limits.reset_at <= v_now THEN v_now + v_window
       ELSE public.auth_rate_limits.reset_at
-    END,
-    updated_at = v_now
-  RETURNING hit_count, reset_at INTO v_count, v_reset_at;
+    END
+  RETURNING attempt_count, reset_at INTO v_count, v_reset_at;
 
   allowed := v_count <= p_limit;
   remaining := GREATEST(0, p_limit - v_count);

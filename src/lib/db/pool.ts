@@ -21,6 +21,7 @@ const globalForPg = globalThis as unknown as {
   __businzcallsPgPool?: Pool;
   __businzcallsServicePools?: Partial<Record<ServiceRoleName, Pool>>;
   __businzcallsValidatedPools?: WeakMap<Pool, Partial<Record<ServiceRoleName, Promise<void>>>>;
+  __businzcallsValidatedClients?: WeakMap<PoolClient, Partial<Record<ServiceRoleName, Promise<void>>>>;
 };
 
 const EXPECTED_DB_ROLE: Record<ServiceRoleName, string> = {
@@ -105,21 +106,21 @@ export function getServicePool(role: Exclude<ServiceRoleName, 'app'>): Pool {
   return pool;
 }
 
-export async function validatePoolIdentity(
+export async function validateClientIdentity(
   role: ServiceRoleName,
-  pool: Pool = role === 'app' ? getPool() : getServicePool(role)
+  client: PoolClient
 ): Promise<void> {
-  if (!globalForPg.__businzcallsValidatedPools) {
-    globalForPg.__businzcallsValidatedPools = new WeakMap();
+  if (!globalForPg.__businzcallsValidatedClients) {
+    globalForPg.__businzcallsValidatedClients = new WeakMap();
   }
-  const roleCache = globalForPg.__businzcallsValidatedPools.get(pool) ?? {};
-  const existing = roleCache[role];
+  const clientCache = globalForPg.__businzcallsValidatedClients.get(client) ?? {};
+  const existing = clientCache[role];
   if (existing) {
     return existing;
   }
 
   const checkPromise = (async () => {
-    const { rows } = await pool.query<{
+    const { rows } = await client.query<{
       usr: string;
       db: string;
       rolsuper: boolean;
@@ -148,7 +149,7 @@ export async function validatePoolIdentity(
 
     const row = rows[0];
     if (!row) {
-      throw new Error(`Unable to verify database role identity for "${role}" pool.`);
+      throw new Error(`Unable to verify database role identity for "${role}" connection.`);
     }
 
     if (row.rolsuper || row.rolbypassrls) {
@@ -183,14 +184,30 @@ export async function validatePoolIdentity(
       }
     }
   })().catch((err) => {
-    const cache = globalForPg.__businzcallsValidatedPools?.get(pool);
+    const cache = globalForPg.__businzcallsValidatedClients?.get(client);
     if (cache) delete cache[role];
     throw err;
   });
 
-  roleCache[role] = checkPromise;
-  globalForPg.__businzcallsValidatedPools.set(pool, roleCache);
+  clientCache[role] = checkPromise;
+  globalForPg.__businzcallsValidatedClients.set(client, clientCache);
   return checkPromise;
+}
+
+export async function validatePoolIdentity(
+  role: ServiceRoleName,
+  pool: Pool = role === 'app' ? getPool() : getServicePool(role)
+): Promise<void> {
+  const client = await pool.connect();
+  let failed = false;
+  try {
+    await validateClientIdentity(role, client);
+  } catch (err) {
+    failed = true;
+    throw err;
+  } finally {
+    client.release(failed);
+  }
 }
 
 export async function getValidatedPool(): Promise<Pool> {
@@ -229,8 +246,17 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
     return withTenantTransaction(scope, (client) => client.query<T>(text, params));
   }
   const pool = getPool();
-  await validatePoolIdentity('app', pool);
-  return pool.query<T>(text, params);
+  const client = await pool.connect();
+  let validationFailed = false;
+  try {
+    await validateClientIdentity('app', client);
+    return await client.query<T>(text, params);
+  } catch (err) {
+    validationFailed = true;
+    throw err;
+  } finally {
+    client.release(validationFailed);
+  }
 }
 
 export async function serviceQuery<T extends QueryResultRow = QueryResultRow>(
@@ -239,8 +265,17 @@ export async function serviceQuery<T extends QueryResultRow = QueryResultRow>(
   params?: unknown[]
 ): Promise<QueryResult<T>> {
   const pool = getServicePool(role);
-  await validatePoolIdentity(role, pool);
-  return pool.query<T>(text, params);
+  const client = await pool.connect();
+  let validationFailed = false;
+  try {
+    await validateClientIdentity(role, client);
+    return await client.query<T>(text, params);
+  } catch (err) {
+    validationFailed = true;
+    throw err;
+  } finally {
+    client.release(validationFailed);
+  }
 }
 
 /**
@@ -254,9 +289,10 @@ export async function withTenantTransaction<T>(
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
   const pool = getPool();
-  await validatePoolIdentity('app', pool);
   const client = await pool.connect();
+  let validationFailed = false;
   try {
+    await validateClientIdentity('app', client);
     await client.query('BEGIN');
     await client.query(
       "SELECT set_config('app.account_id', $1, true), set_config('app.user_id', $2, true), set_config('app.platform_admin_context', '', true)",
@@ -266,10 +302,11 @@ export async function withTenantTransaction<T>(
     await client.query('COMMIT');
     return result;
   } catch (err) {
+    validationFailed = true;
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
-    client.release();
+    client.release(validationFailed);
   }
 }
 
@@ -279,9 +316,10 @@ export async function withServiceTransaction<T>(
   ctx?: { accountId?: string; userId?: string | null }
 ): Promise<T> {
   const pool = getServicePool(role);
-  await validatePoolIdentity(role, pool);
   const client = await pool.connect();
+  let validationFailed = false;
   try {
+    await validateClientIdentity(role, client);
     await client.query('BEGIN');
     if (ctx?.accountId !== undefined || ctx?.userId !== undefined) {
       await client.query(
@@ -293,10 +331,11 @@ export async function withServiceTransaction<T>(
     await client.query('COMMIT');
     return result;
   } catch (err) {
+    validationFailed = true;
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
-    client.release();
+    client.release(validationFailed);
   }
 }
 
@@ -307,8 +346,18 @@ export async function checkDbHealth(): Promise<{
 }> {
   const start = performance.now();
   try {
-    const pool = await getValidatedPool();
-    await pool.query('SELECT 1');
+    await query('SELECT 1');
+    if (process.env.REQUIRE_SEPARATE_DB_ROLES === 'true') {
+      const roles: Array<Exclude<ServiceRoleName, 'app'>> = [
+        'admin',
+        'auth',
+        'worker',
+        'webhook',
+      ];
+      for (const r of roles) {
+        await serviceQuery(r, 'SELECT 1');
+      }
+    }
     return { ok: true, latencyMs: Math.round(performance.now() - start) };
   } catch (err) {
     return {

@@ -917,7 +917,7 @@ describe.skipIf(!hasLocalPostgres())(
 
       await expect(
         appPool.query(
-          `SELECT public.reconcile_ai_provider_quota('groq:test', now(), 50, -50, 'idem-app-1')`
+          `SELECT public.reconcile_ai_provider_quota('groq:test', now(), 50, 'idem-app-1', gen_random_uuid(), NULL)`
         )
       ).rejects.toMatchObject({ code: '42501' });
 
@@ -942,6 +942,8 @@ describe.skipIf(!hasLocalPostgres())(
         estimatedTokens: 500,
         actualTokens: 320,
         idempotencyKey: idemKey,
+        reservationId: quotaRes.reservationId,
+        windowMinute: quotaRes.windowMinute,
       });
       // Second reconciliation with same idempotencyKey must not double-count actual_tokens
       await reconcileActualTokenUsage({
@@ -949,6 +951,8 @@ describe.skipIf(!hasLocalPostgres())(
         estimatedTokens: 500,
         actualTokens: 320,
         idempotencyKey: idemKey,
+        reservationId: quotaRes.reservationId,
+        windowMinute: quotaRes.windowMinute,
       });
 
       const windowMinute = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();

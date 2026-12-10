@@ -63,17 +63,12 @@ export async function POST(request: Request) {
           return { status: 400, error: 'Target user is not a member of this account' };
         }
 
+        // Promote new owner & update profiles/employees/accounts BEFORE demoting transferring owner's membership
         await client.query(
           `UPDATE public.account_memberships
            SET role = 'owner', updated_at = now()
            WHERE user_id = $1 AND account_id = $2`,
           [newOwnerUserId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.account_memberships
-           SET role = 'admin', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [ctx.userId, ctx.accountId]
         );
         await client.query(
           `UPDATE public.profiles
@@ -89,21 +84,27 @@ export async function POST(request: Request) {
         );
         await client.query(
           `UPDATE public.workspace_employees
-           SET role = 'admin', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [ctx.userId, ctx.accountId]
-        ).catch(() => {});
-        await client.query(
-          `UPDATE public.workspace_employees
            SET role = 'owner', updated_at = now()
            WHERE user_id = $1 AND account_id = $2`,
           [newOwnerUserId, ctx.accountId]
-        ).catch(() => {});
+        );
+        await client.query(
+          `UPDATE public.workspace_employees
+           SET role = 'admin', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [ctx.userId, ctx.accountId]
+        );
         await client.query(
           `UPDATE public.accounts
            SET owner_user_id = $1, updated_at = now()
            WHERE id = $2`,
           [newOwnerUserId, ctx.accountId]
+        );
+        await client.query(
+          `UPDATE public.account_memberships
+           SET role = 'admin', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [ctx.userId, ctx.accountId]
         );
         return { status: 200 as const };
       }

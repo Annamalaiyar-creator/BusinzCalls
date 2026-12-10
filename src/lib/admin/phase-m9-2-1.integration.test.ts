@@ -23,6 +23,7 @@ import {
   tryReservePersistentQuota,
 } from '@/lib/ai/request-manager';
 import { checkPersistentRateLimit } from '@/lib/rate-limit';
+import { processMetaDataDeletionRequest } from '@/lib/whatsapp/meta-data-deletion';
 
 function hasLocalPostgres(): boolean {
   try {
@@ -177,11 +178,19 @@ describe.skipIf(!hasLocalPostgres())(
                   (gen_random_uuid(), $2, 'paid', 'monthly', 'active', now())`,
           [compA, compB]
         );
+        const wcAId = crypto.randomUUID();
+        const wcBId = crypto.randomUUID();
         await suDb.query(
-          `INSERT INTO public.whatsapp_config (id, account_id, user_id, provider_key, phone_number_id, access_token, verify_token, meta_user_id, is_active, connection_state)
-           VALUES (gen_random_uuid(), $1, $3, 'meta_cloud', 'pn_m921_a', 'enc_tok_a', 'vt_a', 'meta_u_a', true, 'connected'),
-                  (gen_random_uuid(), $2, $4, 'meta_cloud', 'pn_m921_b', 'enc_tok_b', 'vt_b', 'meta_u_b', true, 'connected')`,
-          [compA, compB, ownerA, ownerB]
+          `INSERT INTO public.whatsapp_config (id, account_id, user_id, provider_key, phone_number_id, access_token, verify_token, meta_user_id, connection_method, is_active, connection_state)
+           VALUES ($1, $3, $5, 'meta_cloud', 'pn_m921_a', 'enc_tok_a', 'vt_a', 'meta_u_a', 'embedded_signup', true, 'connected'),
+                  ($2, $4, $6, 'meta_cloud', 'pn_m921_b', 'enc_tok_b', 'vt_b', 'meta_u_b', 'embedded_signup', true, 'connected')`,
+          [wcAId, wcBId, compA, compB, ownerA, ownerB]
+        );
+        await suDb.query(
+          `INSERT INTO public.whatsapp_onboarding_sessions (id, account_id, user_id, whatsapp_config_id, mode, status, state_nonce, expires_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, 'coexistence', 'completed', 'st_m921_a', now() + interval '1 hour'),
+                  (gen_random_uuid(), $4, $5, $6, 'coexistence', 'completed', 'st_m921_b', now() + interval '1 hour')`,
+          [compA, ownerA, wcAId, compB, ownerB, wcBId]
         );
       } finally {
         await suDb.end();
@@ -537,6 +546,16 @@ describe.skipIf(!hasLocalPostgres())(
       expect(resvRetry.rows[0].request_count).toBe(1);
 
       // 3, 4, 5. Missing reservation / wrong window / wrong quota key -> returns false, no reconciliation recorded
+      await expect(
+        reconcileActualTokenUsage({
+          orgQuotaKey: 'groq:s10',
+          estimatedTokens: 500,
+          actualTokens: 320,
+          idempotencyKey: 'idem-missing-resv',
+          windowMinute: minuteA,
+        })
+      ).rejects.toThrow(/reservationId and windowMinute are required/);
+
       const badWin = await reconcileActualTokenUsage({
         orgQuotaKey: 'groq:s10',
         estimatedTokens: 500,
@@ -565,8 +584,18 @@ describe.skipIf(!hasLocalPostgres())(
         idempotencyKey: 'idem-ok-a',
         windowMinute: minuteA,
         reservationId: resvId,
+        accountId: compA,
       });
       expect(okRec).toBe(true);
+
+      // Retrying an already reconciled reservation key must be rejected (prevents duplicate execution)
+      await expect(
+        serviceQuery(
+          'worker',
+          `SELECT * FROM public.reserve_ai_provider_quota($1, $2::timestamptz, 500, $3::uuid, $4)`,
+          ['groq:s10', minuteA, compA, 'idem-resv-a']
+        )
+      ).rejects.toMatchObject({ code: '22023' });
 
       // 6. Duplicate identical reconciliation -> false, no double count
       const dupRec = await reconcileActualTokenUsage({
@@ -576,6 +605,7 @@ describe.skipIf(!hasLocalPostgres())(
         idempotencyKey: 'idem-ok-a',
         windowMinute: minuteA,
         reservationId: resvId,
+        accountId: compA,
       });
       expect(dupRec).toBe(false);
 
@@ -588,6 +618,7 @@ describe.skipIf(!hasLocalPostgres())(
           idempotencyKey: 'idem-ok-a',
           windowMinute: minuteA,
           reservationId: resvId,
+          accountId: compA,
         })
       ).rejects.toMatchObject({ code: '22023' });
 
@@ -605,26 +636,69 @@ describe.skipIf(!hasLocalPostgres())(
         actual_tokens: 320,
       });
 
-      // 8 & 9. Failed provider request via executeManagedAiRequest releases reservation
-      const origVitest = process.env.VITEST;
-      delete process.env.VITEST;
-      try {
-        await expect(
-          executeManagedAiRequest({
-            accountId: compA,
-            provider: 'groq',
-            orgQuotaKey: 'groq:s10-fail',
-            estimatedTokens: 400,
-            maxRetries: 0,
-            idempotencyKey: 'req-fail-managed',
-            fn: async () => {
-              throw new Error('simulated provider outage');
-            },
-          })
-        ).rejects.toThrow(/simulated provider outage/);
-      } finally {
-        if (origVitest !== undefined) process.env.VITEST = origVitest;
-      }
+      // 8 & 9. Denied quota via executeManagedAiRequest: mocked provider invocation count MUST equal 0
+      let providerCalls = 0;
+      await expect(
+        executeManagedAiRequest({
+          accountId: compA,
+          provider: 'groq',
+          orgQuotaKey: 'groq:s10-denied',
+          estimatedTokens: 500,
+          maxOrgRpm: 0,
+          maxRetries: 0,
+          enforceQuota: true,
+          waitOnQuota: false,
+          idempotencyKey: 'req-denied-0',
+          fn: async () => {
+            providerCalls += 1;
+            return { usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 } };
+          },
+        })
+      ).rejects.toThrow(/AI quota denied/);
+      expect(providerCalls).toBe(0);
+
+      // Failed provider request via executeManagedAiRequest releases BOTH org and ws reservations
+      await expect(
+        executeManagedAiRequest({
+          accountId: compA,
+          provider: 'groq',
+          orgQuotaKey: 'groq:s10-fail',
+          estimatedTokens: 400,
+          maxRetries: 0,
+          enforceQuota: true,
+          idempotencyKey: 'req-fail-managed',
+          fn: async () => {
+            throw new Error('simulated provider outage');
+          },
+        })
+      ).rejects.toThrow(/simulated provider outage/);
+
+      // Successful executeManagedAiRequest reconciles BOTH org and workspace reservations
+      const okManaged = await executeManagedAiRequest({
+        accountId: compA,
+        provider: 'groq',
+        orgQuotaKey: 'groq:s10-managed-ok',
+        estimatedTokens: 500,
+        maxRetries: 0,
+        enforceQuota: true,
+        idempotencyKey: 'req-ok-managed',
+        fn: async () => ({
+          text: 'ok',
+          usage: { promptTokens: 100, completionTokens: 150, totalTokens: 250 },
+        }),
+      });
+      expect(okManaged.text).toBe('ok');
+
+      const curWin = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+      const wsCheck = await serviceQuery<{ actual_tokens: number; reserved_tokens: number }>(
+        'worker',
+        `SELECT actual_tokens, reserved_tokens FROM public.ai_provider_quota_windows
+         WHERE quota_key = $1 AND window_minute = $2::timestamptz`,
+        [`ws:${compA}`, curWin]
+      );
+      expect(wsCheck.rows[0]?.actual_tokens).toBeGreaterThanOrEqual(250);
+
+      // Released reservation cannot be reused
       const resv2 = await tryReservePersistentQuota({
         accountId: compA,
         orgQuotaKey: 'groq:s10-fail',
@@ -638,6 +712,18 @@ describe.skipIf(!hasLocalPostgres())(
       await releasePersistentQuota(resv2.reservationId);
       await releasePersistentQuota(resv2.wsReservationId);
 
+      await expect(
+        tryReservePersistentQuota({
+          accountId: compA,
+          orgQuotaKey: 'groq:s10-fail',
+          estimatedTokens: 400,
+          maxOrgRpm: 100,
+          maxOrgTpm: 100_000,
+          maxWorkspaceRpm: 100,
+          idempotencyKey: 'req-fail-1',
+        })
+      ).rejects.toMatchObject({ code: '22023' });
+
       const afterRelease = await serviceQuery<{ request_count: number; reserved_tokens: number }>(
         'worker',
         `SELECT request_count, reserved_tokens
@@ -648,14 +734,33 @@ describe.skipIf(!hasLocalPostgres())(
       expect(afterRelease.rows[0]).toEqual({ request_count: 0, reserved_tokens: 0 });
     });
 
-    it('S11: persistent rate limiting is restricted to service roles with server-enforced bounds', async () => {
+    it('S11: persistent rate limiting enforces 5-allow/6th-deny, IPv4/IPv6, MFA keys, and strict DB fail-closed', async () => {
       await expect(
         appPool.query(`SELECT * FROM public.check_persistent_rate_limit('native-login:1.2.3.4', 5, 60000)`)
       ).rejects.toMatchObject({ code: '42501' });
 
-      const r1 = await checkPersistentRateLimit('admin-login:10.0.0.1', { limit: 2, windowMs: 60_000 });
-      expect(r1.success).toBe(true);
-      expect(r1.remaining).toBe(1);
+      // 5 allowed, 6th denied for IPv4 & MFA bucket format
+      for (let i = 0; i < 5; i++) {
+        const res = await checkPersistentRateLimit(`admin-mfa:10.0.0.1:${ownerA}`, {
+          limit: 5,
+          windowMs: 60_000,
+        });
+        expect(res.success).toBe(true);
+        expect(res.remaining).toBe(4 - i);
+      }
+      const sixth = await checkPersistentRateLimit(`admin-mfa:10.0.0.1:${ownerA}`, {
+        limit: 5,
+        windowMs: 60_000,
+      });
+      expect(sixth.success).toBe(false);
+      expect(sixth.remaining).toBe(0);
+
+      // IPv6 bucket key succeeds
+      const ipv6Res = await checkPersistentRateLimit('native-forgot:2001:db8::1', {
+        limit: 5,
+        windowMs: 60_000,
+      });
+      expect(ipv6Res.success).toBe(true);
 
       // Disallowed arbitrary bucket prefix rejected
       await expect(
@@ -666,6 +771,83 @@ describe.skipIf(!hasLocalPostgres())(
       await expect(
         serviceQuery('auth', `SELECT * FROM public.check_persistent_rate_limit('native-login:10.0.0.1', 500, 60000)`)
       ).rejects.toMatchObject({ code: '22023' });
+
+      // DB failure in strict mode does NOT silently fall back to in-memory
+      const savedAuthUrl = process.env.AUTH_DATABASE_URL;
+      await closePool();
+      delete process.env.AUTH_DATABASE_URL;
+      await expect(
+        checkPersistentRateLimit('native-login:10.0.0.2', { limit: 5, windowMs: 60_000 })
+      ).rejects.toThrow(/AUTH_DATABASE_URL is required/);
+      process.env.AUTH_DATABASE_URL = savedAuthUrl;
+      await closePool();
+    });
+
+    it('Corrections 3, 4 & 7: Meta deauth audit/idempotency, processMetaDataDeletionRequest, and renewal/quota guards', async () => {
+      // processMetaDataDeletionRequest clears compA credentials & onboarding session, preserves compB
+      const delCode = `del_rc_${crypto.randomBytes(6).toString('hex')}`;
+      const outcome = await processMetaDataDeletionRequest({
+        confirmationCode: delCode,
+        metaUserId: 'meta_u_a',
+      });
+      expect(outcome.status).toBe('completed');
+      expect(outcome.deauthorizedConnections).toBe(1);
+      expect(outcome.clearedConfigs).toBe(1);
+      expect(outcome.deletedOnboardingSessions).toBe(1);
+
+      // Repeated deauthorize_meta_user_connections is idempotent (0 updates, no duplicate audit log)
+      const repeatDeauth = await serviceQuery<{ disabled_count: number }>(
+        'webhook',
+        `SELECT public.deauthorize_meta_user_connections('meta_u_a') AS disabled_count`
+      );
+      expect(repeatDeauth.rows[0]?.disabled_count).toBe(0);
+
+      // Verify compB remained untouched
+      const suDb = new Pool({ connectionString: suUrl('bc_m921_fresh') });
+      try {
+        const cfgB = await suDb.query<{ access_token: string; is_active: boolean }>(
+          `SELECT access_token, is_active FROM public.whatsapp_config WHERE account_id = $1`,
+          [compB]
+        );
+        expect(cfgB.rows[0]).toEqual({ access_token: 'enc_tok_b', is_active: true });
+
+        const auditA = await suDb.query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM public.whatsapp_config_audit_logs WHERE account_id = $1 AND action = 'meta_deauthorized'`,
+          [compA]
+        );
+        expect(auditA.rows[0]?.cnt).toBe(1);
+      } finally {
+        await suDb.end();
+      }
+
+      // Correction 7: ordinary user cannot insert already-approved renewal request
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: ownerA }, (c) =>
+          c.query(
+            `INSERT INTO public.company_renewal_requests (account_id, requested_by_user_id, requested_plan, status)
+             VALUES ($1, $2, 'enterprise', 'approved')`,
+            [compA, ownerA]
+          )
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Correction 7: ordinary user cannot tamper with quota reservation amount
+      const qrId = crypto.randomUUID();
+      await withTenantTransaction({ accountId: compA, userId: ownerA }, (c) =>
+        c.query(
+          `INSERT INTO public.company_quota_reservations (id, account_id, resource_key, amount, status, expires_at)
+           VALUES ($1, $2, 'employees', 1, 'reserved', now() + interval '5 minutes')`,
+          [qrId, compA]
+        )
+      );
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: ownerA }, (c) =>
+          c.query(
+            `UPDATE public.company_quota_reservations SET amount = 0 WHERE id = $1`,
+            [qrId]
+          )
+        )
+      ).rejects.toMatchObject({ code: '42501' });
     });
   }
 );

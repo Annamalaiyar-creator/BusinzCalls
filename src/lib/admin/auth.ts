@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import type { PoolClient } from 'pg';
-import { getValidatedAdminPoolSafe } from '@/lib/db/tenant-query';
+import { isMockedPool, getAdminPoolSafe } from '@/lib/db/tenant-query';
+import { validateClientIdentity } from '@/lib/db/pool';
 
 export const ADMIN_SESSION_COOKIE_NAME = 'bc_admin_session';
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -118,19 +119,24 @@ export function verifySignedAdminCookie(cookieValue: string): string | null {
 export async function withPlatformAdminContext<T>(
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  const pool = await getValidatedAdminPoolSafe();
+  const pool = getAdminPoolSafe();
   const client = await pool.connect();
+  let failed = false;
   try {
+    if (!isMockedPool()) {
+      await validateClientIdentity('admin', client);
+    }
     await client.query('BEGIN');
     await client.query(`SELECT set_config('app.platform_admin_context', '1', true)`);
     const res = await fn(client);
     await client.query('COMMIT');
     return res;
   } catch (err) {
+    failed = true;
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
-    client.release();
+    client.release(failed);
   }
 }
 

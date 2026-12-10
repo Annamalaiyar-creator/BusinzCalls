@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { query } from '@/lib/db/pool';
+import { query, withServiceTransaction } from '@/lib/db/pool';
 import { isMockedPool, runServiceQuery, runWithTenantContext } from '@/lib/db/tenant-query';
 import { AiError, type AiUsage } from './types';
 
@@ -13,6 +13,9 @@ export interface ManagedAiRequestParams<T> {
   maxOrgTpm?: number;
   maxWorkspaceRpm?: number;
   maxRetries?: number;
+  enforceQuota?: boolean;
+  waitOnQuota?: boolean;
+  maxQuotaWaitMs?: number;
   fn: () => Promise<T & { usage?: AiUsage | null }>;
 }
 
@@ -112,17 +115,23 @@ export async function reclaimExpiredAiQueueLeases(): Promise<number> {
   }
 }
 
-export async function releasePersistentQuota(reservationId?: string | null): Promise<void> {
-  if (!reservationId || isMockedPool()) return;
-  try {
-    await runServiceQuery(
-      'worker',
-      `SELECT public.release_ai_provider_quota($1::uuid)`,
-      [reservationId]
-    );
-  } catch {
-    // Non-fatal in offline tests
+class QuotaDeniedError extends Error {
+  constructor(
+    public readonly reason: string,
+    public readonly retryAfterMs: number
+  ) {
+    super(reason);
   }
+}
+
+export async function releasePersistentQuota(reservationId?: string | null): Promise<boolean> {
+  if (!reservationId || isMockedPool()) return false;
+  const res = await runServiceQuery<{ released: boolean }>(
+    'worker',
+    `SELECT public.release_ai_provider_quota($1::uuid) AS released`,
+    [reservationId]
+  );
+  return Boolean(res.rows[0]?.released);
 }
 
 export async function tryReservePersistentQuota(params: {
@@ -145,49 +154,55 @@ export async function tryReservePersistentQuota(params: {
   const windowMinute = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
   const wsKey = `ws:${params.accountId}`;
 
-  try {
-    if (!isMockedPool()) {
-      const orgIdemKey = params.idempotencyKey ? `${params.idempotencyKey}:org` : null;
-      const wsIdemKey = params.idempotencyKey ? `${params.idempotencyKey}:ws` : null;
+  if (!isMockedPool()) {
+    const orgIdemKey = params.idempotencyKey ? `${params.idempotencyKey}:org` : null;
+    const wsIdemKey = params.idempotencyKey ? `${params.idempotencyKey}:ws` : null;
+    const msLeft = Math.max(200, 60_000 - (now.getTime() % 60_000));
 
-      const orgRes = await runServiceQuery<{
-        reservation_id: string;
-        request_count: number;
-        reserved_tokens: number;
-      }>(
-        'worker',
-        `SELECT reservation_id, request_count, reserved_tokens
-         FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3, $4::uuid, $5)`,
-        [params.orgQuotaKey, windowMinute, params.estimatedTokens, params.accountId, orgIdemKey]
-      );
-      const orgRow = orgRes.rows[0];
-      if (orgRow && (orgRow.request_count > params.maxOrgRpm || orgRow.reserved_tokens > params.maxOrgTpm)) {
-        await releasePersistentQuota(orgRow.reservation_id);
-        const msLeft = 60_000 - (now.getTime() % 60_000);
-        return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'org_quota_exceeded' };
-      }
+    try {
+      return await withServiceTransaction('worker', async (client) => {
+        const orgRes = await client.query<{
+          reservation_id: string;
+          request_count: number;
+          reserved_tokens: number;
+          window_minute: string;
+        }>(
+          `SELECT reservation_id, request_count, reserved_tokens, window_minute::text
+           FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3, $4::uuid, $5)`,
+          [params.orgQuotaKey, windowMinute, params.estimatedTokens, params.accountId, orgIdemKey]
+        );
+        const orgRow = orgRes.rows[0];
+        if (orgRow && (orgRow.request_count > params.maxOrgRpm || orgRow.reserved_tokens > params.maxOrgTpm)) {
+          throw new QuotaDeniedError('org_quota_exceeded', msLeft);
+        }
 
-      const wsRes = await runServiceQuery<{ reservation_id: string; request_count: number }>(
-        'worker',
-        `SELECT reservation_id, request_count
-         FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3, $4::uuid, $5)`,
-        [wsKey, windowMinute, params.estimatedTokens, params.accountId, wsIdemKey]
-      );
-      const wsRow = wsRes.rows[0];
-      if (wsRow && wsRow.request_count > params.maxWorkspaceRpm) {
-        await releasePersistentQuota(wsRow.reservation_id);
-        await releasePersistentQuota(orgRow?.reservation_id);
-        const msLeft = 60_000 - (now.getTime() % 60_000);
-        return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'workspace_fair_share_exceeded' };
+        const wsRes = await client.query<{ reservation_id: string; request_count: number }>(
+          `SELECT reservation_id, request_count
+           FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3, $4::uuid, $5)`,
+          [wsKey, windowMinute, params.estimatedTokens, params.accountId, wsIdemKey]
+        );
+        const wsRow = wsRes.rows[0];
+        if (wsRow && wsRow.request_count > params.maxWorkspaceRpm) {
+          throw new QuotaDeniedError('workspace_fair_share_exceeded', msLeft);
+        }
+
+        return {
+          allowed: true,
+          reservationId: orgRow?.reservation_id,
+          wsReservationId: wsRow?.reservation_id,
+          windowMinute: orgRow?.window_minute ?? windowMinute,
+        };
+      });
+    } catch (err) {
+      if (err instanceof QuotaDeniedError) {
+        return { allowed: false, retryAfterMs: err.retryAfterMs, reason: err.reason };
       }
-      return {
-        allowed: true,
-        reservationId: orgRow?.reservation_id,
-        wsReservationId: wsRow?.reservation_id,
-        windowMinute,
-      };
+      throw err;
     }
-    // Check & reserve org-level RPM/TPM atomically
+  }
+
+  try {
+    // Offline/mocked unit-test fallback
     const orgRes = await query<{ request_count: number; reserved_tokens: number }>(
       `INSERT INTO public.ai_provider_quota_windows (quota_key, window_minute, request_count, reserved_tokens)
        VALUES ($1, $2, 1, $3)
@@ -203,7 +218,6 @@ export async function tryReservePersistentQuota(params: {
       return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'org_quota_exceeded' };
     }
 
-    // Check & reserve workspace fair-share RPM
     const wsRes = await query<{ request_count: number }>(
       `INSERT INTO public.ai_provider_quota_windows (quota_key, window_minute, request_count, reserved_tokens)
        VALUES ($1, $2, 1, $3)
@@ -219,7 +233,6 @@ export async function tryReservePersistentQuota(params: {
     }
     return { allowed: true };
   } catch {
-    // Degrade gracefully when DB is unavailable (e.g. unit tests)
     return { allowed: true };
   }
 }
@@ -231,28 +244,33 @@ export async function reconcileActualTokenUsage(params: {
   idempotencyKey?: string;
   windowMinute?: string;
   reservationId?: string;
+  accountId?: string;
 }): Promise<boolean> {
+  if (!isMockedPool()) {
+    if (!params.reservationId || !params.windowMinute) {
+      throw new Error('reservationId and windowMinute are required for persistent quota reconciliation.');
+    }
+    const idempotencyKey = params.idempotencyKey ?? `reconcile:${params.reservationId}`;
+    const res = await runServiceQuery<{ reconciled: boolean }>(
+      'worker',
+      `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5::uuid, $6::uuid) AS reconciled`,
+      [
+        params.orgQuotaKey,
+        params.windowMinute,
+        params.actualTokens,
+        idempotencyKey,
+        params.reservationId,
+        params.accountId ?? null,
+      ]
+    );
+    return Boolean(res.rows[0]?.reconciled);
+  }
+
   const windowMinute =
     params.windowMinute ??
     new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
   const delta = params.actualTokens - params.estimatedTokens;
-  const idempotencyKey = params.idempotencyKey ?? crypto.randomUUID();
   try {
-    if (!isMockedPool()) {
-      const res = await runServiceQuery<{ reconciled: boolean }>(
-        'worker',
-        `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5, $6::uuid) AS reconciled`,
-        [
-          params.orgQuotaKey,
-          windowMinute,
-          params.actualTokens,
-          delta,
-          idempotencyKey,
-          params.reservationId ?? null,
-        ]
-      );
-      return Boolean(res.rows[0]?.reconciled);
-    }
     await query(
       `UPDATE public.ai_provider_quota_windows
        SET actual_tokens = actual_tokens + $3,
@@ -261,14 +279,7 @@ export async function reconcileActualTokenUsage(params: {
       [params.orgQuotaKey, windowMinute, params.actualTokens, delta]
     );
     return true;
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err as { code?: string }).code === '22023'
-    ) {
-      throw err;
-    }
-    // Non-fatal in offline unit tests
+  } catch {
     return false;
   }
 }
@@ -338,6 +349,7 @@ export async function executeManagedAiRequest<T>(
   const maxOrgTpm = params.maxOrgTpm ?? (Number(process.env.AI_PROVIDER_MAX_TPM) || DEFAULT_ORG_TPM);
   const maxWsRpm = params.maxWorkspaceRpm ?? (Number(process.env.AI_WORKSPACE_MAX_RPM) || DEFAULT_WORKSPACE_RPM);
 
+  const enforceQuota = Boolean(params.accountId && (!process.env.VITEST || params.enforceQuota));
   const stableKey = params.idempotencyKey ?? crypto.randomUUID();
   let reservation:
     | {
@@ -350,7 +362,7 @@ export async function executeManagedAiRequest<T>(
       }
     | undefined;
 
-  if (params.accountId && !process.env.VITEST) {
+  if (enforceQuota && params.accountId) {
     reservation = await tryReservePersistentQuota({
       accountId: params.accountId,
       orgQuotaKey: orgKey,
@@ -360,8 +372,30 @@ export async function executeManagedAiRequest<T>(
       maxWorkspaceRpm: maxWsRpm,
       idempotencyKey: stableKey,
     });
-    if (!reservation.allowed && reservation.retryAfterMs && reservation.retryAfterMs <= 15_000) {
-      await new Promise((r) => setTimeout(r, reservation!.retryAfterMs));
+    if (!reservation.allowed) {
+      const maxWait = params.maxQuotaWaitMs ?? 15_000;
+      if (params.waitOnQuota !== false && reservation.retryAfterMs && reservation.retryAfterMs <= maxWait) {
+        await new Promise((r) => setTimeout(r, reservation!.retryAfterMs));
+        reservation = await tryReservePersistentQuota({
+          accountId: params.accountId,
+          orgQuotaKey: orgKey,
+          estimatedTokens: est,
+          maxOrgRpm,
+          maxOrgTpm,
+          maxWorkspaceRpm: maxWsRpm,
+          idempotencyKey: `${stableKey}:retry`,
+        });
+      }
+      if (!reservation.allowed) {
+        throw new AiError(
+          `AI quota denied (${reservation.reason ?? 'limit_exceeded'})`,
+          {
+            code: 'rate_limited',
+            status: 429,
+            retryAfterMs: reservation.retryAfterMs ?? 1000,
+          }
+        );
+      }
     }
   }
 
@@ -369,27 +403,41 @@ export async function executeManagedAiRequest<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const res = await params.fn();
-      if (params.accountId && !process.env.VITEST && res.usage?.totalTokens) {
-        await reconcileActualTokenUsage({
-          orgQuotaKey: orgKey,
-          estimatedTokens: est,
-          actualTokens: res.usage.totalTokens,
-          idempotencyKey: `${stableKey}:reconcile`,
-          windowMinute: reservation?.windowMinute,
-          reservationId: reservation?.reservationId,
-        }).catch(() => {});
-      } else if (params.accountId && !process.env.VITEST && reservation?.reservationId) {
-        await releasePersistentQuota(reservation.reservationId);
-        await releasePersistentQuota(reservation.wsReservationId);
+      if (enforceQuota && params.accountId) {
+        if (res.usage?.totalTokens !== undefined && res.usage?.totalTokens !== null) {
+          await reconcileActualTokenUsage({
+            orgQuotaKey: orgKey,
+            estimatedTokens: est,
+            actualTokens: res.usage.totalTokens,
+            idempotencyKey: `${stableKey}:reconcile:org`,
+            windowMinute: reservation?.windowMinute,
+            reservationId: reservation?.reservationId,
+            accountId: params.accountId,
+          });
+          if (reservation?.wsReservationId) {
+            await reconcileActualTokenUsage({
+              orgQuotaKey: `ws:${params.accountId}`,
+              estimatedTokens: est,
+              actualTokens: res.usage.totalTokens,
+              idempotencyKey: `${stableKey}:reconcile:ws`,
+              windowMinute: reservation?.windowMinute,
+              reservationId: reservation.wsReservationId,
+              accountId: params.accountId,
+            });
+          }
+        } else if (reservation?.reservationId) {
+          await releasePersistentQuota(reservation.reservationId);
+          await releasePersistentQuota(reservation.wsReservationId);
+        }
       }
       return res;
     } catch (err) {
       lastErr = err;
       const isRateLimited = err instanceof AiError && err.code === 'rate_limited';
       if (!isRateLimited || attempt === maxRetries) {
-        if (reservation?.reservationId) {
-          await releasePersistentQuota(reservation.reservationId);
-          await releasePersistentQuota(reservation.wsReservationId);
+        if (enforceQuota && reservation?.reservationId) {
+          await releasePersistentQuota(reservation.reservationId).catch(() => {});
+          await releasePersistentQuota(reservation.wsReservationId).catch(() => {});
         }
         throw err;
       }

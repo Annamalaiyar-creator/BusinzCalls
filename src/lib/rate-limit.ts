@@ -122,14 +122,22 @@ export async function checkPersistentRateLimit(
       [key, options.limit, options.windowMs]
     );
     const row = res.rows[0];
-    if (!row) return checkRateLimit(key, options);
+    if (!row) {
+      if (process.env.REQUIRE_SEPARATE_DB_ROLES === 'true' || process.env.NODE_ENV === 'production') {
+        throw new Error('Persistent rate limit returned empty result.');
+      }
+      return checkRateLimit(key, options);
+    }
     return {
       success: Boolean(row.allowed),
       remaining: Number(row.remaining ?? 0),
       reset: Number(row.reset_epoch_ms ?? Date.now() + options.windowMs),
       limit: options.limit,
     };
-  } catch {
+  } catch (err) {
+    if (process.env.REQUIRE_SEPARATE_DB_ROLES === 'true' || process.env.NODE_ENV === 'production') {
+      throw err;
+    }
     return checkRateLimit(key, options);
   }
 }
