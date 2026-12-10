@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { query } from '@/lib/db/pool';
-import { isMockedPool, runWithTenantContext } from '@/lib/db/tenant-query';
+import { isMockedPool, runServiceQuery, runWithTenantContext } from '@/lib/db/tenant-query';
 import { AiError, type AiUsage } from './types';
 
 export interface ManagedAiRequestParams<T> {
@@ -87,7 +87,8 @@ export async function processAiQueueBatch(
 export async function reclaimExpiredAiQueueLeases(): Promise<number> {
   try {
     if (!isMockedPool()) {
-      const res = await query<{ cnt: number }>(
+      const res = await runServiceQuery<{ cnt: number }>(
+        'worker',
         `SELECT public.reclaim_expired_ai_queue_leases() AS cnt`
       );
       return Number(res.rows[0]?.cnt ?? 0);
@@ -124,6 +125,27 @@ export async function tryReservePersistentQuota(params: {
   const wsKey = `ws:${params.accountId}`;
 
   try {
+    if (!isMockedPool()) {
+      const orgRes = await query<{ request_count: number; reserved_tokens: number }>(
+        `SELECT request_count, reserved_tokens FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3)`,
+        [params.orgQuotaKey, windowMinute, params.estimatedTokens]
+      );
+      const orgRow = orgRes.rows[0];
+      if (orgRow && (orgRow.request_count > params.maxOrgRpm || orgRow.reserved_tokens > params.maxOrgTpm)) {
+        const msLeft = 60_000 - (now.getTime() % 60_000);
+        return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'org_quota_exceeded' };
+      }
+
+      const wsRes = await query<{ request_count: number }>(
+        `SELECT request_count FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3)`,
+        [wsKey, windowMinute, params.estimatedTokens]
+      );
+      if (wsRes.rows[0] && wsRes.rows[0].request_count > params.maxWorkspaceRpm) {
+        const msLeft = 60_000 - (now.getTime() % 60_000);
+        return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'workspace_fair_share_exceeded' };
+      }
+      return { allowed: true };
+    }
     // Check & reserve org-level RPM/TPM atomically
     const orgRes = await query<{ request_count: number; reserved_tokens: number }>(
       `INSERT INTO public.ai_provider_quota_windows (quota_key, window_minute, request_count, reserved_tokens)
@@ -169,6 +191,13 @@ export async function reconcileActualTokenUsage(params: {
   const windowMinute = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
   const delta = params.actualTokens - params.estimatedTokens;
   try {
+    if (!isMockedPool()) {
+      await query(
+        `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4)`,
+        [params.orgQuotaKey, windowMinute, params.actualTokens, delta]
+      );
+      return;
+    }
     await query(
       `UPDATE public.ai_provider_quota_windows
        SET actual_tokens = actual_tokens + $3,
@@ -183,9 +212,9 @@ export async function reconcileActualTokenUsage(params: {
 
 export async function claimNextQueuedAiJob(workerId: string): Promise<{ id: string; account_id: string } | null> {
   try {
-    const res = await query<{ id: string; account_id: string }>(
-      isMockedPool()
-        ? `WITH next_job AS (
+    const res = isMockedPool()
+      ? await query<{ id: string; account_id: string }>(
+          `WITH next_job AS (
              SELECT id FROM public.ai_request_queue
              WHERE status = 'queued' AND expires_at > NOW()
              ORDER BY created_at ASC
@@ -200,10 +229,14 @@ export async function claimNextQueuedAiJob(workerId: string): Promise<{ id: stri
                updated_at = NOW()
            FROM next_job
            WHERE q.id = next_job.id
-           RETURNING q.id, q.account_id`
-        : `SELECT id, account_id FROM public.claim_next_queued_ai_job($1, 30)`,
-      [workerId]
-    );
+           RETURNING q.id, q.account_id`,
+          [workerId]
+        )
+      : await runServiceQuery<{ id: string; account_id: string }>(
+          'worker',
+          `SELECT id, account_id FROM public.claim_next_queued_ai_job($1, 30)`,
+          [workerId]
+        );
     return res.rows[0] ?? null;
   } catch {
     return null;

@@ -68,6 +68,8 @@ describe('Phase M2 — Super Admin Company Management, Owner Onboarding & Multi-
     });
     await basePool.query(`CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE ROLE businzcalls_app LOGIN PASSWORD 'app' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE DATABASE ${dbName} OWNER businzcalls_migrator`);
     await basePool.end();
 
@@ -89,9 +91,13 @@ describe('Phase M2 — Super Admin Company Management, Owner Onboarding & Multi-
       connectionString: appUrl,
     });
     process.env.DATABASE_URL = appUrl;
+    process.env.ADMIN_DATABASE_URL = `postgresql://businzcalls_admin:adm@127.0.0.1:${port}/${dbName}`;
+    process.env.AUTH_DATABASE_URL = `postgresql://businzcalls_auth:auth@127.0.0.1:${port}/${dbName}`;
   }, 30000);
 
   afterAll(async () => {
+    delete process.env.ADMIN_DATABASE_URL;
+    delete process.env.AUTH_DATABASE_URL;
     await h.pool?.end().catch(() => {});
     await adminPool?.end().catch(() => {});
     if (pgDir) {

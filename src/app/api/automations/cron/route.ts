@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db/pool';
-import { isMockedPool, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
+import { isMockedPool, runServiceQuery, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import {
   claimPendingExecution,
   expireAwaitingReplies,
@@ -31,14 +31,17 @@ export async function GET(request: Request) {
 
   let due: Array<Record<string, unknown>>;
   try {
-    const res = await query<Record<string, unknown>>(
-      isMockedPool()
-        ? `SELECT * FROM public.automation_pending_executions
+    const res = isMockedPool()
+      ? await query<Record<string, unknown>>(
+          `SELECT * FROM public.automation_pending_executions
            WHERE status = 'pending' AND run_at <= now()
            ORDER BY run_at ASC
            LIMIT 50`
-        : `SELECT * FROM public.list_due_automation_executions(50)`
-    );
+        )
+      : await runServiceQuery<Record<string, unknown>>(
+          'worker',
+          `SELECT * FROM public.list_due_automation_executions(50)`
+        );
     due = res.rows;
   } catch (error) {
     return NextResponse.json(

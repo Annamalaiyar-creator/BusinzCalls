@@ -55,6 +55,8 @@ export async function runNativeMigrations(options?: {
   let user = '';
 
   try {
+    await pool.query('SELECT pg_advisory_lock(728391045)');
+
     const idRes = await pool.query<{ db: string; usr: string }>(
       'SELECT current_database() AS db, current_user AS usr'
     );
@@ -106,6 +108,7 @@ export async function runNativeMigrations(options?: {
       }
     }
   } finally {
+    await pool.query('SELECT pg_advisory_unlock(728391045)').catch(() => {});
     await pool.end();
   }
 

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db/pool';
-import { isMockedPool, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
+import { isMockedPool, runServiceQuery, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { checkRunTimeout, markRunTimedOut } from '@/lib/flows/timeout';
 
 const TIMEOUT_SWEEP_PAGE_SIZE = 500;
@@ -35,9 +35,9 @@ export async function GET(request: Request) {
   for (let page = 0; page < TIMEOUT_SWEEP_MAX_PAGES; page += 1) {
     let rows: TimedOutRunRow[];
     try {
-      const res = await query<TimedOutRunRow>(
-        isMockedPool()
-          ? `SELECT r.id, r.last_advanced_at::text AS last_advanced_at, f.fallback_policy
+      const res = isMockedPool()
+        ? await query<TimedOutRunRow>(
+            `SELECT r.id, r.last_advanced_at::text AS last_advanced_at, f.fallback_policy
              FROM public.flow_runs r
              INNER JOIN public.flows f ON f.id = r.flow_id
              WHERE r.status = 'active'
@@ -45,11 +45,15 @@ export async function GET(request: Request) {
                  COALESCE((f.fallback_policy->>'on_timeout_hours')::numeric, 24) * interval '1 hour'
                )
              ORDER BY r.last_advanced_at ASC
-             LIMIT $2`
-          : `SELECT id, account_id, last_advanced_at, fallback_policy
+             LIMIT $2`,
+            [now.toISOString(), TIMEOUT_SWEEP_PAGE_SIZE]
+          )
+        : await runServiceQuery<TimedOutRunRow & Record<string, unknown>>(
+            'worker',
+            `SELECT id, account_id, last_advanced_at, fallback_policy
              FROM public.list_timed_out_flow_runs($1::timestamptz, $2)`,
-        [now.toISOString(), TIMEOUT_SWEEP_PAGE_SIZE]
-      );
+            [now.toISOString(), TIMEOUT_SWEEP_PAGE_SIZE]
+          );
       rows = res.rows;
     } catch (error) {
       console.error('[flows-cron] timed-out run scan failed:', error);

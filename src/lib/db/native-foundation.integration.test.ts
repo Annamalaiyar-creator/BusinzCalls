@@ -65,6 +65,9 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step A Integration', () 
     await basePool.query(
       "CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_test_pw' NOSUPERUSER NOBYPASSRLS;"
     );
+    await basePool.query(
+      "CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_test_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
     await basePool.query('GRANT ALL PRIVILEGES ON DATABASE businzcalls TO businzcalls_app;');
     await basePool.end();
 
@@ -82,10 +85,12 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step A Integration', () 
     await migPool.end();
 
     process.env.DATABASE_URL = appUrl;
+    process.env.AUTH_DATABASE_URL = `postgresql://businzcalls_auth:auth_test_pw@127.0.0.1:${port}/businzcalls`;
     process.env.AUTH_SESSION_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
   }, 30_000);
 
   afterAll(async () => {
+    delete process.env.AUTH_DATABASE_URL;
     await closePool();
     if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = prevDbUrl;
@@ -116,18 +121,20 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step A Integration', () 
     const hashA = await hashPassword('AlphaPass123!');
     const hashB = await hashPassword('BetaPass123!');
 
+    const setupPool = new Pool({ connectionString: adminUrl });
     const signupA = (
-      await query<{ user_id: string; account_id: string }>(
+      await setupPool.query<{ user_id: string; account_id: string }>(
         `SELECT * FROM public.create_workspace_signup($1, $2, 'Alice', 'Company A')`,
         ['alice@companya.com', hashA]
       )
     ).rows[0];
     const signupB = (
-      await query<{ user_id: string; account_id: string }>(
+      await setupPool.query<{ user_id: string; account_id: string }>(
         `SELECT * FROM public.create_workspace_signup($1, $2, 'Bob', 'Company B')`,
         ['bob@companyb.com', hashB]
       )
     ).rows[0];
+    await setupPool.end();
     const accA = signupA.account_id;
     const accB = signupB.account_id;
     const userA = signupA.user_id;

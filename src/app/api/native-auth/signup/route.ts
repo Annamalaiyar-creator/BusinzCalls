@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import { hashPassword } from '@/lib/auth/password';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
@@ -51,7 +51,8 @@ export async function POST(request: Request) {
   let userId: string;
   let accountId: string;
   try {
-    const res = await query<{ user_id: string; account_id: string }>(
+    const res = await runServiceQuery<{ user_id: string; account_id: string }>(
+      'auth',
       `SELECT * FROM public.create_workspace_signup($1, $2, $3, $4)`,
       [email, passwordHash, fullName, companyName]
     );

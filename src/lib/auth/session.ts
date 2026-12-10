@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDb, query, schema } from '@/lib/db';
-import { withTenantTransaction } from '@/lib/db/pool';
-import { isMockedPool } from '@/lib/db/tenant-query';
+import { withServiceTransaction } from '@/lib/db/pool';
+import { isMockedPool, runServiceQuery } from '@/lib/db/tenant-query';
 
 export const SESSION_COOKIE_NAME = 'bc_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -87,8 +87,8 @@ export async function createNativeSession(params: {
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
 
-  const insertedId = await withTenantTransaction(
-    { accountId: params.accountId, userId: params.userId },
+  const insertedId = await withServiceTransaction(
+    'auth',
     async (client) => {
       const res = await client.query<{ id: string }>(
         `INSERT INTO public.user_sessions (user_id, account_id, token_hash, ip_address, user_agent, expires_at)
@@ -104,7 +104,8 @@ export async function createNativeSession(params: {
         ]
       );
       return res.rows[0].id;
-    }
+    },
+    { accountId: params.accountId, userId: params.userId }
   );
 
   return {
@@ -165,14 +166,14 @@ export async function getActiveNativeSession(
          LIMIT 1`,
         [tokenHash]
       )
-    : await query<{
+    : await runServiceQuery<{
         session_id: string;
         user_id: string;
         email: string;
         account_id: string;
         account_role: string;
         full_name: string | null;
-      }>(`SELECT * FROM public.lookup_active_native_session($1)`, [tokenHash]);
+      }>('auth', `SELECT * FROM public.lookup_active_native_session($1)`, [tokenHash]);
 
   const row = res.rows[0];
   if (!row) return null;
@@ -217,14 +218,17 @@ export async function revokeNativeSession(
       .returning({ id: schema.userSessions.id });
     return updated.length > 0;
   }
-  const updated = await withTenantTransaction({ accountId: '', userId }, (client) =>
-    client.query<{ id: string }>(
-      `UPDATE public.user_sessions
-       SET revoked_at = now()
-       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-       RETURNING id`,
-      [sessionId, userId]
-    )
+  const updated = await withServiceTransaction(
+    'auth',
+    (client) =>
+      client.query<{ id: string }>(
+        `UPDATE public.user_sessions
+         SET revoked_at = now()
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+         RETURNING id`,
+        [sessionId, userId]
+      ),
+    { accountId: '', userId }
   );
   return updated.rows.length > 0;
 }
@@ -243,13 +247,16 @@ export async function revokeAllUserSessions(userId: string): Promise<void> {
       );
     return;
   }
-  await withTenantTransaction({ accountId: '', userId }, (client) =>
-    client.query(
-      `UPDATE public.user_sessions
-       SET revoked_at = now()
-       WHERE user_id = $1 AND revoked_at IS NULL`,
-      [userId]
-    )
+  await withServiceTransaction(
+    'auth',
+    (client) =>
+      client.query(
+        `UPDATE public.user_sessions
+         SET revoked_at = now()
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId]
+      ),
+    { accountId: '', userId }
   );
 }
 
@@ -262,7 +269,8 @@ export async function createPasswordReset(email: string): Promise<{
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + RESET_TTL_MS);
 
-  const res = await query<{ created: boolean }>(
+  const res = await runServiceQuery<{ created: boolean }>(
+    'auth',
     `SELECT public.create_password_reset_token($1, $2, $3::timestamptz) AS created`,
     [normalized, tokenHash, expiresAt.toISOString()]
   );
@@ -276,7 +284,8 @@ export async function consumePasswordReset(
   newPasswordHash: string
 ): Promise<boolean> {
   const tokenHash = hashToken(rawToken);
-  const res = await query<{ user_id: string | null }>(
+  const res = await runServiceQuery<{ user_id: string | null }>(
+    'auth',
     `SELECT public.consume_password_reset_token($1, $2) AS user_id`,
     [tokenHash, newPasswordHash]
   );

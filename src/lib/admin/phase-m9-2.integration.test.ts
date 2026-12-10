@@ -60,6 +60,10 @@ describe.skipIf(!hasLocalPostgres())(
     let superPool: Pool;
     let appPool: Pool;
     const origDbUrl = process.env.DATABASE_URL;
+    const origAdminUrl = process.env.ADMIN_DATABASE_URL;
+    const origAuthUrl = process.env.AUTH_DATABASE_URL;
+    const origWorkerUrl = process.env.WORKER_DATABASE_URL;
+    const origWebhookUrl = process.env.WEBHOOK_DATABASE_URL;
     const origAuthSecret = process.env.AUTH_SESSION_SECRET;
     const origEncKey = process.env.ENCRYPTION_KEY;
 
@@ -111,7 +115,19 @@ describe.skipIf(!hasLocalPostgres())(
         `CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
       );
       await superPool.query(
-        `CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+        `CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;`
+      );
+      await superPool.query(
+        `CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;`
+      );
+      await superPool.query(
+        `CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;`
+      );
+      await superPool.query(
+        `CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;`
+      );
+      await superPool.query(
+        `CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;`
       );
       await superPool.query(`CREATE DATABASE bc_m92_test OWNER businzcalls_migrator;`);
 
@@ -148,7 +164,9 @@ describe.skipIf(!hasLocalPostgres())(
                 '_native_migrations',
                 'auth_rate_limits',
                 'password_reset_tokens',
-                'meta_data_deletion_requests'
+                'meta_data_deletion_requests',
+                'users',
+                'ai_provider_quota_windows'
               )
           LOOP
             EXECUTE format(
@@ -160,26 +178,19 @@ describe.skipIf(!hasLocalPostgres())(
         $$;
       `);
       await adminDb.query(
+        `GRANT SELECT (id, email, created_at, updated_at) ON TABLE public.users TO businzcalls_app;`
+      );
+      await adminDb.query(
         `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO businzcalls_app;`
       );
       await adminDb.query(`
         GRANT EXECUTE ON FUNCTION
           public.current_account_id(),
           public.current_user_id(),
+          public.is_trusted_platform_admin(),
           public.check_persistent_rate_limit(TEXT, INTEGER, INTEGER),
-          public.create_password_reset_token(TEXT, TEXT, TIMESTAMPTZ),
-          public.consume_password_reset_token(TEXT, TEXT),
-          public.lookup_active_native_session(TEXT),
-          public.lookup_user_for_login(TEXT),
-          public.create_workspace_signup(TEXT, TEXT, TEXT, TEXT),
-          public.lookup_api_key_by_hash(TEXT),
-          public.lookup_whatsapp_verify_tokens(),
-          public.upgrade_whatsapp_verify_token(UUID, TEXT),
-          public.resolve_account_for_phone_number(TEXT),
-          public.list_due_automation_executions(INTEGER),
-          public.list_timed_out_flow_runs(TIMESTAMPTZ, INTEGER),
-          public.claim_next_queued_ai_job(TEXT, INTEGER),
-          public.reclaim_expired_ai_queue_leases()
+          public.reserve_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER),
+          public.reconcile_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER, INTEGER)
         TO businzcalls_app;
       `);
 
@@ -270,6 +281,10 @@ describe.skipIf(!hasLocalPostgres())(
       const appUrl = `postgresql://businzcalls_app:app_pw@127.0.0.1:${port}/bc_m92_test`;
       appPool = new Pool({ connectionString: appUrl });
       process.env.DATABASE_URL = appUrl;
+      process.env.ADMIN_DATABASE_URL = `postgresql://businzcalls_admin:adm_pw@127.0.0.1:${port}/bc_m92_test`;
+      process.env.AUTH_DATABASE_URL = `postgresql://businzcalls_auth:auth_pw@127.0.0.1:${port}/bc_m92_test`;
+      process.env.WORKER_DATABASE_URL = `postgresql://businzcalls_worker:wrk_pw@127.0.0.1:${port}/bc_m92_test`;
+      process.env.WEBHOOK_DATABASE_URL = `postgresql://businzcalls_webhook:whk_pw@127.0.0.1:${port}/bc_m92_test`;
       process.env.AUTH_SESSION_SECRET = 'm92_test_auth_session_secret_0123456789abcdef';
       process.env.ENCRYPTION_KEY =
         '1111111111111111111111111111111111111111111111111111111111111111';
@@ -279,6 +294,14 @@ describe.skipIf(!hasLocalPostgres())(
       await closePool().catch(() => {});
       if (origDbUrl !== undefined) process.env.DATABASE_URL = origDbUrl;
       else delete process.env.DATABASE_URL;
+      if (origAdminUrl !== undefined) process.env.ADMIN_DATABASE_URL = origAdminUrl;
+      else delete process.env.ADMIN_DATABASE_URL;
+      if (origAuthUrl !== undefined) process.env.AUTH_DATABASE_URL = origAuthUrl;
+      else delete process.env.AUTH_DATABASE_URL;
+      if (origWorkerUrl !== undefined) process.env.WORKER_DATABASE_URL = origWorkerUrl;
+      else delete process.env.WORKER_DATABASE_URL;
+      if (origWebhookUrl !== undefined) process.env.WEBHOOK_DATABASE_URL = origWebhookUrl;
+      else delete process.env.WEBHOOK_DATABASE_URL;
       if (origAuthSecret !== undefined) process.env.AUTH_SESSION_SECRET = origAuthSecret;
       else delete process.env.AUTH_SESSION_SECRET;
       if (origEncKey !== undefined) process.env.ENCRYPTION_KEY = origEncKey;
@@ -330,7 +353,6 @@ describe.skipIf(!hasLocalPostgres())(
     it('missing tenant context fails closed across tenant and core tables under businzcalls_app', async () => {
       const tables = [
         'accounts',
-        'users',
         'profiles',
         'contacts',
         'conversations',
@@ -339,7 +361,6 @@ describe.skipIf(!hasLocalPostgres())(
         'whatsapp_config',
         'ai_configs',
         'ai_request_queue',
-        'ai_provider_quota_windows',
         'api_keys',
         'account_invitations',
         'user_sessions',
@@ -354,6 +375,15 @@ describe.skipIf(!hasLocalPostgres())(
         const res = await appPool.query(`SELECT COUNT(*)::int AS cnt FROM public.${tbl}`);
         expect(res.rows[0].cnt).toBe(0);
       }
+      // users only exposes non-sensitive columns; password_hash and ai_provider_quota_windows are denied
+      const userSafe = await appPool.query(`SELECT COUNT(*)::int AS cnt FROM public.users`);
+      expect(userSafe.rows[0].cnt).toBe(0);
+      await expect(
+        appPool.query(`SELECT password_hash FROM public.users LIMIT 1`)
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        appPool.query(`SELECT * FROM public.ai_provider_quota_windows LIMIT 1`)
+      ).rejects.toThrow(/permission denied/i);
 
       await expect(
         appPool.query(
@@ -509,19 +539,75 @@ describe.skipIf(!hasLocalPostgres())(
       ).rejects.toThrow();
     });
 
-    it('auth, password reset, API keys, webhooks, and AI queue workers function under businzcalls_app', async () => {
-      // Signup + login lookup + session lifecycle
-      const signupRes = await query<{ user_id: string; account_id: string }>(
+    it('auth, password reset, API keys, webhooks, and AI queue workers function via dedicated service roles while denied to businzcalls_app', async () => {
+      // businzcalls_app is DENIED privileged cross-tenant SECURITY DEFINER functions & context spoofing
+      await expect(
+        appPool.query(`SELECT * FROM public.lookup_whatsapp_verify_tokens()`)
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        appPool.query(`SELECT * FROM public.lookup_user_for_login('a@m92.local')`)
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        appPool.query(`SELECT * FROM public.list_due_automation_executions(10)`)
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, async (c) => {
+          await c.query(`SELECT set_config('app.platform_admin_context', '1', true)`);
+          const r = await c.query(`SELECT id FROM public.accounts`);
+          return r.rows;
+        })
+      ).resolves.toHaveLength(1); // Only compA, NOT compB or compC!
+
+      // Non-admin employee (userMulti on compB where role='agent') cannot elevate role on profiles/memberships
+      await expect(
+        withTenantTransaction({ accountId: compB, userId: userMulti }, (c) =>
+          c.query(
+            `UPDATE public.account_memberships SET role = 'owner' WHERE user_id = $1 AND account_id = $2`,
+            [userMulti, compB]
+          )
+        )
+      ).rejects.toThrow(/Administrator privileges required/i);
+
+      // Pipeline deletion cascades cleanly to deals (deals_pipeline_account_fk ON DELETE CASCADE)
+      await withTenantTransaction({ accountId: compA, userId: userA }, async (c) => {
+        const pRes = await c.query<{ id: string }>(
+          `INSERT INTO public.pipelines (account_id, user_id, name) VALUES ($1, $2, 'Del Pipe') RETURNING id`,
+          [compA, userA]
+        );
+        const pId = pRes.rows[0].id;
+        const stRes = await c.query<{ id: string }>(
+          `INSERT INTO public.pipeline_stages (pipeline_id, name, position) VALUES ($1, 'Lead', 0) RETURNING id`,
+          [pId]
+        );
+        await c.query(
+          `INSERT INTO public.deals (account_id, user_id, pipeline_id, stage_id, title) VALUES ($1, $2, $3, $4, 'Del Deal')`,
+          [compA, userA, pId, stRes.rows[0].id]
+        );
+        await c.query(`DELETE FROM public.pipelines WHERE id = $1`, [pId]);
+        const left = await c.query(`SELECT id FROM public.deals WHERE pipeline_id = $1`, [pId]);
+        expect(left.rows).toHaveLength(0);
+      });
+
+      // Shared AI quota works via SECURITY DEFINER functions for businzcalls_app
+      const qRes = await query<{ request_count: number }>(
+        `SELECT request_count FROM public.reserve_ai_provider_quota('groq:m92', now(), 100)`
+      );
+      expect(qRes.rows[0]?.request_count).toBe(1);
+
+      // Signup + login lookup + session lifecycle via AUTH_DATABASE_URL (businzcalls_auth)
+      const authPool = new Pool({ connectionString: process.env.AUTH_DATABASE_URL });
+      const signupRes = await authPool.query<{ user_id: string; account_id: string }>(
         `SELECT * FROM public.create_workspace_signup($1, $2, $3, $4)`,
         ['newco@m92.local', 'scrypt_hash_val', 'New Owner', 'New Co M92']
       );
       expect(signupRes.rows[0]?.user_id).toBeTruthy();
 
-      const loginRes = await query<{ id: string; account_id: string }>(
+      const loginRes = await authPool.query<{ id: string; account_id: string }>(
         `SELECT id, account_id FROM public.lookup_user_for_login($1)`,
         ['newco@m92.local']
       );
       expect(loginRes.rows[0]?.id).toBe(signupRes.rows[0].user_id);
+      await authPool.end();
 
       const sess = await createNativeSession({
         userId: signupRes.rows[0].user_id,
@@ -550,17 +636,19 @@ describe.skipIf(!hasLocalPostgres())(
       const foundKey = await findActiveKeyByHash(rawKeyHash);
       expect(foundKey?.account_id).toBe(compA);
 
-      // Webhook helpers
-      const tokens = await query<{ id: string }>(
+      // Webhook helpers via WEBHOOK_DATABASE_URL (businzcalls_webhook)
+      const webhookPool = new Pool({ connectionString: process.env.WEBHOOK_DATABASE_URL });
+      const tokens = await webhookPool.query<{ id: string }>(
         `SELECT id FROM public.lookup_whatsapp_verify_tokens()`
       );
       expect(tokens.rows.length).toBeGreaterThanOrEqual(2);
-      const resolvedAcct = await query<{ account_id: string }>(
+      const resolvedAcct = await webhookPool.query<{ account_id: string }>(
         `SELECT account_id FROM public.resolve_account_for_phone_number('pn_a_92')`
       );
       expect(resolvedAcct.rows[0]?.account_id).toBe(compA);
+      await webhookPool.end();
 
-      // AI queue worker helpers
+      // AI queue worker helpers via WORKER_DATABASE_URL (businzcalls_worker)
       await withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
         c.query(
           `INSERT INTO public.ai_request_queue (account_id, provider, org_quota_key, status)

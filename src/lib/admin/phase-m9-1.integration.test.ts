@@ -90,6 +90,12 @@ describe.skipIf(!hasLocalPostgres())('Phase M9.1 Auth, Onboarding, MFA & Company
     await superPool.query(
       `CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
     );
+    await superPool.query(
+      `CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
     await superPool.query(`CREATE DATABASE bc_m91_test OWNER businzcalls_migrator;`);
 
     const migPool = new Pool({
@@ -158,11 +164,15 @@ describe.skipIf(!hasLocalPostgres())('Phase M9.1 Auth, Onboarding, MFA & Company
     const appUrl = `postgresql://businzcalls_app:app_pw@127.0.0.1:${port}/bc_m91_test`;
     appPool = new Pool({ connectionString: appUrl });
     process.env.DATABASE_URL = appUrl;
+    process.env.ADMIN_DATABASE_URL = `postgresql://businzcalls_admin:adm_pw@127.0.0.1:${port}/bc_m91_test`;
+    process.env.AUTH_DATABASE_URL = `postgresql://businzcalls_auth:auth_pw@127.0.0.1:${port}/bc_m91_test`;
     process.env.ENCRYPTION_KEY =
       '1111111111111111111111111111111111111111111111111111111111111111';
   }, 60_000);
 
   afterAll(async () => {
+    delete process.env.ADMIN_DATABASE_URL;
+    delete process.env.AUTH_DATABASE_URL;
     await closePool().catch(() => {});
     if (origDbUrl !== undefined) process.env.DATABASE_URL = origDbUrl;
     else delete process.env.DATABASE_URL;

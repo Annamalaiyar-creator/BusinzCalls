@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { hashInviteToken } from '@/lib/auth/invitations';
-import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import {
   checkRateLimit,
   getClientIp,
@@ -26,7 +26,7 @@ export async function GET(
   }
 
   try {
-    const { rows } = await query<{
+    const { rows } = await runServiceQuery<{
       role: string;
       expires_at: string;
       accepted_at: string | null;
@@ -36,6 +36,7 @@ export async function GET(
       invitee_email?: string | null;
       invitee_name?: string | null;
     }>(
+      'auth',
       `SELECT role, expires_at::text AS expires_at,
               accepted_at::text AS accepted_at,
               redeemed_at::text AS redeemed_at,

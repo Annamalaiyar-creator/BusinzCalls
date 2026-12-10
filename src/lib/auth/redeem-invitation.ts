@@ -1,4 +1,4 @@
-import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 
 export interface RedeemResult {
   status: number;
@@ -48,7 +48,8 @@ export async function redeemInvitationForNewUser(params: {
   passwordHash: string;
   fullName: string | null;
 }): Promise<RedeemResult> {
-  const { rows } = await query<RedeemRow>(
+  const { rows } = await runServiceQuery<RedeemRow & Record<string, unknown>>(
+    'auth',
     `SELECT * FROM public.redeem_invitation_new_user_v2($1, $2, $3, $4)`,
     [params.tokenHash, params.emailInput, params.passwordHash, params.fullName]
   );
@@ -64,7 +65,8 @@ export async function redeemInvitationForExistingUser(params: {
   userId: string;
   userEmail: string;
 }): Promise<RedeemResult> {
-  const { rows } = await query<RedeemRow>(
+  const { rows } = await runServiceQuery<RedeemRow & Record<string, unknown>>(
+    'auth',
     `SELECT * FROM public.redeem_invitation_existing_user_v2($1, $2, $3)`,
     [params.tokenHash, params.userId, params.userEmail]
   );

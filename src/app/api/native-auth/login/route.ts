@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import { verifyPassword } from '@/lib/auth/password';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
@@ -32,14 +32,14 @@ export async function POST(request: Request) {
     );
   }
 
-  const res = await query<{
+  const res = await runServiceQuery<{
     id: string;
     email: string;
     password_hash: string;
     account_id: string;
     account_role: string;
     full_name: string | null;
-  }>(`SELECT * FROM public.lookup_user_for_login($1)`, [email]);
+  }>('auth', `SELECT * FROM public.lookup_user_for_login($1)`, [email]);
 
   const row = res.rows[0];
   if (!row || !(await verifyPassword(password, row.password_hash))) {

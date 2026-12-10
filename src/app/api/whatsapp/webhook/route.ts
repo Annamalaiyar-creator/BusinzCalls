@@ -1,6 +1,6 @@
 import { NextResponse, after } from 'next/server';
 import { query, withTenantTransaction } from '@/lib/db/pool';
-import { isMockedPool, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
+import { isMockedPool, runServiceQuery, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { writeTenantFile } from '@/lib/storage/native-storage';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api';
@@ -229,11 +229,14 @@ export async function GET(request: Request) {
 
     let configs: Array<{ id: string; verify_token: string | null }>;
     try {
-      const res = await query<{ id: string; verify_token: string | null }>(
-        isMockedPool()
-          ? `SELECT id, verify_token FROM public.whatsapp_config`
-          : `SELECT id, verify_token FROM public.lookup_whatsapp_verify_tokens()`
-      );
+      const res = isMockedPool()
+        ? await query<{ id: string; verify_token: string | null }>(
+            `SELECT id, verify_token FROM public.whatsapp_config`
+          )
+        : await runServiceQuery<{ id: string; verify_token: string | null }>(
+            'webhook',
+            `SELECT id, verify_token FROM public.lookup_whatsapp_verify_tokens()`
+          );
       configs = res.rows;
     } catch (configError) {
       console.error('Error fetching configs for verification:', configError);
@@ -258,12 +261,17 @@ export async function GET(request: Request) {
 
     if (matchedConfig) {
       if (matchedConfig.verify_token && isLegacyFormat(matchedConfig.verify_token)) {
-        void query(
-          isMockedPool()
-            ? `UPDATE public.whatsapp_config SET verify_token = $1 WHERE id = $2`
-            : `SELECT public.upgrade_whatsapp_verify_token($2, $1)`,
-          [encrypt(verifyToken), matchedConfig.id]
-        ).catch((error) => {
+        const upgradePromise = isMockedPool()
+          ? query(
+              `UPDATE public.whatsapp_config SET verify_token = $1 WHERE id = $2`,
+              [encrypt(verifyToken), matchedConfig.id]
+            )
+          : runServiceQuery(
+              'webhook',
+              `SELECT public.upgrade_whatsapp_verify_token($2, $1)`,
+              [encrypt(verifyToken), matchedConfig.id]
+            );
+        void upgradePromise.catch((error) => {
           console.warn(
             '[webhook] verify_token GCM upgrade failed:',
             error instanceof Error ? error.message : error
@@ -348,12 +356,16 @@ async function resolveAccountForPhoneNumber(
   if (!phoneNumberId) return null;
   let data: Array<{ account_id: string }>;
   try {
-    const res = await query<{ account_id: string }>(
-      isMockedPool()
-        ? `SELECT account_id FROM public.whatsapp_config WHERE phone_number_id = $1`
-        : `SELECT account_id FROM public.resolve_account_for_phone_number($1)`,
-      [phoneNumberId]
-    );
+    const res = isMockedPool()
+      ? await query<{ account_id: string }>(
+          `SELECT account_id FROM public.whatsapp_config WHERE phone_number_id = $1`,
+          [phoneNumberId]
+        )
+      : await runServiceQuery<{ account_id: string }>(
+          'webhook',
+          `SELECT account_id FROM public.resolve_account_for_phone_number($1)`,
+          [phoneNumberId]
+        );
     data = res.rows;
   } catch (error) {
     console.error(

@@ -46,3 +46,33 @@ export async function runWithTenantScopeSafe<T>(
   }
   return dbPool.runWithTenantScope(ctx, fn);
 }
+
+/**
+ * Execute a query using a dedicated service-role pool (`admin`, `auth`, `worker`, `webhook`),
+ * falling back to `dbPool.query` only when `@/lib/db/pool` is mocked in unit tests.
+ */
+export async function runServiceQuery<T extends Record<string, unknown> = Record<string, unknown>>(
+  role: Exclude<dbPool.ServiceRoleName, 'app'>,
+  sql: string,
+  params?: unknown[]
+) {
+  if (isMockedPool()) {
+    return dbPool.query<T>(sql, params);
+  }
+  return dbPool.serviceQuery<T>(role, sql, params);
+}
+
+export function getAdminPoolSafe() {
+  if (isMockedPool()) {
+    return dbPool.getPool();
+  }
+  try {
+    const fn = (dbPool as { getServicePool?: typeof dbPool.getServicePool }).getServicePool;
+    if (typeof fn === 'function') {
+      return fn('admin');
+    }
+  } catch {
+    // Fall back to mocked getPool() in partial unit-test mocks
+  }
+  return dbPool.getPool();
+}

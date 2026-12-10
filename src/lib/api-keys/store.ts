@@ -12,7 +12,7 @@
 // ============================================================
 
 import { query } from '@/lib/db/pool';
-import { isMockedPool, runWithTenantContext } from '@/lib/db/tenant-query';
+import { isMockedPool, runServiceQuery, runWithTenantContext } from '@/lib/db/tenant-query';
 import { ApiError } from '@/lib/api/v1/respond';
 
 /** Shape of an `api_keys` row as the auth path consumes it. */
@@ -43,7 +43,7 @@ export async function findActiveKeyByHash(
        LIMIT 1`
     : `SELECT id, account_id, created_by, name, scopes, expires_at::text, revoked_at::text
        FROM public.lookup_api_key_by_hash($1)`;
-  const { rows, rowCount } = await query<{
+  const { rows, rowCount } = await runServiceQuery<{
     id: string;
     account_id: string;
     created_by: string | null;
@@ -52,6 +52,7 @@ export async function findActiveKeyByHash(
     expires_at: string | null;
     revoked_at: string | null;
   }>(
+    'auth',
     sql,
     [hash]
   ).catch((error) => {
