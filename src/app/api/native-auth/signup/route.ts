@@ -23,6 +23,12 @@ export async function POST(request: Request) {
   if (!limit.success) return rateLimitResponse(limit);
 
   const body = await request.json().catch(() => null);
+  if (body?.invite || body?.inviteToken || body?.token) {
+    return NextResponse.json(
+      { error: 'Invited users must register via the invitation redemption endpoint.' },
+      { status: 400 }
+    );
+  }
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
   const password = typeof body?.password === 'string' ? body.password : '';
   const fullName = typeof body?.full_name === 'string' ? body.full_name.trim() : null;

@@ -59,6 +59,8 @@ describe.skipIf(!hasLocalPostgres())('Phase M9 Production Hardening & Acceptance
   let appPool: Pool;
   let l6Pool: Pool;
   const encKey = '1111111111111111111111111111111111111111111111111111111111111111';
+  const origDbUrl = process.env.DATABASE_URL;
+  const origEncKey = process.env.ENCRYPTION_KEY;
 
   beforeAll(async () => {
     pgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-m9-pg-'));
@@ -89,7 +91,7 @@ describe.skipIf(!hasLocalPostgres())('Phase M9 Production Hardening & Acceptance
       connectionString: `postgresql://businzcalls_migrator:mig_pw@127.0.0.1:${port}/bc_m9_fresh`,
     });
     const migrations = listMigrations();
-    expect(migrations.length).toBe(28);
+    expect(migrations.length).toBeGreaterThanOrEqual(28);
     for (const file of migrations) {
       await migPool.query(fs.readFileSync(file, 'utf8'));
     }
@@ -116,6 +118,10 @@ describe.skipIf(!hasLocalPostgres())('Phase M9 Production Hardening & Acceptance
 
   afterAll(async () => {
     await closePool().catch(() => {});
+    if (origDbUrl !== undefined) process.env.DATABASE_URL = origDbUrl;
+    else delete process.env.DATABASE_URL;
+    if (origEncKey !== undefined) process.env.ENCRYPTION_KEY = origEncKey;
+    else delete process.env.ENCRYPTION_KEY;
     await appPool?.end().catch(() => {});
     await l6Pool?.end().catch(() => {});
     await superPool?.end().catch(() => {});

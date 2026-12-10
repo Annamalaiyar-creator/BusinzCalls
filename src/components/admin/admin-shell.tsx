@@ -53,7 +53,7 @@ const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   { id: 'subscriptions', label: 'Subscriptions', href: '/admin/subscriptions', icon: CreditCard },
   { id: 'monitoring', label: 'Monitoring', href: '/admin/monitoring', icon: Activity },
   { id: 'admin-users', label: 'Admin Users', href: '/admin/users', icon: Users },
-  { id: 'support', label: 'Support', icon: Headphones, pendingLabel: 'M3' },
+  { id: 'support', label: 'Support', icon: Headphones, pendingLabel: 'Planned' },
   { id: 'audit-logs', label: 'Audit Logs', href: '/admin/audit-logs', icon: FileSearch },
   { id: 'settings', label: 'Settings', href: '/admin/settings', icon: Settings },
 ];
@@ -67,6 +67,14 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [mfaCode, setMfaCode] = useState('');
   const [mfaError, setMfaError] = useState<string | null>(null);
   const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaMode, setMfaMode] = useState<'totp' | 'recovery'>('totp');
+  const [recoveryInput, setRecoveryInput] = useState('');
+  const [enrollData, setEnrollData] = useState<{
+    secret: string;
+    otpauthUri: string;
+    qrDataUrl: string;
+  } | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
 
   const loadMe = useCallback(async () => {
     try {
@@ -110,20 +118,67 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   const handleMfaVerify = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (mfaBusy) return;
     setMfaBusy(true);
     setMfaError(null);
     try {
+      if (mfaMode === 'recovery') {
+        const res = await fetch('/api/admin/auth/mfa/recover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recoveryCode: recoveryInput }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const retryMsg = data.retry_after_seconds
+            ? ` (retry in ${data.retry_after_seconds}s)`
+            : '';
+          setMfaError((data.error || 'Invalid recovery code') + retryMsg);
+          return;
+        }
+        await loadMe();
+        return;
+      }
+
       const res = await fetch('/api/admin/auth/mfa/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: mfaCode }),
+        body: JSON.stringify({
+          code: mfaCode,
+          mode: !admin.mfaEnabled ? 'enroll' : 'verify',
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setMfaError(data.error || 'Invalid MFA code');
+        const retryMsg = data.retry_after_seconds
+          ? ` (retry in ${data.retry_after_seconds}s)`
+          : '';
+        setMfaError((data.error || 'Invalid MFA code') + retryMsg);
+        return;
+      }
+      if (Array.isArray(data.recoveryCodes) && data.recoveryCodes.length > 0) {
+        setRecoveryCodes(data.recoveryCodes);
+        setEnrollData(null);
         return;
       }
       await loadMe();
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleStartEnroll = async () => {
+    if (mfaBusy) return;
+    setMfaBusy(true);
+    setMfaError(null);
+    try {
+      const res = await fetch('/api/admin/auth/mfa/setup', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMfaError(data.error || 'Failed to start MFA enrollment');
+        return;
+      }
+      setEnrollData(data);
     } finally {
       setMfaBusy(false);
     }
@@ -134,39 +189,171 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     router.replace('/admin/login');
   };
 
-  if (admin.mfaEnabled && !admin.mfaVerified) {
+  if (recoveryCodes) {
     return (
       <div className="bg-background flex min-h-dvh items-center justify-center p-4">
-        <Card className="w-full max-w-sm">
+        <Card className="w-full max-w-md">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg">
               <ShieldAlert className="text-primary h-5 w-5" />
-              Super Admin MFA Required
+              Save Your Single-Use Recovery Codes
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-muted-foreground text-sm">
+              MFA is now enabled. Store these recovery codes safely — they are shown only once.
+            </p>
+            <div className="bg-muted grid grid-cols-2 gap-2 rounded-lg p-3 font-mono text-xs">
+              {recoveryCodes.map((c) => (
+                <div key={c}>{c}</div>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => navigator.clipboard?.writeText(recoveryCodes.join('\n'))}
+              >
+                Copy Codes
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  setRecoveryCodes(null);
+                  void loadMe();
+                }}
+              >
+                Continue to Admin Portal
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!admin.mfaVerified) {
+    return (
+      <div className="bg-background flex min-h-dvh items-center justify-center p-4">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <ShieldAlert className="text-primary h-5 w-5" />
+              {admin.mfaEnabled
+                ? 'Super Admin MFA Verification Required'
+                : 'Mandatory Super Admin MFA Enrollment'}
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleMfaVerify} className="space-y-4">
-              <p className="text-muted-foreground text-sm">
-                Enter the 6-digit authenticator code for <strong>{admin.email}</strong>.
-              </p>
-              <Input
-                value={mfaCode}
-                onChange={(e) => setMfaCode(e.target.value)}
-                placeholder="123456"
-                maxLength={6}
-                autoFocus
-              />
-              {mfaError && <p className="text-xs text-rose-600">{mfaError}</p>}
-              <div className="flex items-center justify-between gap-2">
-                <Button type="button" variant="ghost" onClick={handleLogout}>
-                  Sign out
-                </Button>
-                <Button type="submit" disabled={mfaBusy}>
-                  {mfaBusy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-                  Verify MFA
-                </Button>
+            {!admin.mfaEnabled ? (
+              <div className="space-y-4">
+                <p className="text-muted-foreground text-sm">
+                  Platform administrators must enroll TOTP MFA for <strong>{admin.email}</strong> before accessing administrative controls.
+                </p>
+                {!enrollData ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <Button type="button" variant="ghost" onClick={handleLogout}>
+                      Sign out
+                    </Button>
+                    <Button type="button" onClick={handleStartEnroll} disabled={mfaBusy}>
+                      {mfaBusy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                      Enable MFA
+                    </Button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleMfaVerify} className="space-y-4">
+                    <div className="flex justify-center">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={enrollData.qrDataUrl}
+                        alt="TOTP MFA QR Code"
+                        className="h-44 w-44 rounded-lg border bg-white p-2"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-muted-foreground text-xs">Manual Setup Key (Base32)</p>
+                      <div className="flex items-center gap-2">
+                        <code className="bg-muted flex-1 rounded px-2.5 py-1.5 font-mono text-xs select-all">
+                          {enrollData.secret}
+                        </code>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => navigator.clipboard?.writeText(enrollData.secret)}
+                        >
+                          Copy
+                        </Button>
+                      </div>
+                    </div>
+                    <Input
+                      value={mfaCode}
+                      onChange={(e) => setMfaCode(e.target.value)}
+                      placeholder="Enter 6-digit code"
+                      maxLength={6}
+                      autoFocus
+                    />
+                    {mfaError && <p className="text-xs text-rose-600">{mfaError}</p>}
+                    <div className="flex items-center justify-between gap-2">
+                      <Button type="button" variant="ghost" onClick={handleLogout}>
+                        Sign out
+                      </Button>
+                      <Button type="submit" disabled={mfaBusy}>
+                        {mfaBusy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                        Verify & Enable MFA
+                      </Button>
+                    </div>
+                  </form>
+                )}
               </div>
-            </form>
+            ) : (
+              <form onSubmit={handleMfaVerify} className="space-y-4">
+                <p className="text-muted-foreground text-sm">
+                  {mfaMode === 'totp'
+                    ? `Enter the 6-digit authenticator code for ${admin.email}.`
+                    : `Enter a single-use recovery code for ${admin.email}.`}
+                </p>
+                {mfaMode === 'totp' ? (
+                  <Input
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value)}
+                    placeholder="123456"
+                    maxLength={6}
+                    autoFocus
+                  />
+                ) : (
+                  <Input
+                    value={recoveryInput}
+                    onChange={(e) => setRecoveryInput(e.target.value)}
+                    placeholder="XXXX-XXXX"
+                    autoFocus
+                  />
+                )}
+                {mfaError && <p className="text-xs text-rose-600">{mfaError}</p>}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    <Button type="button" variant="ghost" size="sm" onClick={handleLogout}>
+                      Sign out
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      onClick={() => {
+                        setMfaError(null);
+                        setMfaMode(mfaMode === 'totp' ? 'recovery' : 'totp');
+                      }}
+                    >
+                      {mfaMode === 'totp' ? 'Use recovery code' : 'Use TOTP code'}
+                    </Button>
+                  </div>
+                  <Button type="submit" disabled={mfaBusy}>
+                    {mfaBusy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                    Verify
+                  </Button>
+                </div>
+              </form>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -289,7 +476,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-5 w-5" />
             </button>
             <span className="text-muted-foreground text-xs font-medium tracking-wider uppercase">
-              Platform Control Plane · Phase M1
+              Platform Control Plane
             </span>
           </div>
           <div className="flex items-center gap-2">

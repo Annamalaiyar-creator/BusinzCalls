@@ -1,6 +1,15 @@
 'use client';
 
 import Link from 'next/link';
+import {
+  COUNTRY_OPTIONS,
+  CURRENCY_OPTIONS,
+  TIMEZONE_OPTIONS,
+  formatAccessTypeLabel,
+  formatTrialDurationLabel,
+  isValidEmailFormat,
+  validateCountryPhone,
+} from '@/lib/admin/display-format';
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -120,6 +129,25 @@ export default function AdminCompaniesPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    if (!isValidEmailFormat(ownerEmail)) {
+      toast.error('Please enter a valid owner email address.');
+      return;
+    }
+    if (contactEmail && !isValidEmailFormat(contactEmail)) {
+      toast.error('Please enter a valid contact email address.');
+      return;
+    }
+    const contactPhoneErr = validateCountryPhone(contactPhone, country);
+    if (contactPhoneErr) {
+      toast.error(contactPhoneErr);
+      return;
+    }
+    const ownerPhoneErr = validateCountryPhone(ownerPhone, country);
+    if (ownerPhoneErr) {
+      toast.error(ownerPhoneErr);
+      return;
+    }
     setSaving(true);
     try {
       const trialDays =
@@ -293,14 +321,19 @@ export default function AdminCompaniesPage() {
                       </Badge>
                     </td>
                     <td className="py-3 pr-4 text-xs">
-                      <span className="capitalize">
-                        {c.access_type.replace('_', ' ')}
-                      </span>
-                      {c.trial_ends_at && (
+                      <span>{formatAccessTypeLabel(c.access_type)}</span>
+                      {c.access_type === 'free_trial' && c.trial_days ? (
+                        <p className="text-muted-foreground text-[11px]">
+                          {formatTrialDurationLabel(c.trial_days)}
+                          {c.trial_ends_at
+                            ? ` · Ends ${new Date(c.trial_ends_at).toLocaleDateString()}`
+                            : ' · Pending acceptance'}
+                        </p>
+                      ) : c.trial_ends_at ? (
                         <p className="text-muted-foreground text-[11px]">
                           Ends {new Date(c.trial_ends_at).toLocaleDateString()}
                         </p>
-                      )}
+                      ) : null}
                     </td>
                     <td className="py-3 pr-4">{c.employee_count}</td>
                     <td className="py-3 pr-4">{c.connected_whatsapp_count}</td>
@@ -358,15 +391,45 @@ export default function AdminCompaniesPage() {
                 </div>
                 <div className="space-y-1">
                   <Label>Country</Label>
-                  <Input value={country} onChange={(e) => setCountry(e.target.value)} />
+                  <select
+                    className="border-input bg-background h-9 w-full rounded-md border px-2.5 text-sm"
+                    value={country}
+                    onChange={(e) => setCountry(e.target.value)}
+                  >
+                    {COUNTRY_OPTIONS.map((c) => (
+                      <option key={c.code} value={c.name}>
+                        {c.name} ({c.dialPrefix})
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="space-y-1">
                   <Label>Timezone</Label>
-                  <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+                  <select
+                    className="border-input bg-background h-9 w-full rounded-md border px-2.5 text-sm"
+                    value={timezone}
+                    onChange={(e) => setTimezone(e.target.value)}
+                  >
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="space-y-1">
                   <Label>Default Currency</Label>
-                  <Input value={defaultCurrency} onChange={(e) => setDefaultCurrency(e.target.value)} />
+                  <select
+                    className="border-input bg-background h-9 w-full rounded-md border px-2.5 text-sm"
+                    value={defaultCurrency}
+                    onChange={(e) => setDefaultCurrency(e.target.value)}
+                  >
+                    {CURRENCY_OPTIONS.map((cur) => (
+                      <option key={cur} value={cur}>
+                        {cur}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="space-y-1">
                   <Label>GSTIN / Tax ID</Label>
@@ -436,9 +499,9 @@ export default function AdminCompaniesPage() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="7">7 days</SelectItem>
-                          <SelectItem value="14">14 days</SelectItem>
-                          <SelectItem value="30">30 days</SelectItem>
+                          <SelectItem value="7">7 Days</SelectItem>
+                          <SelectItem value="14">14 Days</SelectItem>
+                          <SelectItem value="30">30 Days</SelectItem>
                           <SelectItem value="custom">Custom</SelectItem>
                         </SelectContent>
                       </Select>
@@ -457,7 +520,7 @@ export default function AdminCompaniesPage() {
                 )}
               </div>
               <p className="text-muted-foreground text-[11px]">
-                Note: Initial trial configuration is persisted now; automated trial expiry enforcement and extensions will be activated in Phase M3.
+                Trial period starts when the invited owner accepts their invitation unless otherwise configured.
               </p>
             </div>
 

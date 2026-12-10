@@ -21,6 +21,16 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  COUNTRY_OPTIONS,
+  CURRENCY_OPTIONS,
+  TIMEZONE_OPTIONS,
+  formatAccessTypeLabel,
+  formatStorageMb,
+  formatTrialDurationLabel,
+  isValidEmailFormat,
+  validateCountryPhone,
+} from '@/lib/admin/display-format';
 import { CompanyEntitlementsSection } from '@/components/admin/company-entitlements-section';
 
 interface CompanyDetail {
@@ -58,6 +68,9 @@ interface CompanyDetail {
     email: string;
     role: string;
     expires_at: string;
+    redeemed_at?: string | null;
+    invitee_name?: string | null;
+    invitee_phone?: string | null;
     accepted_at: string | null;
     revoked_at: string | null;
     created_at: string;
@@ -85,6 +98,21 @@ export default function AdminCompanyDetailPage() {
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [newOwnerId, setNewOwnerId] = useState('');
+  const [editCompanyOpen, setEditCompanyOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editLegalName, setEditLegalName] = useState('');
+  const [editContactEmail, setEditContactEmail] = useState('');
+  const [editContactPhone, setEditContactPhone] = useState('');
+  const [editCountry, setEditCountry] = useState('India');
+  const [editTimezone, setEditTimezone] = useState('Asia/Kolkata');
+  const [editCurrency, setEditCurrency] = useState('INR');
+  const [editAddress, setEditAddress] = useState('');
+  const [editTaxId, setEditTaxId] = useState('');
+  const [editOwnerOpen, setEditOwnerOpen] = useState(false);
+  const [pendingOwnerName, setPendingOwnerName] = useState('');
+  const [pendingOwnerEmail, setPendingOwnerEmail] = useState('');
+  const [pendingOwnerPhone, setPendingOwnerPhone] = useState('');
+  const [pendingOwnerReason, setPendingOwnerReason] = useState('');
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
@@ -149,7 +177,112 @@ export default function AdminCompanyDetailPage() {
     );
   }
 
+  const handleSaveCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (editContactEmail && !isValidEmailFormat(editContactEmail)) {
+      toast.error('Invalid contact email format.');
+      return;
+    }
+    const phoneErr = validateCountryPhone(editContactPhone, editCountry);
+    if (phoneErr) {
+      toast.error(phoneErr);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/companies/${companyId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editName,
+          legalName: editLegalName || null,
+          contactEmail: editContactEmail || null,
+          contactPhone: editContactPhone || null,
+          country: editCountry || null,
+          timezone: editTimezone || null,
+          defaultCurrency: editCurrency || 'INR',
+          companyAddress: editAddress || null,
+          taxId: editTaxId || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to update company');
+        return;
+      }
+      toast.success('Company details updated');
+      setEditCompanyOpen(false);
+      await loadDetail();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePendingOwner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (!isValidEmailFormat(pendingOwnerEmail)) {
+      toast.error('Valid owner email is required.');
+      return;
+    }
+    const phoneErr = validateCountryPhone(pendingOwnerPhone, company.country || 'India');
+    if (phoneErr) {
+      toast.error(phoneErr);
+      return;
+    }
+    if (!pendingOwnerReason.trim()) {
+      toast.error('Administrative reason is required.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/companies/${companyId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_pending_owner',
+          ownerFullName: pendingOwnerName,
+          ownerEmail: pendingOwnerEmail,
+          ownerPhone: pendingOwnerPhone || null,
+          reason: pendingOwnerReason.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to update pending owner');
+        return;
+      }
+      if (data.invitationUrl) {
+        setInviteLink(data.invitationUrl);
+      }
+      toast.success(
+        data.emailChanged
+          ? 'Pending owner updated and new invitation generated'
+          : 'Pending owner details updated'
+      );
+      setEditOwnerOpen(false);
+      setPendingOwnerReason('');
+      await loadDetail();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const { company, counts, owner, invitations, members, auditLogs } = detail;
+  const latestPendingOwnerInvite = invitations.find(
+    (inv) =>
+      inv.role === 'owner' &&
+      !inv.revoked_at &&
+      !inv.accepted_at &&
+      !inv.redeemed_at &&
+      new Date(inv.expires_at).getTime() > Date.now()
+  );
+  const transferableMembers = members.filter((m) => m.user_id !== company.owner_user_id);
+  const configuredStorageLimit =
+    typeof company.configured_limits?.storage_limit_mb === 'number'
+      ? company.configured_limits.storage_limit_mb
+      : null;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -169,9 +302,12 @@ export default function AdminCompanyDetailPage() {
           <p className="text-muted-foreground font-mono text-xs">{company.id}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant="outline" className="capitalize">
-            {company.access_type.replace('_', ' ')}
+          <Badge variant="outline">
+            {formatAccessTypeLabel(company.access_type)}
           </Badge>
+          {company.access_type === 'free_trial' && company.trial_days ? (
+            <Badge variant="outline">{formatTrialDurationLabel(company.trial_days)}</Badge>
+          ) : null}
           <Badge
             variant={
               company.status === 'suspended' || company.status === 'cancelled'
@@ -207,25 +343,179 @@ export default function AdminCompanyDetailPage() {
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Company & Owner Overview */}
         <Card>
-          <CardHeader>
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
             <CardTitle className="text-base">Company & Owner Metadata</CardTitle>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setEditName(company.name);
+                  setEditLegalName(company.legal_name ?? '');
+                  setEditContactEmail(company.contact_email ?? '');
+                  setEditContactPhone(company.contact_phone ?? '');
+                  setEditCountry(company.country ?? 'India');
+                  setEditTimezone(company.timezone ?? 'Asia/Kolkata');
+                  setEditCurrency(company.default_currency ?? 'INR');
+                  setEditAddress(company.company_address ?? '');
+                  setEditTaxId(company.tax_id ?? '');
+                  setEditCompanyOpen((v) => !v);
+                }}
+              >
+                {editCompanyOpen ? 'Close Edit' : 'Edit Company'}
+              </Button>
+              {!company.owner_user_id && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setPendingOwnerName(latestPendingOwnerInvite?.invitee_name ?? '');
+                    setPendingOwnerEmail(latestPendingOwnerInvite?.email ?? company.contact_email ?? '');
+                    setPendingOwnerPhone(latestPendingOwnerInvite?.invitee_phone ?? '');
+                    setEditOwnerOpen((v) => !v);
+                  }}
+                >
+                  {editOwnerOpen ? 'Close Owner Edit' : 'Edit Pending Owner'}
+                </Button>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
+            {editCompanyOpen && (
+              <form onSubmit={handleSaveCompany} className="mb-4 space-y-2 rounded-md border p-3 text-xs">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <Label className="text-xs">Company Name *</Label>
+                    <Input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Legal Name</Label>
+                    <Input value={editLegalName} onChange={(e) => setEditLegalName(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Contact Email</Label>
+                    <Input type="email" value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Contact Mobile</Label>
+                    <Input value={editContactPhone} onChange={(e) => setEditContactPhone(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Country</Label>
+                    <select
+                      className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
+                      value={editCountry}
+                      onChange={(e) => setEditCountry(e.target.value)}
+                    >
+                      {COUNTRY_OPTIONS.map((c) => (
+                        <option key={c.code} value={c.name}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Timezone</Label>
+                    <select
+                      className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
+                      value={editTimezone}
+                      onChange={(e) => setEditTimezone(e.target.value)}
+                    >
+                      {TIMEZONE_OPTIONS.map((tz) => (
+                        <option key={tz} value={tz}>{tz}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Currency</Label>
+                    <select
+                      className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
+                      value={editCurrency}
+                      onChange={(e) => setEditCurrency(e.target.value)}
+                    >
+                      {CURRENCY_OPTIONS.map((cur) => (
+                        <option key={cur} value={cur}>{cur}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">GSTIN / Tax ID</Label>
+                    <Input value={editTaxId} onChange={(e) => setEditTaxId(e.target.value)} />
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Address</Label>
+                  <Input value={editAddress} onChange={(e) => setEditAddress(e.target.value)} />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setEditCompanyOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" disabled={busy}>
+                    Save Company
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {editOwnerOpen && !company.owner_user_id && (
+              <form onSubmit={handleSavePendingOwner} className="mb-4 space-y-2 rounded-md border p-3 text-xs">
+                <p className="font-medium">Edit Pending Owner (Revokes previous invite if email changes)</p>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <div>
+                    <Label className="text-xs">Owner Name *</Label>
+                    <Input value={pendingOwnerName} onChange={(e) => setPendingOwnerName(e.target.value)} required />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Owner Email *</Label>
+                    <Input type="email" value={pendingOwnerEmail} onChange={(e) => setPendingOwnerEmail(e.target.value)} required />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Owner Mobile</Label>
+                    <Input value={pendingOwnerPhone} onChange={(e) => setPendingOwnerPhone(e.target.value)} />
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Administrative Reason *</Label>
+                  <Input
+                    value={pendingOwnerReason}
+                    onChange={(e) => setPendingOwnerReason(e.target.value)}
+                    placeholder="Reason for updating pending owner..."
+                    required
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setEditOwnerOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" disabled={busy}>
+                    Save & Update Invite
+                  </Button>
+                </div>
+              </form>
+            )}
+
             <div className="flex justify-between">
               <span className="text-muted-foreground">Legal Name</span>
               <span>{company.legal_name || '-'}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Contact Email</span>
-              <span>{company.contact_email || '-'}</span>
+              <span className="text-muted-foreground">Contact Email / Mobile</span>
+              <span>{company.contact_email || '-'} · {company.contact_phone || '-'}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Country / Timezone</span>
-              <span>{company.country || '-'} · {company.timezone || '-'}</span>
+              <span className="text-muted-foreground">Country / Timezone / Currency</span>
+              <span>{company.country || '-'} · {company.timezone || '-'} · {company.default_currency || 'INR'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Address</span>
+              <span>{company.company_address || '-'}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">GSTIN / Tax ID</span>
               <span>{company.tax_id || '-'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Configured Storage Limit</span>
+              <span>{formatStorageMb(configuredStorageLimit)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Owner</span>
@@ -305,15 +595,21 @@ export default function AdminCompanyDetailPage() {
                   Reactivate Company
                 </Button>
               )}
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || !reason.trim()}
-                onClick={() => runAction('archive')}
-              >
-                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                Archive / Cancel
-              </Button>
+              {company.status !== 'cancelled' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || !reason.trim()}
+                  onClick={() => {
+                    if (window.confirm(`Archive/cancel company "${company.name}"?`)) {
+                      void runAction('archive');
+                    }
+                  }}
+                >
+                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                  Archive / Cancel
+                </Button>
+              )}
             </div>
 
             {inviteLink && (
@@ -333,7 +629,7 @@ export default function AdminCompanyDetailPage() {
               </div>
             )}
 
-            {members.length > 0 && (
+            {transferableMembers.length > 0 && (
               <div className="border-t pt-3 space-y-2">
                 <Label className="text-xs">Transfer Company Ownership</Label>
                 <div className="flex gap-2">
@@ -343,7 +639,7 @@ export default function AdminCompanyDetailPage() {
                     onChange={(e) => setNewOwnerId(e.target.value)}
                   >
                     <option value="">Select active company member...</option>
-                    {members.map((m) => (
+                    {transferableMembers.map((m) => (
                       <option key={m.user_id} value={m.user_id}>
                         {m.full_name || m.email} ({m.role})
                       </option>
@@ -376,25 +672,47 @@ export default function AdminCompanyDetailPage() {
             {invitations.length === 0 ? (
               <p className="text-muted-foreground">No invitations found.</p>
             ) : (
-              invitations.map((inv) => (
-                <div key={inv.id} className="flex items-center justify-between border-b pb-2 last:border-0">
-                  <div>
-                    <p className="font-medium">{inv.email} ({inv.role})</p>
-                    <p className="text-muted-foreground">
-                      Expires {new Date(inv.expires_at).toLocaleString()}
-                    </p>
+              invitations.map((inv) => {
+                const isAccepted = Boolean(inv.accepted_at || inv.redeemed_at);
+                const isExpired = new Date(inv.expires_at).getTime() <= Date.now();
+                const isPending = !inv.revoked_at && !isAccepted && !isExpired;
+                return (
+                  <div key={inv.id} className="flex items-center justify-between gap-2 border-b pb-2 last:border-0">
+                    <div>
+                      <p className="font-medium">
+                        {inv.invitee_name ? `${inv.invitee_name} · ` : ''}
+                        {inv.email} ({inv.role})
+                      </p>
+                      <p className="text-muted-foreground">
+                        Expires {new Date(inv.expires_at).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline">
+                        {inv.revoked_at
+                          ? 'Revoked'
+                          : isAccepted
+                            ? 'Accepted'
+                            : isExpired
+                              ? 'Expired'
+                              : 'Pending'}
+                      </Badge>
+                      {isPending && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || !reason.trim()}
+                          onClick={() =>
+                            runAction('revoke_invitation', { invitationId: inv.id })
+                          }
+                        >
+                          Revoke
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <Badge variant="outline">
-                    {inv.revoked_at
-                      ? 'Revoked'
-                      : inv.accepted_at
-                        ? 'Accepted'
-                        : new Date(inv.expires_at).getTime() <= Date.now()
-                          ? 'Expired'
-                          : 'Pending'}
-                  </Badge>
-                </div>
-              ))
+                );
+              })
             )}
           </CardContent>
         </Card>

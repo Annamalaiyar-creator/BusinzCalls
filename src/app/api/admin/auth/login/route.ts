@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { verifyPassword } from '@/lib/auth/password';
 import {
-  checkRateLimit,
+  checkPersistentRateLimit,
   getClientIp,
   rateLimitResponse,
 } from '@/lib/rate-limit';
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
     }
     const clientIp = getClientIp(request);
-    const limit = checkRateLimit(`admin-login:${clientIp}`, {
+    const limit = await checkPersistentRateLimit(`admin-login:${clientIp}`, {
       limit: 10,
       windowMs: 60_000,
     });
@@ -89,7 +89,7 @@ export async function POST(request: Request) {
 
     const session = await createAdminSession({
       adminId: admin.id,
-      mfaVerified: !admin.mfa_enabled,
+      mfaVerified: false,
       ipAddress,
       userAgent,
     });
@@ -106,7 +106,7 @@ export async function POST(request: Request) {
         targetType: 'platform_admin',
         targetId: admin.id,
         ipAddress,
-        details: { mfaRequired: admin.mfa_enabled },
+        details: { mfaRequired: true, mfaSetupRequired: !admin.mfa_enabled },
         client,
       });
     });
@@ -119,7 +119,8 @@ export async function POST(request: Request) {
         role: admin.role,
         mfaEnabled: admin.mfa_enabled,
       },
-      mfaRequired: admin.mfa_enabled,
+      mfaRequired: true,
+      mfaSetupRequired: !admin.mfa_enabled,
     });
     setAdminSessionCookie(response, session.cookieValue, session.expiresAt);
     return response;

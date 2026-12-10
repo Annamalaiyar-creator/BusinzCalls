@@ -8,21 +8,33 @@ import {
   SESSION_COOKIE_NAME,
   sessionCookieOptions,
 } from '@/lib/auth/session';
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from '@/lib/rate-limit';
 
 export async function POST(request: Request) {
   if (!verifyCsrfOrigin(request)) {
     return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
   }
 
+  const clientIp = getClientIp(request);
+  const limit = checkRateLimit(`invite-redeem-new:${clientIp}`, {
+    limit: 10,
+    windowMs: 60_000,
+  });
+  if (!limit.success) return rateLimitResponse(limit);
+
   const body = await request.json().catch(() => null);
   const token = typeof body?.token === 'string' ? body.token.trim() : '';
-  const emailInput = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : null;
+  const emailInput = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
   const password = typeof body?.password === 'string' ? body.password : '';
   const fullName = typeof body?.full_name === 'string' ? body.full_name.trim() : null;
 
-  if (!token || password.length < 8) {
+  if (!token || !emailInput || !emailInput.includes('@') || password.length < 8) {
     return NextResponse.json(
-      { error: 'Valid invitation token and password (min 8 chars) are required.' },
+      { error: 'Valid invitation token, matching email, and password (min 8 chars) are required.' },
       { status: 400 }
     );
   }

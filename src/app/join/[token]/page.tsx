@@ -67,6 +67,7 @@ const FAIL_KEY: Record<
   'notFound' | 'used' | 'expired' | 'rateLimited' | 'serverError'
 > = {
   not_found: 'notFound',
+  revoked: 'notFound',
   used: 'used',
   expired: 'expired',
   rate_limited: 'rateLimited',
@@ -241,10 +242,14 @@ export default function JoinPage() {
             <MailX className="h-6 w-6 text-red-700 dark:text-red-400" />
           </div>
           <CardTitle className="text-foreground text-xl">
-            {t(`fail.${failKey}Title`)}
+            {peek.reason === 'revoked'
+              ? 'Invitation Revoked'
+              : t(`fail.${failKey}Title`)}
           </CardTitle>
           <CardDescription className="text-muted-foreground">
-            {t(`fail.${failKey}Body`)}
+            {peek.reason === 'revoked'
+              ? 'This invitation has been revoked by an administrator. Please ask for a new invitation.'
+              : t(`fail.${failKey}Body`)}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Bell, Clock, Loader2, RefreshCw, Search, ShieldAlert } from 'lucide-react';
+import { formatEffectiveStateLabel } from '@/lib/admin/display-format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -309,7 +310,7 @@ export default function AdminTrialsPage() {
                         </td>
                         <td className="px-4 py-2.5">
                           <Badge variant={stateBadgeVariant(ent.effectiveState)}>
-                            {ent.effectiveState.replace(/_/g, ' ')}
+                            {formatEffectiveStateLabel(ent.effectiveState)}
                           </Badge>
                         </td>
                         <td className="px-4 py-2.5 text-xs text-muted-foreground">
@@ -347,7 +348,7 @@ export default function AdminTrialsPage() {
           <div className="w-full max-w-md rounded-lg border bg-background p-5 shadow-lg">
             <h2 className="text-base font-semibold">Manage Trial: {selected.name}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Current state: {selected.entitlement.effectiveState.replace(/_/g, ' ')}
+              Current state: {formatEffectiveStateLabel(selected.entitlement.effectiveState)}
             </p>
             <form onSubmit={handleSubmitAction} className="mt-4 space-y-3">
               <div>

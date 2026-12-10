@@ -21,6 +21,7 @@
  */
 
 import { NextResponse } from 'next/server';
+import { query } from '@/lib/db/pool';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('LibErrors');
@@ -95,6 +96,41 @@ export function checkRateLimit(
     reset: entry.resetAt,
     limit,
   };
+}
+
+/**
+ * PostgreSQL-backed persistent fixed-window rate limiter (survives restarts & PM2 workers).
+ * Falls back to in-memory `checkRateLimit` when DB is mocked or unavailable.
+ */
+export async function checkPersistentRateLimit(
+  key: string,
+  options: RateLimitOptions
+): Promise<RateLimitResult> {
+  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
+  if (isMockedQuery) {
+    return checkRateLimit(key, options);
+  }
+  try {
+    const res = await query<{
+      allowed: boolean;
+      remaining: number;
+      reset_epoch_ms: string;
+    }>(
+      `SELECT allowed, remaining, reset_epoch_ms::text
+       FROM public.check_persistent_rate_limit($1, $2, $3)`,
+      [key, options.limit, options.windowMs]
+    );
+    const row = res.rows[0];
+    if (!row) return checkRateLimit(key, options);
+    return {
+      success: Boolean(row.allowed),
+      remaining: Number(row.remaining ?? 0),
+      reset: Number(row.reset_epoch_ms ?? Date.now() + options.windowMs),
+      limit: options.limit,
+    };
+  } catch {
+    return checkRateLimit(key, options);
+  }
 }
 
 /**

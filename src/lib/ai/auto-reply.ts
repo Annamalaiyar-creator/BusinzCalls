@@ -368,7 +368,7 @@ export async function dispatchInboundToAiReply(
         name: '',
         timezone: conv.timezone ?? 'Asia/Kolkata',
         status: conv.account_status,
-        access_type: conv.access_type ?? 'paid',
+        access_type: conv.access_type ?? 'unconfigured',
         trial_days: conv.trial_days ?? null,
         trial_starts_at: conv.trial_starts_at ?? null,
         trial_ends_at: conv.trial_ends_at ?? null,

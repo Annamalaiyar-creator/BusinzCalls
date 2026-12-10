@@ -63,7 +63,8 @@ export async function redeemInvitationForNewUser(params: {
     }
 
     const targetEmail = inv.email.trim().toLowerCase();
-    if (params.emailInput && params.emailInput !== targetEmail) {
+    const normalizedInput = params.emailInput?.trim().toLowerCase() ?? '';
+    if (!normalizedInput || normalizedInput !== targetEmail) {
       await client.query('ROLLBACK');
       return {
         status: 403,

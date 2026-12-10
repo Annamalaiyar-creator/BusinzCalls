@@ -35,10 +35,35 @@ for mig in "$SCRIPT_DIR"/../../db/migrations/*.sql; do
 done
 
 PGPASSWORD="$MIGRATOR_PW" psql -h "$PG_HOST" -p "$PG_PORT" -U "$MIGRATOR_ROLE" -d "$TARGET_DB" -v ON_ERROR_STOP=1 <<SQL
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO $APP_ROLE;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO $APP_ROLE;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO $APP_ROLE;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO $APP_ROLE;
+REVOKE ALL ON FUNCTION public.peek_account_invitation_v2(TEXT) FROM PUBLIC;
+DO \$\$
+DECLARE
+  v_fn REGPROCEDURE;
+BEGIN
+  FOR v_fn IN
+    SELECT p.oid::regprocedure
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname IN (
+        'current_account_id',
+        'current_user_id',
+        'peek_account_invitation',
+        'peek_account_invitation_v2',
+        'redeem_account_invitation',
+        'redeem_invitation_new_user',
+        'lookup_whatsapp_config_for_webhook',
+        'check_whatsapp_phone_owner',
+        'check_persistent_rate_limit'
+      )
+  LOOP
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', v_fn, '$APP_ROLE');
+  END LOOP;
+END \$\$;
 SQL
 
 unset MIGRATOR_PW APP_PW

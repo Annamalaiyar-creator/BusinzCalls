@@ -33,12 +33,16 @@ export async function GET(
       redeemed_at: string | null;
       revoked_at?: string | null;
       account_name: string;
+      invitee_email?: string | null;
+      invitee_name?: string | null;
     }>(
       `SELECT role, expires_at::text AS expires_at,
               accepted_at::text AS accepted_at,
               redeemed_at::text AS redeemed_at,
               revoked_at::text AS revoked_at,
-              account_name
+              account_name,
+              invitee_email,
+              invitee_name
        FROM public.peek_account_invitation_v2($1)`,
       [hashInviteToken(token)]
     );
@@ -59,9 +63,11 @@ export async function GET(
 
     return NextResponse.json({
       ok: true,
-      accountName: inv.account_name,
+      account_name: inv.account_name,
       role: inv.role,
-      expiresAt: inv.expires_at,
+      expires_at: inv.expires_at,
+      email: inv.invitee_email ?? undefined,
+      invitee_name: inv.invitee_name ?? null,
     });
   } catch (error) {
     console.error('[peek] query error:', error);

@@ -41,7 +41,7 @@ export async function GET(request: Request) {
           a.legal_name,
           a.default_currency,
           a.status,
-          COALESCE(a.access_type, 'paid') AS access_type,
+          COALESCE(a.access_type, 'unconfigured') AS access_type,
           a.trial_days,
           a.trial_ends_at::text,
           a.created_at::text,

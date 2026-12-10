@@ -10,6 +10,7 @@ import {
   revokeCompanyInvitation,
   transferCompanyOwnershipByAdmin,
   updateCompanyLifecycle,
+  updatePendingCompanyOwner,
 } from '@/lib/admin/companies';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 
@@ -92,13 +93,14 @@ export async function GET(_request: Request, { params }: Params) {
             email: string;
             role: string;
             invitee_name: string | null;
+            invitee_phone: string | null;
             expires_at: string;
             accepted_at: string | null;
             redeemed_at: string | null;
             revoked_at: string | null;
             created_at: string;
           }>(
-            `SELECT id, email, role, invitee_name, expires_at::text,
+            `SELECT id, email, role, invitee_name, invitee_phone, expires_at::text,
                     accepted_at::text, redeemed_at::text, revoked_at::text, created_at::text
              FROM public.account_invitations
              WHERE account_id = $1
@@ -278,6 +280,32 @@ export async function POST(request: Request, { params }: Params) {
           typeof body?.invitationId === 'string' ? body.invitationId : undefined,
         admin,
         reason,
+        ipAddress,
+      });
+      return NextResponse.json(res);
+    }
+
+    if (action === 'update_pending_owner') {
+      const ownerFullName =
+        typeof body?.ownerFullName === 'string' ? body.ownerFullName.trim() : '';
+      const ownerEmail =
+        typeof body?.ownerEmail === 'string' ? body.ownerEmail.trim() : '';
+      const ownerPhone =
+        typeof body?.ownerPhone === 'string' ? body.ownerPhone.trim() : null;
+      if (!ownerFullName || !ownerEmail || !reason) {
+        return NextResponse.json(
+          { error: 'ownerFullName, ownerEmail, and administrative reason are required' },
+          { status: 400 }
+        );
+      }
+      const res = await updatePendingCompanyOwner({
+        companyId,
+        ownerFullName,
+        ownerEmail,
+        ownerPhone,
+        reason,
+        baseUrl: origin,
+        admin,
         ipAddress,
       });
       return NextResponse.json(res);

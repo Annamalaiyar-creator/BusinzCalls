@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -98,4 +99,67 @@ export function buildOtpAuthUri(params: {
   const issuer = params.issuer ?? 'BusinzCalls Admin';
   const label = encodeURIComponent(`${issuer}:${params.email}`);
   return `otpauth://totp/${label}?secret=${params.secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+}
+
+export async function generateQrDataUrl(otpauthUri: string): Promise<string> {
+  return QRCode.toDataURL(otpauthUri, {
+    width: 200,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+  });
+}
+
+export interface StoredRecoveryCode {
+  id: string;
+  hash: string;
+  used_at: string | null;
+}
+
+function hashRecoveryCodeWithSalt(normalizedCode: string, salt: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${salt}:${normalizedCode}`)
+    .digest('hex');
+}
+
+export function generateRecoveryCodes(count = 8): {
+  plaintextCodes: string[];
+  storedHashes: StoredRecoveryCode[];
+} {
+  const plaintextCodes: string[] = [];
+  const storedHashes: StoredRecoveryCode[] = [];
+  for (let i = 0; i < count; i++) {
+    const raw = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+    const salt = crypto.randomBytes(8).toString('hex');
+    const hash = `${salt}$${hashRecoveryCodeWithSalt(raw, salt)}`;
+    plaintextCodes.push(formatted);
+    storedHashes.push({
+      id: crypto.randomUUID(),
+      hash,
+      used_at: null,
+    });
+  }
+  return { plaintextCodes, storedHashes };
+}
+
+export function verifyRecoveryCode(
+  supplied: string,
+  storedHashes: StoredRecoveryCode[]
+): number {
+  const normalized = supplied.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (normalized.length < 6) return -1;
+  for (let i = 0; i < storedHashes.length; i++) {
+    const entry = storedHashes[i];
+    if (!entry || entry.used_at || typeof entry.hash !== 'string') continue;
+    const [salt, expectedHex] = entry.hash.split('$');
+    if (!salt || !expectedHex) continue;
+    const actualHex = hashRecoveryCodeWithSalt(normalized, salt);
+    const a = Buffer.from(actualHex, 'hex');
+    const b = Buffer.from(expectedHex, 'hex');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return i;
+    }
+  }
+  return -1;
 }

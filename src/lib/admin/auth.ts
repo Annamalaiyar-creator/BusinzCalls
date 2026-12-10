@@ -18,6 +18,7 @@ export interface PlatformAdminContext {
   role: PlatformAdminRole;
   mfaEnabled: boolean;
   mfaVerified: boolean;
+  sessionCreatedAt?: string;
 }
 
 export class AdminUnauthorizedError extends Error {
@@ -190,6 +191,7 @@ export async function getActiveAdminSession(
       role: string;
       mfa_enabled: boolean;
       mfa_verified: boolean;
+      session_created_at: string;
     }>(
       `SELECT s.id AS session_id,
               a.id AS admin_id,
@@ -197,7 +199,8 @@ export async function getActiveAdminSession(
               a.full_name,
               a.role,
               a.mfa_enabled,
-              s.mfa_verified
+              s.mfa_verified,
+              s.created_at::text AS session_created_at
        FROM public.platform_admin_sessions s
        JOIN public.platform_admins a ON a.id = s.admin_id
        WHERE s.token_hash = $1
@@ -230,6 +233,7 @@ export async function getActiveAdminSession(
       role,
       mfaEnabled: row.mfa_enabled,
       mfaVerified: row.mfa_verified,
+      sessionCreatedAt: row.session_created_at,
     };
   });
 }
@@ -242,8 +246,11 @@ export async function requireSuperAdmin(options?: {
   if (!ctx) {
     throw new AdminUnauthorizedError();
   }
-  if (ctx.mfaEnabled && !ctx.mfaVerified && !options?.allowPendingMfa) {
-    throw new AdminForbiddenError('MFA verification required', 'MFA_REQUIRED');
+  if (!ctx.mfaVerified && !options?.allowPendingMfa) {
+    throw new AdminForbiddenError(
+      ctx.mfaEnabled ? 'MFA verification required' : 'MFA enrollment required',
+      'MFA_REQUIRED'
+    );
   }
   const allowed = options?.allowedRoles ?? ['super_admin'];
   if (!allowed.includes(ctx.role)) {
