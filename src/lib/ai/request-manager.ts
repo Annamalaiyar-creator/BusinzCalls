@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { query } from '@/lib/db/pool';
+import { isMockedPool, runWithTenantContext } from '@/lib/db/tenant-query';
 import { AiError, type AiUsage } from './types';
 
 export interface ManagedAiRequestParams<T> {
@@ -35,11 +36,13 @@ export function deriveOrgQuotaKey(
 
 export async function cancelAiQueueForConversation(accountId: string, idempotencyPrefix: string): Promise<number> {
   try {
-    const res = await query(
-      `UPDATE public.ai_request_queue
-       SET status = 'cancelled', updated_at = NOW()
-       WHERE account_id = $1 AND status IN ('queued','claimed') AND idempotency_key LIKE $2`,
-      [accountId, `${idempotencyPrefix}%`]
+    const res = await runWithTenantContext(accountId, (q) =>
+      q(
+        `UPDATE public.ai_request_queue
+         SET status = 'cancelled', updated_at = NOW()
+         WHERE account_id = $1 AND status IN ('queued','claimed') AND idempotency_key LIKE $2`,
+        [accountId, `${idempotencyPrefix}%`]
+      )
     );
     return res.rowCount ?? 0;
   } catch {
@@ -58,18 +61,22 @@ export async function processAiQueueBatch(
     if (!job) break;
     try {
       const outcome = await executor(job);
-      await query(
-        `UPDATE public.ai_request_queue
-         SET status = $2, actual_tokens = $3, error_code = $4, completed_at = NOW(), updated_at = NOW()
-         WHERE id = $1`,
-        [job.id, outcome.ok ? 'completed' : 'failed', outcome.actualTokens ?? null, outcome.errorCode ?? null]
+      await runWithTenantContext(job.account_id, (q) =>
+        q(
+          `UPDATE public.ai_request_queue
+           SET status = $2, actual_tokens = $3, error_code = $4, completed_at = NOW(), updated_at = NOW()
+           WHERE id = $1`,
+          [job.id, outcome.ok ? 'completed' : 'failed', outcome.actualTokens ?? null, outcome.errorCode ?? null]
+        )
       );
     } catch (err) {
-      await query(
-        `UPDATE public.ai_request_queue
-         SET status = 'failed', error_code = $2, updated_at = NOW()
-         WHERE id = $1`,
-        [job.id, err instanceof Error ? err.message.slice(0, 80) : 'worker_error']
+      await runWithTenantContext(job.account_id, (q) =>
+        q(
+          `UPDATE public.ai_request_queue
+           SET status = 'failed', error_code = $2, updated_at = NOW()
+           WHERE id = $1`,
+          [job.id, err instanceof Error ? err.message.slice(0, 80) : 'worker_error']
+        )
       );
     }
     processed++;
@@ -79,6 +86,12 @@ export async function processAiQueueBatch(
 
 export async function reclaimExpiredAiQueueLeases(): Promise<number> {
   try {
+    if (!isMockedPool()) {
+      const res = await query<{ cnt: number }>(
+        `SELECT public.reclaim_expired_ai_queue_leases() AS cnt`
+      );
+      return Number(res.rows[0]?.cnt ?? 0);
+    }
     const res = await query(
       `UPDATE public.ai_request_queue
        SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
@@ -171,22 +184,24 @@ export async function reconcileActualTokenUsage(params: {
 export async function claimNextQueuedAiJob(workerId: string): Promise<{ id: string; account_id: string } | null> {
   try {
     const res = await query<{ id: string; account_id: string }>(
-      `WITH next_job AS (
-         SELECT id FROM public.ai_request_queue
-         WHERE status = 'queued' AND expires_at > NOW()
-         ORDER BY created_at ASC
-         LIMIT 1
-         FOR UPDATE SKIP LOCKED
-       )
-       UPDATE public.ai_request_queue q
-       SET status = 'claimed',
-           worker_id = $1,
-           attempts = q.attempts + 1,
-           lease_expires_at = NOW() + INTERVAL '30 seconds',
-           updated_at = NOW()
-       FROM next_job
-       WHERE q.id = next_job.id
-       RETURNING q.id, q.account_id`,
+      isMockedPool()
+        ? `WITH next_job AS (
+             SELECT id FROM public.ai_request_queue
+             WHERE status = 'queued' AND expires_at > NOW()
+             ORDER BY created_at ASC
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE public.ai_request_queue q
+           SET status = 'claimed',
+               worker_id = $1,
+               attempts = q.attempts + 1,
+               lease_expires_at = NOW() + INTERVAL '30 seconds',
+               updated_at = NOW()
+           FROM next_job
+           WHERE q.id = next_job.id
+           RETURNING q.id, q.account_id`
+        : `SELECT id, account_id FROM public.claim_next_queued_ai_job($1, 30)`,
       [workerId]
     );
     return res.rows[0] ?? null;

@@ -84,40 +84,24 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step B Integration', () 
     process.env.DATABASE_URL = appUrl;
     process.env.AUTH_SESSION_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    accA = (
-      await query<{ id: string }>(
-        "INSERT INTO public.accounts (name) VALUES ('Tenant Alpha') RETURNING id"
-      )
-    ).rows[0].id;
-    accB = (
-      await query<{ id: string }>(
-        "INSERT INTO public.accounts (name) VALUES ('Tenant Beta') RETURNING id"
-      )
-    ).rows[0].id;
-
     const hashA = await hashPassword('AlphaPass123!');
     const hashB = await hashPassword('BetaPass123!');
-    userA = (
-      await query<{ id: string }>(
-        'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    const signupA = (
+      await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, 'Alpha Owner', 'Tenant Alpha')`,
         ['alpha@example.com', hashA]
       )
-    ).rows[0].id;
-    userB = (
-      await query<{ id: string }>(
-        'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    ).rows[0];
+    const signupB = (
+      await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, 'Beta Owner', 'Tenant Beta')`,
         ['beta@example.com', hashB]
       )
-    ).rows[0].id;
-
-    await query(
-      "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'owner', 'Alpha Owner')",
-      [userA, accA]
-    );
-    await query(
-      "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'owner', 'Beta Owner')",
-      [userB, accB]
-    );
+    ).rows[0];
+    accA = signupA.account_id;
+    accB = signupB.account_id;
+    userA = signupA.user_id;
+    userB = signupB.user_id;
   }, 30_000);
 
   afterAll(async () => {
@@ -315,10 +299,12 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step B Integration', () 
   it('enforces API key scopes, session revocation, transaction rollback, and concurrent writes', async () => {
     const rawKey = 'bc_live_test_secret_key_123456';
     const hashed = createHash('sha256').update(rawKey).digest('hex');
-    await query(
-      `INSERT INTO public.api_keys (account_id, created_by, name, key_prefix, key_hash, scopes)
-       VALUES ($1, $2, 'CI Key', 'bc_live_', $3, ARRAY['contacts:read', 'messages:write'])`,
-      [accA, userA, hashed]
+    await withTenantTransaction({ accountId: accA, userId: userA }, (c) =>
+      c.query(
+        `INSERT INTO public.api_keys (account_id, created_by, name, key_prefix, key_hash, scopes)
+         VALUES ($1, $2, 'CI Key', 'bc_live_', $3, ARRAY['contacts:read', 'messages:write'])`,
+        [accA, userA, hashed]
+      )
     );
 
     const verified = await findActiveKeyByHash(hashed);

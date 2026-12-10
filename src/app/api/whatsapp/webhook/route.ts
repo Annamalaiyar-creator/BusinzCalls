@@ -1,5 +1,6 @@
 import { NextResponse, after } from 'next/server';
 import { query, withTenantTransaction } from '@/lib/db/pool';
+import { isMockedPool, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { writeTenantFile } from '@/lib/storage/native-storage';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api';
@@ -229,7 +230,9 @@ export async function GET(request: Request) {
     let configs: Array<{ id: string; verify_token: string | null }>;
     try {
       const res = await query<{ id: string; verify_token: string | null }>(
-        `SELECT id, verify_token FROM public.whatsapp_config`
+        isMockedPool()
+          ? `SELECT id, verify_token FROM public.whatsapp_config`
+          : `SELECT id, verify_token FROM public.lookup_whatsapp_verify_tokens()`
       );
       configs = res.rows;
     } catch (configError) {
@@ -256,7 +259,9 @@ export async function GET(request: Request) {
     if (matchedConfig) {
       if (matchedConfig.verify_token && isLegacyFormat(matchedConfig.verify_token)) {
         void query(
-          `UPDATE public.whatsapp_config SET verify_token = $1 WHERE id = $2`,
+          isMockedPool()
+            ? `UPDATE public.whatsapp_config SET verify_token = $1 WHERE id = $2`
+            : `SELECT public.upgrade_whatsapp_verify_token($2, $1)`,
           [encrypt(verifyToken), matchedConfig.id]
         ).catch((error) => {
           console.warn(
@@ -344,7 +349,9 @@ async function resolveAccountForPhoneNumber(
   let data: Array<{ account_id: string }>;
   try {
     const res = await query<{ account_id: string }>(
-      `SELECT account_id FROM public.whatsapp_config WHERE phone_number_id = $1`,
+      isMockedPool()
+        ? `SELECT account_id FROM public.whatsapp_config WHERE phone_number_id = $1`
+        : `SELECT account_id FROM public.resolve_account_for_phone_number($1)`,
       [phoneNumberId]
     );
     data = res.rows;
@@ -433,8 +440,15 @@ async function processWebhook(
         const statusAccountId = await resolveAccountForPhoneNumber(
           value.metadata?.phone_number_id
         );
-        for (const status of value.statuses) {
-          await handleStatusUpdate(status, statusAccountId);
+        const runStatuses = async () => {
+          for (const status of value.statuses!) {
+            await handleStatusUpdate(status, statusAccountId);
+          }
+        };
+        if (statusAccountId) {
+          await runWithTenantScopeSafe({ accountId: statusAccountId }, runStatuses);
+        } else {
+          await runStatuses();
         }
         await recordWebhookLog({
           accountId: statusAccountId,
@@ -453,6 +467,9 @@ async function processWebhook(
       if (change.field === 'smb_message_echoes' || change.field === 'smb_app_state_sync') {
         const echoPhoneId = value?.metadata?.phone_number_id;
         if (!echoPhoneId) continue;
+        const echoAcct = isMockedPool() ? null : await resolveAccountForPhoneNumber(echoPhoneId);
+        if (!isMockedPool() && !echoAcct) continue;
+        const runEcho = async () => {
         const { rows: echoCfgRows } = await query<{
           id: string;
           account_id: string;
@@ -468,17 +485,17 @@ async function processWebhook(
            WHERE phone_number_id = $1`,
           [echoPhoneId]
         );
-        if (echoCfgRows.length !== 1) continue;
+        if (echoCfgRows.length !== 1) return;
         const echoCfg = echoCfgRows[0];
-        if (entry.id && echoCfg.waba_id && entry.id !== echoCfg.waba_id) continue;
+        if (entry.id && echoCfg.waba_id && entry.id !== echoCfg.waba_id) return;
         if (
           echoCfg.meta_app_id &&
           sigCheck?.appSecretsConfigured[echoCfg.meta_app_id] &&
           !sigCheck.matchedAppIds.includes(echoCfg.meta_app_id)
         ) {
-          continue;
+          return;
         }
-        if (echoCfg.is_active === false) continue;
+        if (echoCfg.is_active === false) return;
 
         const echoList = (value as { message_echoes?: Array<{ id?: string; to?: string; timestamp?: string; type?: string; text?: { body?: string } }> }).message_echoes;
         if (change.field === 'smb_message_echoes' && Array.isArray(echoList)) {
@@ -496,6 +513,12 @@ async function processWebhook(
           status: 'processed',
           summary: sanitizeWebhookSummary(change.field, value),
         });
+        };
+        if (echoAcct) {
+          await runWithTenantScopeSafe({ accountId: echoAcct }, runEcho);
+        } else {
+          await runEcho();
+        }
         continue;
       }
 
@@ -517,6 +540,16 @@ async function processWebhook(
         continue;
       }
 
+      const inboundMessages = value.messages;
+      const inboundContacts = value.contacts;
+      const resolvedMsgAcct = isMockedPool()
+        ? null
+        : await resolveAccountForPhoneNumber(phoneNumberId);
+      if (!isMockedPool() && !resolvedMsgAcct) {
+        console.error('No config found for phone_number_id:', phoneNumberId);
+        continue;
+      }
+      const runInbound = async () => {
       let configRows: Array<{
         id?: string;
         account_id: string;
@@ -558,7 +591,7 @@ async function processWebhook(
           phoneNumberId,
           configError
         );
-        continue;
+        return;
       }
 
       if (configRows.length === 0) {
@@ -573,7 +606,7 @@ async function processWebhook(
           status: 'ignored_unmatched',
           summary: sanitizeWebhookSummary(change.field || 'messages', value),
         });
-        continue;
+        return;
       }
 
       if (configRows.length > 1) {
@@ -586,7 +619,7 @@ async function processWebhook(
             (r) => `${r.account_id} (admin ${r.user_id})`
           )
         );
-        continue;
+        return;
       }
 
       const config = configRows[0];
@@ -595,7 +628,7 @@ async function processWebhook(
         console.warn(
           `[webhook] rejected message for phone_number_id ${phoneNumberId}: entry WABA ${entry.id} does not match configured waba_id ${config.waba_id}`
         );
-        continue;
+        return;
       }
 
       if (
@@ -606,7 +639,7 @@ async function processWebhook(
         console.warn(
           `[webhook] rejected message for phone_number_id ${phoneNumberId}: signature did not match configured meta_app_id ${config.meta_app_id}`
         );
-        continue;
+        return;
       }
 
       if (config.is_active === false) {
@@ -620,7 +653,7 @@ async function processWebhook(
           status: 'ignored_disabled',
           summary: sanitizeWebhookSummary(change.field || 'messages', value),
         });
-        continue;
+        return;
       }
 
       if (
@@ -637,15 +670,15 @@ async function processWebhook(
           status: 'dry_run',
           summary: sanitizeWebhookSummary(change.field || 'messages', value),
         });
-        continue;
+        return;
       }
 
       const decryptedAccessToken = decrypt(config.access_token);
       const automationEnabled = config.messaging_automation_enabled !== false;
 
-      for (let i = 0; i < value.messages.length; i++) {
-        const message = value.messages[i];
-        const contact = value.contacts[i] || value.contacts[0];
+      for (let i = 0; i < inboundMessages.length; i++) {
+        const message = inboundMessages[i];
+        const contact = inboundContacts[i] || inboundContacts[0];
 
         await processMessage(
           message,
@@ -678,6 +711,12 @@ async function processWebhook(
         status: 'processed',
         summary: sanitizeWebhookSummary(change.field || 'messages', value),
       });
+      };
+      if (resolvedMsgAcct) {
+        await runWithTenantScopeSafe({ accountId: resolvedMsgAcct }, runInbound);
+      } else {
+        await runInbound();
+      }
     }
   }
 }

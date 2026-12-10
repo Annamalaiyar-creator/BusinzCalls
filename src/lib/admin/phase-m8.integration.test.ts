@@ -189,6 +189,8 @@ describe.skipIf(!hasLocalPostgres())('Phase M8 Complete SaaS Security & E2E Veri
     }
 
     // Verify VRM data preserved and active without unwanted restrictions
+    await l6Pool.query('BEGIN');
+    await l6Pool.query(`SELECT set_config('app.account_id', $1, true)`, [vrmAccountId]);
     const acctRes = await l6Pool.query<{
       name: string;
       status: string;
@@ -204,6 +206,7 @@ describe.skipIf(!hasLocalPostgres())('Phase M8 Complete SaaS Security & E2E Veri
       `SELECT phone_number_id, is_active FROM public.whatsapp_config WHERE id = $1`,
       [vrmWaId]
     );
+    await l6Pool.query('COMMIT');
     expect(waRes.rows[0]).toEqual({ phone_number_id: 'vrm-phone-123', is_active: true });
   });
 

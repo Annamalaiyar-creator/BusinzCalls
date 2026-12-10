@@ -29,7 +29,7 @@ vi.mock('next/headers', () => ({
 }));
 
 import { runNativeMigrations } from './migrate';
-import { closePool, query } from './pool';
+import { closePool, query, withTenantTransaction } from './pool';
 import { hashPassword } from '../auth/password';
 import {
   createNativeSession,
@@ -125,49 +125,38 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step C Realtime & Securi
     process.env.DATABASE_URL = appUrl;
     process.env.AUTH_SESSION_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    accA = (
-      await query<{ id: string }>(
-        "INSERT INTO public.accounts (name) VALUES ('StepC Alpha') RETURNING id"
-      )
-    ).rows[0].id;
-    accB = (
-      await query<{ id: string }>(
-        "INSERT INTO public.accounts (name) VALUES ('StepC Beta') RETURNING id"
-      )
-    ).rows[0].id;
-
     const pw = await hashPassword('StepCPass123!');
-    userA = (
-      await query<{ id: string }>(
-        'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    const signupA = (
+      await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, 'Owner A', 'StepC Alpha')`,
         ['owner-a@example.com', pw]
       )
-    ).rows[0].id;
-    userB = (
-      await query<{ id: string }>(
-        'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    ).rows[0];
+    const signupB = (
+      await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, 'Owner B', 'StepC Beta')`,
         ['owner-b@example.com', pw]
       )
-    ).rows[0].id;
+    ).rows[0];
+    accA = signupA.account_id;
+    accB = signupB.account_id;
+    userA = signupA.user_id;
+    userB = signupB.user_id;
+
+    const superConn = new Pool({
+      connectionString: `postgresql://postgres@127.0.0.1:${port}/businzcalls`,
+    });
     viewerA = (
-      await query<{ id: string }>(
+      await superConn.query<{ id: string }>(
         'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
         ['viewer-a@example.com', pw]
       )
     ).rows[0].id;
-
-    await query(
-      "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'owner', 'Owner A')",
-      [userA, accA]
-    );
-    await query(
-      "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'owner', 'Owner B')",
-      [userB, accB]
-    );
-    await query(
+    await superConn.query(
       "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'viewer', 'Viewer A')",
       [viewerA, accA]
     );
+    await superConn.end();
 
     sessACookie = (await createNativeSession({ userId: userA, accountId: accA })).cookieValue;
     sessBCookie = (await createNativeSession({ userId: userB, accountId: accB })).cookieValue;
@@ -206,24 +195,26 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step C Realtime & Securi
 
     await new Promise((r) => setTimeout(r, 150));
 
-    const contactRes = await query<{ id: string }>(
-      "INSERT INTO public.contacts (account_id, user_id, phone, name) VALUES ($1, $2, '+15559990001', 'RT Lead') RETURNING id",
-      [accA, userA]
-    );
-    const convRes = await query<{ id: string }>(
-      'INSERT INTO public.conversations (account_id, user_id, contact_id) VALUES ($1, $2, $3) RETURNING id',
-      [accA, userA, contactRes.rows[0].id]
-    );
-    await query(
-      `INSERT INTO public.messages (conversation_id, sender_type, content_type, content_text, message_id, status)
-       VALUES ($1, 'customer', 'text', 'Realtime hello', 'wamid.rt-1', 'delivered')`,
-      [convRes.rows[0].id]
-    );
-    await query(
-      `INSERT INTO public.member_presence (user_id, account_id, status, last_seen_at)
-       VALUES ($1, $2, 'online', now())`,
-      [userA, accA]
-    );
+    await withTenantTransaction({ accountId: accA, userId: userA }, async (c) => {
+      const contactRes = await c.query<{ id: string }>(
+        "INSERT INTO public.contacts (account_id, user_id, phone, name) VALUES ($1, $2, '+15559990001', 'RT Lead') RETURNING id",
+        [accA, userA]
+      );
+      const convRes = await c.query<{ id: string }>(
+        'INSERT INTO public.conversations (account_id, user_id, contact_id) VALUES ($1, $2, $3) RETURNING id',
+        [accA, userA, contactRes.rows[0].id]
+      );
+      await c.query(
+        `INSERT INTO public.messages (conversation_id, sender_type, content_type, content_text, message_id, status)
+         VALUES ($1, 'customer', 'text', 'Realtime hello', 'wamid.rt-1', 'delivered')`,
+        [convRes.rows[0].id]
+      );
+      await c.query(
+        `INSERT INTO public.member_presence (user_id, account_id, status, last_seen_at)
+         VALUES ($1, $2, 'online', now())`,
+        [userA, accA]
+      );
+    });
 
     await new Promise((r) => setTimeout(r, 200));
 
@@ -259,9 +250,11 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step C Realtime & Securi
     expect(await getActiveNativeSession(tempSess.cookieValue)).toBeNull();
 
     const expSess = await createNativeSession({ userId: userA, accountId: accA });
-    await query(
-      "UPDATE public.user_sessions SET expires_at = now() - interval '1 minute' WHERE id = $1",
-      [expSess.sessionId]
+    await withTenantTransaction({ accountId: accA, userId: userA }, (c) =>
+      c.query(
+        "UPDATE public.user_sessions SET expires_at = now() - interval '1 minute' WHERE id = $1",
+        [expSess.sessionId]
+      )
     );
     expect(await getActiveNativeSession(expSess.cookieValue)).toBeNull();
   });
@@ -274,11 +267,13 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step C Realtime & Securi
       mimeType: 'text/plain',
       bytes: new TextEncoder().encode('tenant-a-confidential'),
     });
-    const fileRow = await query<{ id: string }>(
-      `INSERT INTO public.stored_files (account_id, bucket, storage_key, original_name, mime_type, size_bytes)
-       VALUES ($1, 'chat-media', $2, 'secret-a.txt', 'text/plain', $3)
-       RETURNING id`,
-      [accA, saved.storageKey, saved.sizeBytes]
+    const fileRow = await withTenantTransaction({ accountId: accA, userId: userA }, (c) =>
+      c.query<{ id: string }>(
+        `INSERT INTO public.stored_files (account_id, bucket, storage_key, original_name, mime_type, size_bytes)
+         VALUES ($1, 'chat-media', $2, 'secret-a.txt', 'text/plain', $3)
+         RETURNING id`,
+        [accA, saved.storageKey, saved.sizeBytes]
+      )
     );
     const fileId = fileRow.rows[0].id;
 

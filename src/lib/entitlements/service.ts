@@ -1,4 +1,5 @@
 import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import type { ConfiguredLimits } from '@/lib/admin/companies';
 
 export type EffectiveAccessState =
@@ -285,16 +286,18 @@ export async function getCompanyEntitlement(
   now: Date = new Date()
 ): Promise<CompanyEntitlement | null> {
   try {
-    const res = await query<AccountEntitlementRow>(
-      `SELECT id, name, timezone, status, access_type, trial_days,
-              trial_starts_at::text, trial_ends_at::text,
-              trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
-              expiry_behavior, subscription_ends_at::text,
-              configured_limits, enabled_features, owner_user_id, lifecycle_version
-       FROM public.accounts
-       WHERE id = $1
-       LIMIT 1`,
-      [accountId]
+    const res = await runWithTenantContext(accountId, (q) =>
+      q<AccountEntitlementRow>(
+        `SELECT id, name, timezone, status, access_type, trial_days,
+                trial_starts_at::text, trial_ends_at::text,
+                trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
+                expiry_behavior, subscription_ends_at::text,
+                configured_limits, enabled_features, owner_user_id, lifecycle_version
+         FROM public.accounts
+         WHERE id = $1
+         LIMIT 1`,
+        [accountId]
+      )
     );
 
     const row = res.rows[0];
@@ -308,9 +311,11 @@ export async function getCompanyEntitlement(
     const code = (err as { code?: string })?.code;
     if (code === '42703' || code === '42P01') {
       // Partial-migration schema (pre-M1/M3 test suites): fall back to basic account lookup
-      const basic = await query<{ id: string; name: string }>(
-        `SELECT id, name FROM public.accounts WHERE id = $1 LIMIT 1`,
-        [accountId]
+      const basic = await runWithTenantContext(accountId, (q) =>
+        q<{ id: string; name: string }>(
+          `SELECT id, name FROM public.accounts WHERE id = $1 LIMIT 1`,
+          [accountId]
+        )
       );
       const b = basic.rows[0];
       if (!b) return null;

@@ -31,3 +31,18 @@ export async function runWithTenantContext<T>(
       client.query(text, params)) as typeof dbPool.query)
   );
 }
+
+/**
+ * Run an async block with AsyncLocalStorage tenant scope so all `query()` calls
+ * inside it automatically execute with `SET LOCAL app.account_id` / `app.user_id`.
+ * Falls back to running `fn()` directly when `@/lib/db/pool` is mocked in unit tests.
+ */
+export async function runWithTenantScopeSafe<T>(
+  ctx: { accountId: string; userId?: string | null },
+  fn: () => Promise<T>
+): Promise<T> {
+  if (isMockedPool()) {
+    return fn();
+  }
+  return dbPool.runWithTenantScope(ctx, fn);
+}

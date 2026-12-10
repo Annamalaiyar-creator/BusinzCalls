@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { and, desc, eq, gt, isNull } from 'drizzle-orm';
-import { getDb, schema } from '@/lib/db';
+import { withTenantTransaction } from '@/lib/db/pool';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
   getActiveNativeSession,
@@ -15,25 +14,31 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const db = getDb();
-  const rows = await db
-    .select({
-      id: schema.userSessions.id,
-      ipAddress: schema.userSessions.ipAddress,
-      userAgent: schema.userSessions.userAgent,
-      createdAt: schema.userSessions.createdAt,
-      lastSeenAt: schema.userSessions.lastSeenAt,
-      expiresAt: schema.userSessions.expiresAt,
-    })
-    .from(schema.userSessions)
-    .where(
-      and(
-        eq(schema.userSessions.userId, session.userId),
-        isNull(schema.userSessions.revokedAt),
-        gt(schema.userSessions.expiresAt, new Date())
+  const { rows } = await withTenantTransaction(
+    { accountId: session.accountId, userId: session.userId },
+    (client) =>
+      client.query<{
+        id: string;
+        ipAddress: string | null;
+        userAgent: string | null;
+        createdAt: string;
+        lastSeenAt: string;
+        expiresAt: string;
+      }>(
+        `SELECT id,
+                ip_address AS "ipAddress",
+                user_agent AS "userAgent",
+                created_at AS "createdAt",
+                last_seen_at AS "lastSeenAt",
+                expires_at AS "expiresAt"
+         FROM public.user_sessions
+         WHERE user_id = $1
+           AND revoked_at IS NULL
+           AND expires_at > now()
+         ORDER BY last_seen_at DESC`,
+        [session.userId]
       )
-    )
-    .orderBy(desc(schema.userSessions.lastSeenAt));
+  );
 
   return NextResponse.json({
     currentSessionId: session.sessionId,

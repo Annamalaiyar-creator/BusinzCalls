@@ -84,9 +84,11 @@ describe('Phase M2 — Super Admin Company Management, Owner Onboarding & Multi-
       expectedDatabase: dbName,
     });
 
+    const appUrl = `postgresql://businzcalls_app:app@127.0.0.1:${port}/${dbName}`;
     h.pool = new Pool({
-      connectionString: `postgresql://businzcalls_app:app@127.0.0.1:${port}/${dbName}`,
+      connectionString: appUrl,
     });
+    process.env.DATABASE_URL = appUrl;
   }, 30000);
 
   afterAll(async () => {

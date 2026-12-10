@@ -39,14 +39,7 @@ export async function POST(request: Request) {
     account_id: string;
     account_role: string;
     full_name: string | null;
-  }>(
-    `SELECT u.id, u.email, u.password_hash, p.account_id, p.account_role, p.full_name
-     FROM public.users u
-     JOIN public.profiles p ON p.user_id = u.id
-     WHERE u.email = $1
-     LIMIT 1`,
-    [email]
-  );
+  }>(`SELECT * FROM public.lookup_user_for_login($1)`, [email]);
 
   const row = res.rows[0];
   if (!row || !(await verifyPassword(password, row.password_hash))) {

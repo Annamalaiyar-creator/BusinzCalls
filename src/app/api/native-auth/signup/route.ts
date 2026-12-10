@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
-import { getDb, getPool, schema } from '@/lib/db';
+import { query } from '@/lib/db';
 import { hashPassword } from '@/lib/auth/password';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
@@ -47,50 +46,26 @@ export async function POST(request: Request) {
     );
   }
 
-  const db = getDb();
-  const existing = await db
-    .select({ id: schema.users.id })
-    .from(schema.users)
-    .where(eq(schema.users.email, email))
-    .limit(1);
-
-  if (existing.length > 0) {
-    return NextResponse.json(
-      { error: 'An account with this email already exists.' },
-      { status: 409 }
-    );
-  }
-
   const passwordHash = await hashPassword(password);
-  const client = await getPool().connect();
 
   let userId: string;
   let accountId: string;
   try {
-    await client.query('BEGIN');
-    const accRes = await client.query<{ id: string }>(
-      'INSERT INTO public.accounts (name) VALUES ($1) RETURNING id',
-      [companyName]
+    const res = await query<{ user_id: string; account_id: string }>(
+      `SELECT * FROM public.create_workspace_signup($1, $2, $3, $4)`,
+      [email, passwordHash, fullName, companyName]
     );
-    accountId = accRes.rows[0].id;
-
-    const userRes = await client.query<{ id: string }>(
-      'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
-      [email, passwordHash]
-    );
-    userId = userRes.rows[0].id;
-
-    await client.query(
-      `INSERT INTO public.profiles (user_id, account_id, account_role, full_name)
-       VALUES ($1, $2, 'owner', $3)`,
-      [userId, accountId, fullName]
-    );
-    await client.query('COMMIT');
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    userId = res.rows[0].user_id;
+    accountId = res.rows[0].account_id;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === '23505') {
+      return NextResponse.json(
+        { error: 'An account with this email already exists.' },
+        { status: 409 }
+      );
+    }
     throw err;
-  } finally {
-    client.release();
   }
 
   const session = await createNativeSession({

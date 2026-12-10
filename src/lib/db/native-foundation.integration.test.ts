@@ -113,41 +113,25 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step A Integration', () 
 
   it('supports user creation, login, session verification, revocation, password reset, and tenant RLS', async () => {
     // Create Account A + User A (owner) and Account B + User B (agent)
-    const accA = (
-      await query<{ id: string }>(
-        "INSERT INTO public.accounts (name) VALUES ('Company A') RETURNING id"
-      )
-    ).rows[0].id;
-    const accB = (
-      await query<{ id: string }>(
-        "INSERT INTO public.accounts (name) VALUES ('Company B') RETURNING id"
-      )
-    ).rows[0].id;
-
     const hashA = await hashPassword('AlphaPass123!');
     const hashB = await hashPassword('BetaPass123!');
 
-    const userA = (
-      await query<{ id: string }>(
-        'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    const signupA = (
+      await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, 'Alice', 'Company A')`,
         ['alice@companya.com', hashA]
       )
-    ).rows[0].id;
-    const userB = (
-      await query<{ id: string }>(
-        'INSERT INTO public.users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    ).rows[0];
+    const signupB = (
+      await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, 'Bob', 'Company B')`,
         ['bob@companyb.com', hashB]
       )
-    ).rows[0].id;
-
-    await query(
-      "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'owner', 'Alice')",
-      [userA, accA]
-    );
-    await query(
-      "INSERT INTO public.profiles (user_id, account_id, account_role, full_name) VALUES ($1, $2, 'agent', 'Bob')",
-      [userB, accB]
-    );
+    ).rows[0];
+    const accA = signupA.account_id;
+    const accB = signupB.account_id;
+    const userA = signupA.user_id;
+    const userB = signupB.user_id;
 
     expect(await verifyPassword('AlphaPass123!', hashA)).toBe(true);
     expect(hasRequiredRole('owner', 'admin')).toBe(true);

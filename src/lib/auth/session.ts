@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getDb, query, schema } from '@/lib/db';
+import { withTenantTransaction } from '@/lib/db/pool';
+import { isMockedPool } from '@/lib/db/tenant-query';
 
 export const SESSION_COOKIE_NAME = 'bc_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -85,21 +87,28 @@ export async function createNativeSession(params: {
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
 
-  const db = getDb();
-  const [inserted] = await db
-    .insert(schema.userSessions)
-    .values({
-      userId: params.userId,
-      accountId: params.accountId,
-      tokenHash,
-      ipAddress: params.ipAddress ?? null,
-      userAgent: params.userAgent ?? null,
-      expiresAt,
-    })
-    .returning({ id: schema.userSessions.id });
+  const insertedId = await withTenantTransaction(
+    { accountId: params.accountId, userId: params.userId },
+    async (client) => {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO public.user_sessions (user_id, account_id, token_hash, ip_address, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [
+          params.userId,
+          params.accountId,
+          tokenHash,
+          params.ipAddress ?? null,
+          params.userAgent ?? null,
+          expiresAt,
+        ]
+      );
+      return res.rows[0].id;
+    }
+  );
 
   return {
-    sessionId: inserted.id,
+    sessionId: insertedId,
     cookieValue: signSessionCookie(rawToken),
     expiresAt,
   };
@@ -124,37 +133,46 @@ export async function getActiveNativeSession(
   if (!rawToken) return null;
 
   const tokenHash = hashToken(rawToken);
-  const res = await query<{
-    session_id: string;
-    user_id: string;
-    email: string;
-    account_id: string;
-    account_role: string;
-    full_name: string | null;
-  }>(
-    `SELECT
-       s.id AS session_id,
-       u.id AS user_id,
-       u.email,
-       s.account_id,
-       COALESCE(m.role, p.account_role) AS account_role,
-       p.full_name
-     FROM public.user_sessions s
-     JOIN public.users u ON u.id = s.user_id
-     JOIN public.profiles p ON p.user_id = u.id
-     JOIN public.accounts a ON a.id = s.account_id
-     LEFT JOIN public.account_memberships m
-       ON m.user_id = u.id AND m.account_id = s.account_id AND m.is_active = true
-     LEFT JOIN public.account_memberships m_any
-       ON m_any.user_id = u.id AND m_any.account_id = s.account_id
-     WHERE s.token_hash = $1
-       AND s.revoked_at IS NULL
-       AND s.expires_at > now()
-       AND (m.id IS NOT NULL OR (p.account_id = s.account_id AND m_any.id IS NULL))
-       AND COALESCE(a.status, 'active') NOT IN ('suspended', 'cancelled')
-     LIMIT 1`,
-    [tokenHash]
-  );
+  const res = isMockedPool()
+    ? await query<{
+        session_id: string;
+        user_id: string;
+        email: string;
+        account_id: string;
+        account_role: string;
+        full_name: string | null;
+      }>(
+        `SELECT
+           s.id AS session_id,
+           u.id AS user_id,
+           u.email,
+           s.account_id,
+           COALESCE(m.role, p.account_role) AS account_role,
+           p.full_name
+         FROM public.user_sessions s
+         JOIN public.users u ON u.id = s.user_id
+         JOIN public.profiles p ON p.user_id = u.id
+         JOIN public.accounts a ON a.id = s.account_id
+         LEFT JOIN public.account_memberships m
+           ON m.user_id = u.id AND m.account_id = s.account_id AND m.is_active = true
+         LEFT JOIN public.account_memberships m_any
+           ON m_any.user_id = u.id AND m_any.account_id = s.account_id
+         WHERE s.token_hash = $1
+           AND s.revoked_at IS NULL
+           AND s.expires_at > now()
+           AND (m.id IS NOT NULL OR (p.account_id = s.account_id AND m_any.id IS NULL))
+           AND COALESCE(a.status, 'active') NOT IN ('suspended', 'cancelled')
+         LIMIT 1`,
+        [tokenHash]
+      )
+    : await query<{
+        session_id: string;
+        user_id: string;
+        email: string;
+        account_id: string;
+        account_role: string;
+        full_name: string | null;
+      }>(`SELECT * FROM public.lookup_active_native_session($1)`, [tokenHash]);
 
   const row = res.rows[0];
   if (!row) return null;
@@ -184,32 +202,55 @@ export async function revokeNativeSession(
   sessionId: string,
   userId: string
 ): Promise<boolean> {
-  const db = getDb();
-  const updated = await db
-    .update(schema.userSessions)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(schema.userSessions.id, sessionId),
-        eq(schema.userSessions.userId, userId),
-        isNull(schema.userSessions.revokedAt)
+  if (isMockedPool()) {
+    const db = getDb();
+    const updated = await db
+      .update(schema.userSessions)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(schema.userSessions.id, sessionId),
+          eq(schema.userSessions.userId, userId),
+          isNull(schema.userSessions.revokedAt)
+        )
       )
+      .returning({ id: schema.userSessions.id });
+    return updated.length > 0;
+  }
+  const updated = await withTenantTransaction({ accountId: '', userId }, (client) =>
+    client.query<{ id: string }>(
+      `UPDATE public.user_sessions
+       SET revoked_at = now()
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+       RETURNING id`,
+      [sessionId, userId]
     )
-    .returning({ id: schema.userSessions.id });
-  return updated.length > 0;
+  );
+  return updated.rows.length > 0;
 }
 
 export async function revokeAllUserSessions(userId: string): Promise<void> {
-  const db = getDb();
-  await db
-    .update(schema.userSessions)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(schema.userSessions.userId, userId),
-        isNull(schema.userSessions.revokedAt)
-      )
-    );
+  if (isMockedPool()) {
+    const db = getDb();
+    await db
+      .update(schema.userSessions)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(schema.userSessions.userId, userId),
+          isNull(schema.userSessions.revokedAt)
+        )
+      );
+    return;
+  }
+  await withTenantTransaction({ accountId: '', userId }, (client) =>
+    client.query(
+      `UPDATE public.user_sessions
+       SET revoked_at = now()
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    )
+  );
 }
 
 export async function createPasswordReset(email: string): Promise<{

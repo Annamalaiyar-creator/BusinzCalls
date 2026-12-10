@@ -1,0 +1,607 @@
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Pool } from 'pg';
+import { closePool, query, runWithTenantScope, withTenantTransaction } from '@/lib/db/pool';
+import {
+  createNativeSession,
+  getActiveNativeSession,
+  revokeNativeSession,
+  createPasswordReset,
+  consumePasswordReset,
+} from '@/lib/auth/session';
+import { findActiveKeyByHash } from '@/lib/api-keys/store';
+import { claimNextQueuedAiJob, reclaimExpiredAiQueueLeases } from '@/lib/ai/request-manager';
+
+function hasLocalPostgres(): boolean {
+  try {
+    execFileSync('which', ['initdb'], { stdio: 'ignore' });
+    execFileSync('which', ['pg_ctl'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (addr && typeof addr === 'object') {
+        const p = addr.port;
+        srv.close(() => resolve(p));
+      } else {
+        reject(new Error('Could not bind free port'));
+      }
+    });
+    srv.on('error', reject);
+  });
+}
+
+function listMigrations(): string[] {
+  const dir = path.join(process.cwd(), 'db', 'migrations');
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()
+    .map((f) => path.join(dir, f));
+}
+
+describe.skipIf(!hasLocalPostgres())(
+  'Phase M9.2 Multi-Tenant Database Security Hardening',
+  () => {
+    let pgDir = '';
+    let port = 0;
+    let superPool: Pool;
+    let appPool: Pool;
+    const origDbUrl = process.env.DATABASE_URL;
+    const origAuthSecret = process.env.AUTH_SESSION_SECRET;
+    const origEncKey = process.env.ENCRYPTION_KEY;
+
+    const compA = crypto.randomUUID();
+    const compB = crypto.randomUUID();
+    const compC = crypto.randomUUID();
+    const userA = crypto.randomUUID();
+    const userB = crypto.randomUUID();
+    const userMulti = crypto.randomUUID();
+    const contactA = crypto.randomUUID();
+    const contactB = crypto.randomUUID();
+    const tagA = crypto.randomUUID();
+    const tagB = crypto.randomUUID();
+    const fieldA = crypto.randomUUID();
+    const fieldB = crypto.randomUUID();
+    const convA = crypto.randomUUID();
+    const convB = crypto.randomUUID();
+    const msgA = crypto.randomUUID();
+    const msgB = crypto.randomUUID();
+    const bcastA = crypto.randomUUID();
+    const bcastB = crypto.randomUUID();
+    const docA = crypto.randomUUID();
+    const docB = crypto.randomUUID();
+    const intA = crypto.randomUUID();
+    const intB = crypto.randomUUID();
+    const wcA = crypto.randomUUID();
+    const wcB = crypto.randomUUID();
+
+    beforeAll(async () => {
+      await closePool().catch(() => {});
+      pgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-m92-pg-'));
+      port = await getFreePort();
+
+      execFileSync(
+        'initdb',
+        ['-D', pgDir, '-U', 'postgres', '-A', 'trust', '--encoding=UTF8'],
+        { stdio: 'ignore' }
+      );
+      execFileSync(
+        'pg_ctl',
+        ['-D', pgDir, '-o', `-p ${port} -k ${pgDir}`, '-l', path.join(pgDir, 'pg.log'), 'start'],
+        { stdio: 'ignore' }
+      );
+
+      superPool = new Pool({
+        connectionString: `postgresql://postgres@127.0.0.1:${port}/postgres`,
+      });
+      await superPool.query(
+        `CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+      );
+      await superPool.query(
+        `CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+      );
+      await superPool.query(`CREATE DATABASE bc_m92_test OWNER businzcalls_migrator;`);
+
+      const migPool = new Pool({
+        connectionString: `postgresql://businzcalls_migrator:mig_pw@127.0.0.1:${port}/bc_m92_test`,
+      });
+      const migrations = listMigrations();
+      expect(migrations.length).toBeGreaterThanOrEqual(30);
+      await migPool.query(`
+        CREATE TABLE IF NOT EXISTS public._native_migrations (
+          filename TEXT PRIMARY KEY,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      for (const file of migrations) {
+        await migPool.query(fs.readFileSync(file, 'utf8'));
+      }
+      await migPool.end();
+
+      const adminDb = new Pool({
+        connectionString: `postgresql://postgres@127.0.0.1:${port}/bc_m92_test`,
+      });
+      await adminDb.query(`GRANT USAGE ON SCHEMA public TO businzcalls_app;`);
+      await adminDb.query(`
+        DO $$
+        DECLARE
+          tbl RECORD;
+        BEGIN
+          FOR tbl IN
+            SELECT tablename
+            FROM pg_tables
+            WHERE schemaname = 'public'
+              AND tablename NOT IN (
+                '_native_migrations',
+                'auth_rate_limits',
+                'password_reset_tokens',
+                'meta_data_deletion_requests'
+              )
+          LOOP
+            EXECUTE format(
+              'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO businzcalls_app',
+              tbl.tablename
+            );
+          END LOOP;
+        END
+        $$;
+      `);
+      await adminDb.query(
+        `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO businzcalls_app;`
+      );
+      await adminDb.query(`
+        GRANT EXECUTE ON FUNCTION
+          public.current_account_id(),
+          public.current_user_id(),
+          public.check_persistent_rate_limit(TEXT, INTEGER, INTEGER),
+          public.create_password_reset_token(TEXT, TEXT, TIMESTAMPTZ),
+          public.consume_password_reset_token(TEXT, TEXT),
+          public.lookup_active_native_session(TEXT),
+          public.lookup_user_for_login(TEXT),
+          public.create_workspace_signup(TEXT, TEXT, TEXT, TEXT),
+          public.lookup_api_key_by_hash(TEXT),
+          public.lookup_whatsapp_verify_tokens(),
+          public.upgrade_whatsapp_verify_token(UUID, TEXT),
+          public.resolve_account_for_phone_number(TEXT),
+          public.list_due_automation_executions(INTEGER),
+          public.list_timed_out_flow_runs(TIMESTAMPTZ, INTEGER),
+          public.claim_next_queued_ai_job(TEXT, INTEGER),
+          public.reclaim_expired_ai_queue_leases()
+        TO businzcalls_app;
+      `);
+
+      // Seed synthetic Tenant A, Tenant B, Tenant C, and multi-company user
+      await adminDb.query(
+        `INSERT INTO public.users (id, email, password_hash)
+         VALUES ($1, 'a@m92.local', 'hashA'), ($2, 'b@m92.local', 'hashB'), ($3, 'multi@m92.local', 'hashM')`,
+        [userA, userB, userMulti]
+      );
+      await adminDb.query(
+        `INSERT INTO public.accounts (id, name, owner_user_id, status, access_type)
+         VALUES ($1, 'Tenant A Co', $4, 'active', 'paid'),
+                ($2, 'Tenant B Co', $5, 'active', 'paid'),
+                ($3, 'Tenant C Co', $5, 'active', 'free_trial')`,
+        [compA, compB, compC, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.profiles (user_id, account_id, account_role, full_name)
+         VALUES ($1, $4, 'owner', 'Owner A'),
+                ($2, $5, 'owner', 'Owner B'),
+                ($3, $4, 'admin', 'Multi User')`,
+        [userA, userB, userMulti, compA, compB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.account_memberships (user_id, account_id, role, is_active)
+         VALUES ($1, $4, 'owner', true),
+                ($2, $5, 'owner', true),
+                ($3, $4, 'admin', true),
+                ($3, $5, 'agent', true)`,
+        [userA, userB, userMulti, compA, compB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.whatsapp_config (id, account_id, user_id, phone_number_id, access_token, verify_token, status)
+         VALUES ($1, $3, $5, 'pn_a_92', 'enc_tok_a', 'vt_a', 'connected'),
+                ($2, $4, $6, 'pn_b_92', 'enc_tok_b', 'vt_b', 'connected')`,
+        [wcA, wcB, compA, compB, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.contacts (id, account_id, user_id, phone, name)
+         VALUES ($1, $3, $5, '+15550001001', 'Contact A'),
+                ($2, $4, $6, '+15550002002', 'Contact B')`,
+        [contactA, contactB, compA, compB, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.tags (id, account_id, user_id, name, color)
+         VALUES ($1, $3, $5, 'Tag A', '#111111'),
+                ($2, $4, $6, 'Tag B', '#222222')`,
+        [tagA, tagB, compA, compB, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.custom_fields (id, account_id, user_id, field_name, field_type)
+         VALUES ($1, $3, $5, 'Field A', 'text'),
+                ($2, $4, $6, 'Field B', 'text')`,
+        [fieldA, fieldB, compA, compB, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.conversations (id, account_id, user_id, contact_id, whatsapp_config_id)
+         VALUES ($1, $3, $5, $7, $9),
+                ($2, $4, $6, $8, $10)`,
+        [convA, convB, compA, compB, userA, userB, contactA, contactB, wcA, wcB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.messages (id, conversation_id, whatsapp_config_id, sender_type, content_type, content_text, message_id)
+         VALUES ($1, $3, $5, 'customer', 'text', 'Hello A', 'wamid_a_92'),
+                ($2, $4, $6, 'customer', 'text', 'Hello B', 'wamid_b_92')`,
+        [msgA, msgB, convA, convB, wcA, wcB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.broadcasts (id, account_id, user_id, name, template_name, status)
+         VALUES ($1, $3, $5, 'Bcast A', 'hello_world', 'draft'),
+                ($2, $4, $6, 'Bcast B', 'hello_world', 'draft')`,
+        [bcastA, bcastB, compA, compB, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.ai_knowledge_documents (id, account_id, created_by, title, content)
+         VALUES ($1, $3, $5, 'Doc A', 'Body A'),
+                ($2, $4, $6, 'Doc B', 'Body B')`,
+        [docA, docB, compA, compB, userA, userB]
+      );
+      await adminDb.query(
+        `INSERT INTO public.integrations (id, account_id, created_by, name, provider, auth_type, status)
+         VALUES ($1, $3, $5, 'CRM A', 'webhook', 'none', 'active'),
+                ($2, $4, $6, 'CRM B', 'webhook', 'none', 'active')`,
+        [intA, intB, compA, compB, userA, userB]
+      );
+      await adminDb.end();
+
+      const appUrl = `postgresql://businzcalls_app:app_pw@127.0.0.1:${port}/bc_m92_test`;
+      appPool = new Pool({ connectionString: appUrl });
+      process.env.DATABASE_URL = appUrl;
+      process.env.AUTH_SESSION_SECRET = 'm92_test_auth_session_secret_0123456789abcdef';
+      process.env.ENCRYPTION_KEY =
+        '1111111111111111111111111111111111111111111111111111111111111111';
+    }, 60_000);
+
+    afterAll(async () => {
+      await closePool().catch(() => {});
+      if (origDbUrl !== undefined) process.env.DATABASE_URL = origDbUrl;
+      else delete process.env.DATABASE_URL;
+      if (origAuthSecret !== undefined) process.env.AUTH_SESSION_SECRET = origAuthSecret;
+      else delete process.env.AUTH_SESSION_SECRET;
+      if (origEncKey !== undefined) process.env.ENCRYPTION_KEY = origEncKey;
+      else delete process.env.ENCRYPTION_KEY;
+      await appPool?.end().catch(() => {});
+      await superPool?.end().catch(() => {});
+      if (pgDir && fs.existsSync(pgDir)) {
+        execFileSync('pg_ctl', ['-D', pgDir, 'stop', '-m', 'immediate'], {
+          stdio: 'ignore',
+        });
+        fs.rmSync(pgDir, { recursive: true, force: true });
+      }
+    });
+
+    it('0030 removes all current_account_id() IS NULL bypasses and fixes peek_account_invitation search_path', async () => {
+      const db = new Pool({
+        connectionString: `postgresql://postgres@127.0.0.1:${port}/bc_m92_test`,
+      });
+      try {
+        const nullPols = await db.query<{ tablename: string; policyname: string }>(
+          `SELECT tablename, policyname
+           FROM pg_policies
+           WHERE schemaname = 'public'
+             AND (COALESCE(qual, '') ILIKE '%current_account_id() IS NULL%'
+                  OR COALESCE(with_check, '') ILIKE '%current_account_id() IS NULL%'
+                  OR COALESCE(qual, '') ILIKE '%current_user_id() IS NULL%'
+                  OR COALESCE(with_check, '') ILIKE '%current_user_id() IS NULL%')`
+        );
+        expect(nullPols.rows).toEqual([]);
+
+        const rlsOff = await db.query<{ relname: string }>(
+          `SELECT c.relname
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity`
+        );
+        const offNames = rlsOff.rows.map((r) => r.relname).sort();
+        expect(offNames).toEqual(['_native_migrations', 'auth_rate_limits']);
+
+        const fnCfg = await db.query<{ proconfig: string[] | null }>(
+          `SELECT proconfig FROM pg_proc WHERE proname = 'peek_account_invitation' LIMIT 1`
+        );
+        expect(fnCfg.rows[0]?.proconfig).toBeTruthy();
+      } finally {
+        await db.end();
+      }
+    });
+
+    it('missing tenant context fails closed across tenant and core tables under businzcalls_app', async () => {
+      const tables = [
+        'accounts',
+        'users',
+        'profiles',
+        'contacts',
+        'conversations',
+        'messages',
+        'tags',
+        'whatsapp_config',
+        'ai_configs',
+        'ai_request_queue',
+        'ai_provider_quota_windows',
+        'api_keys',
+        'account_invitations',
+        'user_sessions',
+        'automations',
+        'flows',
+        'deals',
+        'broadcasts',
+        'integrations',
+        'stored_files',
+      ];
+      for (const tbl of tables) {
+        const res = await appPool.query(`SELECT COUNT(*)::int AS cnt FROM public.${tbl}`);
+        expect(res.rows[0].cnt).toBe(0);
+      }
+
+      await expect(
+        appPool.query(
+          `INSERT INTO public.contacts (account_id, user_id, phone, name) VALUES ($1, $2, '+15559990000', 'NoCtx')`,
+          [compA, userA]
+        )
+      ).rejects.toThrow(/row-level security/i);
+
+      await expect(
+        appPool.query(`INSERT INTO public.accounts (name) VALUES ('Rogue Co')`)
+      ).rejects.toThrow(/row-level security/i);
+    });
+
+    it('enforces Tenant A vs Tenant B isolation and protected account columns under businzcalls_app', async () => {
+      await withTenantTransaction({ accountId: compA, userId: userA }, async (client) => {
+        const accts = await client.query<{ id: string }>(`SELECT id FROM public.accounts`);
+        expect(accts.rows.map((r) => r.id)).toEqual([compA]);
+
+        const contacts = await client.query<{ id: string }>(`SELECT id FROM public.contacts`);
+        expect(contacts.rows.map((r) => r.id)).toEqual([contactA]);
+
+        const msgs = await client.query<{ id: string }>(`SELECT id FROM public.messages`);
+        expect(msgs.rows.map((r) => r.id)).toEqual([msgA]);
+
+        // Cross-tenant UPDATE/DELETE on B affects 0 rows
+        const updB = await client.query(
+          `UPDATE public.contacts SET name = 'Hijacked' WHERE id = $1`,
+          [contactB]
+        );
+        expect(updB.rowCount).toBe(0);
+
+        const delB = await client.query(`DELETE FROM public.contacts WHERE id = $1`, [contactB]);
+        expect(delB.rowCount).toBe(0);
+
+        // Cross-tenant INSERT into B fails RLS
+      });
+
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (client) =>
+          client.query(
+            `INSERT INTO public.contacts (account_id, user_id, phone, name) VALUES ($1, $2, '+15558880000', 'CrossIns')`,
+            [compB, userA]
+          )
+        )
+      ).rejects.toThrow(/row-level security/i);
+
+      // Tenant A cannot modify protected billing/lifecycle columns on its own account
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (client) =>
+          client.query(`UPDATE public.accounts SET access_type = 'complimentary' WHERE id = $1`, [
+            compA,
+          ])
+        )
+      ).rejects.toThrow(/Platform administrator privileges required/i);
+
+      // Tenant A CAN update non-protected columns like name
+      await withTenantTransaction({ accountId: compA, userId: userA }, async (client) => {
+        const okUpd = await client.query(
+          `UPDATE public.accounts SET name = 'Tenant A Updated' WHERE id = $1`,
+          [compA]
+        );
+        expect(okUpd.rowCount).toBe(1);
+      });
+
+      // Multi-company user can see A and B, never C
+      await withTenantTransaction({ accountId: compA, userId: userMulti }, async (client) => {
+        const accts = await client.query<{ id: string }>(
+          `SELECT id FROM public.accounts ORDER BY id`
+        );
+        const ids = accts.rows.map((r) => r.id).sort();
+        expect(ids).toEqual([compA, compB].sort());
+        expect(ids).not.toContain(compC);
+      });
+    });
+
+    it('rejects all cross-tenant foreign key and junction relationships at DB level', async () => {
+      // Cross-tenant contact_tags (contact A + tag B)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(`INSERT INTO public.contact_tags (contact_id, tag_id) VALUES ($1, $2)`, [
+            contactA,
+            tagB,
+          ])
+        )
+      ).rejects.toThrow();
+
+      // Same-tenant contact_tags (contact A + tag A) succeeds
+      await withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+        c.query(
+          `INSERT INTO public.contact_tags (contact_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+          [contactA, tagA]
+        )
+      );
+
+      // Cross-tenant contact_custom_values (contact A + field B)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(
+            `INSERT INTO public.contact_custom_values (contact_id, custom_field_id, value) VALUES ($1, $2, 'x')`,
+            [contactA, fieldB]
+          )
+        )
+      ).rejects.toThrow();
+
+      // Cross-tenant broadcast_recipients (broadcast A + contact B)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(
+            `INSERT INTO public.broadcast_recipients (broadcast_id, contact_id, status) VALUES ($1, $2, 'pending')`,
+            [bcastA, contactB]
+          )
+        )
+      ).rejects.toThrow();
+
+      // Cross-conversation message_reactions (conv A + msg B)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(
+            `INSERT INTO public.message_reactions (conversation_id, message_id, emoji, actor_phone) VALUES ($1, $2, '👍', '+1555')`,
+            [convA, msgB]
+          )
+        )
+      ).rejects.toThrow();
+
+      // Cross-tenant ai_knowledge_chunks (doc B + account A)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(
+            `INSERT INTO public.ai_knowledge_chunks (document_id, account_id, chunk_index, content) VALUES ($1, $2, 0, 'bad')`,
+            [docB, compA]
+          )
+        )
+      ).rejects.toThrow();
+
+      // Cross-tenant integration_sync_logs (int B + account A)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(
+            `INSERT INTO public.integration_sync_logs (integration_id, account_id, direction, entity_type, status) VALUES ($1, $2, 'outbound', 'contact', 'ok')`,
+            [intB, compA]
+          )
+        )
+      ).rejects.toThrow();
+
+      // Cross-tenant conversations (contact B + account A)
+      await expect(
+        withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+          c.query(
+            `INSERT INTO public.conversations (account_id, user_id, contact_id, whatsapp_config_id) VALUES ($1, $2, $3, $4)`,
+            [compA, userA, contactB, wcA]
+          )
+        )
+      ).rejects.toThrow();
+    });
+
+    it('auth, password reset, API keys, webhooks, and AI queue workers function under businzcalls_app', async () => {
+      // Signup + login lookup + session lifecycle
+      const signupRes = await query<{ user_id: string; account_id: string }>(
+        `SELECT * FROM public.create_workspace_signup($1, $2, $3, $4)`,
+        ['newco@m92.local', 'scrypt_hash_val', 'New Owner', 'New Co M92']
+      );
+      expect(signupRes.rows[0]?.user_id).toBeTruthy();
+
+      const loginRes = await query<{ id: string; account_id: string }>(
+        `SELECT id, account_id FROM public.lookup_user_for_login($1)`,
+        ['newco@m92.local']
+      );
+      expect(loginRes.rows[0]?.id).toBe(signupRes.rows[0].user_id);
+
+      const sess = await createNativeSession({
+        userId: signupRes.rows[0].user_id,
+        accountId: signupRes.rows[0].account_id,
+      });
+      const active = await getActiveNativeSession(sess.cookieValue);
+      expect(active?.userId).toBe(signupRes.rows[0].user_id);
+      expect(active?.accountId).toBe(signupRes.rows[0].account_id);
+      expect(await revokeNativeSession(sess.sessionId, signupRes.rows[0].user_id)).toBe(true);
+      expect(await getActiveNativeSession(sess.cookieValue)).toBeNull();
+
+      // Password reset
+      const rst = await createPasswordReset('newco@m92.local');
+      expect(rst?.rawToken).toBeTruthy();
+      expect(await consumePasswordReset(rst!.rawToken, 'next_hash_123456')).toBe(true);
+
+      // API key lookup
+      const rawKeyHash = crypto.createHash('sha256').update('callz_live_m92').digest('hex');
+      await withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+        c.query(
+          `INSERT INTO public.api_keys (account_id, created_by, name, key_prefix, key_hash, scopes)
+           VALUES ($1, $2, 'M92 Key', 'callz_live', $3, ARRAY['contacts:read'])`,
+          [compA, userA, rawKeyHash]
+        )
+      );
+      const foundKey = await findActiveKeyByHash(rawKeyHash);
+      expect(foundKey?.account_id).toBe(compA);
+
+      // Webhook helpers
+      const tokens = await query<{ id: string }>(
+        `SELECT id FROM public.lookup_whatsapp_verify_tokens()`
+      );
+      expect(tokens.rows.length).toBeGreaterThanOrEqual(2);
+      const resolvedAcct = await query<{ account_id: string }>(
+        `SELECT account_id FROM public.resolve_account_for_phone_number('pn_a_92')`
+      );
+      expect(resolvedAcct.rows[0]?.account_id).toBe(compA);
+
+      // AI queue worker helpers
+      await withTenantTransaction({ accountId: compA, userId: userA }, (c) =>
+        c.query(
+          `INSERT INTO public.ai_request_queue (account_id, provider, org_quota_key, status)
+           VALUES ($1, 'groq', 'groq:test', 'queued')`,
+          [compA]
+        )
+      );
+      const job = await claimNextQueuedAiJob('worker-m92');
+      expect(job?.account_id).toBe(compA);
+      expect(await reclaimExpiredAiQueueLeases()).toBe(0);
+    });
+
+    it('connection pool never leaks tenant context across concurrent requests or rollbacks', async () => {
+      const results = await Promise.all([
+        withTenantTransaction({ accountId: compA, userId: userA }, async (c) => {
+          const r = await c.query<{ id: string }>(`SELECT id FROM public.contacts`);
+          return r.rows.map((x) => x.id);
+        }),
+        withTenantTransaction({ accountId: compB, userId: userB }, async (c) => {
+          const r = await c.query<{ id: string }>(`SELECT id FROM public.contacts`);
+          return r.rows.map((x) => x.id);
+        }),
+        runWithTenantScope({ accountId: compA, userId: userA }, async () => {
+          const r = await query<{ id: string }>(`SELECT id FROM public.contacts`);
+          return r.rows.map((x) => x.id);
+        }),
+        withTenantTransaction({ accountId: compA, userId: userA }, async () => {
+          throw new Error('forced rollback');
+        }).catch(() => 'rolled_back'),
+      ]);
+
+      expect(results[0]).toEqual([contactA]);
+      expect(results[1]).toEqual([contactB]);
+      expect(results[2]).toEqual([contactA]);
+      expect(results[3]).toBe('rolled_back');
+
+      // After all concurrent/rolled-back transactions, bare pool query has NO tenant context
+      const after = await query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM public.contacts`
+      );
+      expect(after.rows[0].cnt).toBe(0);
+    });
+  }
+);

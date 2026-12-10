@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db';
+import { withTenantTransaction } from '@/lib/db/pool';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { getActiveNativeSession } from '@/lib/auth/session';
@@ -27,9 +27,13 @@ export async function POST(request: Request) {
     );
   }
 
-  const { rows } = await query<{ password_hash: string }>(
-    'SELECT password_hash FROM public.users WHERE id = $1 LIMIT 1',
-    [session.userId]
+  const { rows } = await withTenantTransaction(
+    { accountId: session.accountId, userId: session.userId },
+    (client) =>
+      client.query<{ password_hash: string }>(
+        'SELECT password_hash FROM public.users WHERE id = $1 LIMIT 1',
+        [session.userId]
+      )
   );
   const userRow = rows[0];
   if (!userRow || !(await verifyPassword(currentPassword, userRow.password_hash))) {
@@ -40,9 +44,13 @@ export async function POST(request: Request) {
   }
 
   const nextHash = await hashPassword(newPassword);
-  await query(
-    'UPDATE public.users SET password_hash = $1, updated_at = now() WHERE id = $2',
-    [nextHash, session.userId]
+  await withTenantTransaction(
+    { accountId: session.accountId, userId: session.userId },
+    (client) =>
+      client.query(
+        'UPDATE public.users SET password_hash = $1, updated_at = now() WHERE id = $2',
+        [nextHash, session.userId]
+      )
   );
 
   return NextResponse.json({ success: true });

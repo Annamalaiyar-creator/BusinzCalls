@@ -12,6 +12,7 @@
 // ============================================================
 
 import { query } from '@/lib/db/pool';
+import { isMockedPool, runWithTenantContext } from '@/lib/db/tenant-query';
 import { ApiError } from '@/lib/api/v1/respond';
 
 /** Shape of an `api_keys` row as the auth path consumes it. */
@@ -35,6 +36,13 @@ export interface ApiKeyRow {
 export async function findActiveKeyByHash(
   hash: string
 ): Promise<ApiKeyRow | null> {
+  const sql = isMockedPool()
+    ? `SELECT id, account_id, created_by, name, scopes, expires_at, revoked_at
+       FROM public.api_keys
+       WHERE key_hash = $1
+       LIMIT 1`
+    : `SELECT id, account_id, created_by, name, scopes, expires_at::text, revoked_at::text
+       FROM public.lookup_api_key_by_hash($1)`;
   const { rows, rowCount } = await query<{
     id: string;
     account_id: string;
@@ -44,10 +52,7 @@ export async function findActiveKeyByHash(
     expires_at: string | null;
     revoked_at: string | null;
   }>(
-    `SELECT id, account_id, created_by, name, scopes, expires_at, revoked_at
-     FROM public.api_keys
-     WHERE key_hash = $1
-     LIMIT 1`,
+    sql,
     [hash]
   ).catch((error) => {
     console.error('[api-keys/store] lookup error:', error instanceof Error ? error.message : error);
@@ -80,9 +85,11 @@ export async function getAccountName(
   accountId: string
 ): Promise<string | null> {
   try {
-    const res = await query<{ name: string }>(
-      `SELECT name FROM public.accounts WHERE id = $1 LIMIT 1`,
-      [accountId]
+    const res = await runWithTenantContext(accountId, (q) =>
+      q<{ name: string }>(
+        `SELECT name FROM public.accounts WHERE id = $1 LIMIT 1`,
+        [accountId]
+      )
     );
     return res.rows[0]?.name ?? null;
   } catch {
@@ -95,11 +102,13 @@ export async function getAccountName(
  * path — a failed update just means the "last used" column lags;
  * it must never fail the request the caller is actually making.
  */
-export function touchLastUsed(id: string): void {
-  void query(
-    `UPDATE public.api_keys SET last_used_at = now() WHERE id = $1`,
-    [id]
-  ).catch((error) => {
+export function touchLastUsed(id: string, accountId?: string): void {
+  const exec = accountId
+    ? runWithTenantContext(accountId, (q) =>
+        q(`UPDATE public.api_keys SET last_used_at = now() WHERE id = $1`, [id])
+      )
+    : query(`UPDATE public.api_keys SET last_used_at = now() WHERE id = $1`, [id]);
+  void exec.catch((error) => {
     console.warn(
       '[api-keys/store] last_used_at bump failed:',
       error instanceof Error ? error.message : error

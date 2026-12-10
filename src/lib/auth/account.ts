@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { getActiveNativeSession } from '@/lib/auth/session';
 import { query } from '@/lib/db/pool';
+import { runWithTenantContext, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { hasMinRole, isAccountRole, type AccountRole } from './roles';
 import {
   hasPermission,
@@ -92,6 +93,10 @@ export async function getCurrentAccount(options?: {
     throw new UnauthorizedError();
   }
 
+  return runWithTenantScopeSafe(
+    { accountId: session.accountId, userId: session.userId },
+    async () => {
+
   let profileRow: { account_id: string | null; account_role: string | null } | undefined;
   try {
     const res = await query<{ account_id: string | null; account_role: string | null }>(
@@ -147,24 +152,28 @@ export async function getCurrentAccount(options?: {
 
   let accountRow: Partial<AccountEntitlementRow> & { id: string; name: string } | undefined;
   try {
-    const res = await query<Partial<AccountEntitlementRow> & { id: string; name: string }>(
-      `SELECT id, name, timezone, status, access_type, trial_days,
-              trial_starts_at::text, trial_ends_at::text,
-              trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
-              expiry_behavior, subscription_ends_at::text,
-              configured_limits, enabled_features, owner_user_id, lifecycle_version
-       FROM public.accounts
-       WHERE id = $1
-       LIMIT 1`,
-      [effectiveAccountId]
+    const res = await runWithTenantContext(effectiveAccountId, (q) =>
+      q<Partial<AccountEntitlementRow> & { id: string; name: string }>(
+        `SELECT id, name, timezone, status, access_type, trial_days,
+                trial_starts_at::text, trial_ends_at::text,
+                trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
+                expiry_behavior, subscription_ends_at::text,
+                configured_limits, enabled_features, owner_user_id, lifecycle_version
+         FROM public.accounts
+         WHERE id = $1
+         LIMIT 1`,
+        [effectiveAccountId]
+      )
     );
     accountRow = res.rows[0];
   } catch (accountErr) {
     const code = (accountErr as { code?: string })?.code;
     if (code === '42703' || code === '42P01') {
-      const basic = await query<{ id: string; name: string }>(
-        `SELECT id, name FROM public.accounts WHERE id = $1 LIMIT 1`,
-        [effectiveAccountId]
+      const basic = await runWithTenantContext(effectiveAccountId, (q) =>
+        q<{ id: string; name: string }>(
+          `SELECT id, name FROM public.accounts WHERE id = $1 LIMIT 1`,
+          [effectiveAccountId]
+        )
       );
       accountRow = basic.rows[0];
     } else {
@@ -229,6 +238,7 @@ export async function getCurrentAccount(options?: {
     role: effectiveRoleRaw,
     account: { id: accountRow.id, name: accountRow.name },
   };
+  });
 }
 
 export async function requireRole(min: AccountRole): Promise<AccountContext> {

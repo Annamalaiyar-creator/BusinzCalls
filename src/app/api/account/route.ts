@@ -19,6 +19,7 @@ import {
   toErrorResponse,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -31,23 +32,25 @@ const t = getT('Api');
 export async function GET() {
   try {
     const ctx = await getCurrentAccount();
-    const { rows } = await query<{
-      reply_target_minutes: number;
-      default_currency: string;
-    }>(
-      `SELECT reply_target_minutes, default_currency
-       FROM public.accounts
-       WHERE id = $1
-       LIMIT 1`,
-      [ctx.accountId]
-    );
-    return NextResponse.json({
-      account: {
-        ...ctx.account,
-        reply_target_minutes: rows[0]?.reply_target_minutes ?? 5,
-        default_currency: rows[0]?.default_currency ?? 'USD',
-      },
-      role: ctx.role,
+    return await runWithTenantScopeSafe({ accountId: ctx.accountId, userId: ctx.userId }, async () => {
+      const { rows } = await query<{
+        reply_target_minutes: number;
+        default_currency: string;
+      }>(
+        `SELECT reply_target_minutes, default_currency
+         FROM public.accounts
+         WHERE id = $1
+         LIMIT 1`,
+        [ctx.accountId]
+      );
+      return NextResponse.json({
+        account: {
+          ...ctx.account,
+          reply_target_minutes: rows[0]?.reply_target_minutes ?? 5,
+          default_currency: rows[0]?.default_currency ?? 'USD',
+        },
+        role: ctx.role,
+      });
     });
   } catch (err) {
     return toErrorResponse(err);

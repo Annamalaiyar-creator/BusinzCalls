@@ -1,5 +1,6 @@
 import { requireApiKey } from '@/lib/auth/api-context';
 import { query } from '@/lib/db/pool';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { ok, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import {
   getContactById,
@@ -14,10 +15,12 @@ export async function GET(
 ) {
   try {
     const ctx = await requireApiKey(request, 'contacts:read');
-    const { id } = await params;
-    const contact = await getContactById(ctx.accountId, id);
-    if (!contact) return fail('not_found', 'Contact not found', 404);
-    return ok(contact);
+    return await runWithTenantScopeSafe({ accountId: ctx.accountId }, async () => {
+      const { id } = await params;
+      const contact = await getContactById(ctx.accountId, id);
+      if (!contact) return fail('not_found', 'Contact not found', 404);
+      return ok(contact);
+    });
   } catch (err) {
     return toApiErrorResponse(err);
   }

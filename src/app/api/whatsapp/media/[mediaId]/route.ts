@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
@@ -33,6 +34,7 @@ export async function GET(
     }
 
     const { accountId, userId, role } = await getCurrentAccount();
+    return await runWithTenantScopeSafe({ accountId, userId }, async () => {
 
     const limit = checkRateLimit(
       `whatsapp-media:${userId}`,
@@ -90,6 +92,7 @@ export async function GET(
     return new Response(new Uint8Array(buffer), {
       status: 200,
       headers: mediaProxyHeaders(mediaId, contentType || mediaInfo.mimeType),
+    });
     });
   } catch (error) {
     if (

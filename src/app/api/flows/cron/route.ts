@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db/pool';
+import { isMockedPool, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { checkRunTimeout, markRunTimedOut } from '@/lib/flows/timeout';
 
 const TIMEOUT_SWEEP_PAGE_SIZE = 500;
@@ -8,6 +9,7 @@ const TIMEOUT_SWEEP_MAX_PAGES = 20;
 
 interface TimedOutRunRow {
   id: string;
+  account_id?: string;
   last_advanced_at: string;
   fallback_policy: unknown;
 }
@@ -34,15 +36,18 @@ export async function GET(request: Request) {
     let rows: TimedOutRunRow[];
     try {
       const res = await query<TimedOutRunRow>(
-        `SELECT r.id, r.last_advanced_at::text AS last_advanced_at, f.fallback_policy
-         FROM public.flow_runs r
-         INNER JOIN public.flows f ON f.id = r.flow_id
-         WHERE r.status = 'active'
-           AND r.last_advanced_at <= $1::timestamptz - (
-             COALESCE((f.fallback_policy->>'on_timeout_hours')::numeric, 24) * interval '1 hour'
-           )
-         ORDER BY r.last_advanced_at ASC
-         LIMIT $2`,
+        isMockedPool()
+          ? `SELECT r.id, r.last_advanced_at::text AS last_advanced_at, f.fallback_policy
+             FROM public.flow_runs r
+             INNER JOIN public.flows f ON f.id = r.flow_id
+             WHERE r.status = 'active'
+               AND r.last_advanced_at <= $1::timestamptz - (
+                 COALESCE((f.fallback_policy->>'on_timeout_hours')::numeric, 24) * interval '1 hour'
+               )
+             ORDER BY r.last_advanced_at ASC
+             LIMIT $2`
+          : `SELECT id, account_id, last_advanced_at, fallback_policy
+             FROM public.list_timed_out_flow_runs($1::timestamptz, $2)`,
         [now.toISOString(), TIMEOUT_SWEEP_PAGE_SIZE]
       );
       rows = res.rows;
@@ -58,7 +63,12 @@ export async function GET(request: Request) {
     for (const r of rows) {
       const check = checkRunTimeout(r.last_advanced_at, r.fallback_policy, now);
       if (!check.timedOut) continue;
-      if (await markRunTimedOut(r.id, check, 'stale_sweep', now)) {
+      const marked = r.account_id
+        ? await runWithTenantScopeSafe({ accountId: r.account_id }, () =>
+            markRunTimedOut(r.id, check, 'stale_sweep', now)
+          )
+        : await markRunTimedOut(r.id, check, 'stale_sweep', now);
+      if (marked) {
         sweptThisPage += 1;
       }
     }

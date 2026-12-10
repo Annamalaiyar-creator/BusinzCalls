@@ -5,6 +5,7 @@ import {
   toErrorResponse,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { validateInteractivePayload } from '@/lib/whatsapp/interactive';
 import { getT } from '@/lib/i18n/translate';
 
@@ -13,13 +14,15 @@ const t = getT('Api');
 export async function GET() {
   try {
     const { accountId } = await getCurrentAccount();
-    const { rows } = await query(
-      `SELECT * FROM public.quick_replies
-       WHERE account_id = $1
-       ORDER BY created_at DESC`,
-      [accountId]
-    );
-    return NextResponse.json({ quick_replies: rows });
+    return await runWithTenantScopeSafe({ accountId }, async () => {
+      const { rows } = await query(
+        `SELECT * FROM public.quick_replies
+         WHERE account_id = $1
+         ORDER BY created_at DESC`,
+        [accountId]
+      );
+      return NextResponse.json({ quick_replies: rows });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

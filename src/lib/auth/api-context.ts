@@ -33,6 +33,7 @@ import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import {
   evaluateCompanyAccess,
   type AccountEntitlementRow,
@@ -108,14 +109,16 @@ export async function requireApiKey(
   }
 
   const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
-  const acctRes = await query<Partial<AccountEntitlementRow>>(
-    `SELECT id, name, timezone, status, access_type, trial_days,
-            trial_starts_at::text, trial_ends_at::text,
-            trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
-            expiry_behavior, subscription_ends_at::text,
-            configured_limits, enabled_features, owner_user_id, lifecycle_version
-     FROM public.accounts WHERE id = $1 LIMIT 1`,
-    [row.account_id]
+  const acctRes = await runWithTenantContext(row.account_id, (q) =>
+    q<Partial<AccountEntitlementRow>>(
+      `SELECT id, name, timezone, status, access_type, trial_days,
+              trial_starts_at::text, trial_ends_at::text,
+              trial_start_policy, trial_grace_days, trial_grace_ends_at::text,
+              expiry_behavior, subscription_ends_at::text,
+              configured_limits, enabled_features, owner_user_id, lifecycle_version
+       FROM public.accounts WHERE id = $1 LIMIT 1`,
+      [row.account_id]
+    )
   ).catch(() => ({ rows: [] as Array<Partial<AccountEntitlementRow>> }));
 
   const acct = acctRes.rows[0];
@@ -173,7 +176,7 @@ export async function requireApiKey(
     }
   }
 
-  touchLastUsed(row.id);
+  touchLastUsed(row.id, row.account_id);
 
   return {
     authType: 'api_key',

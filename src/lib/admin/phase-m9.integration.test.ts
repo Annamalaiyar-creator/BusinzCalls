@@ -255,10 +255,13 @@ describe.skipIf(!hasLocalPostgres())('Phase M9 Production Hardening & Acceptance
       }
     }
 
+    await l6Pool.query('BEGIN');
+    await l6Pool.query(`SELECT set_config('app.account_id', $1, true)`, [acctId]);
     const wa = await l6Pool.query<{ access_token: string }>(
       `SELECT access_token FROM public.whatsapp_config WHERE account_id = $1`,
       [acctId]
     );
+    await l6Pool.query('COMMIT');
     expect(decrypt(wa.rows[0].access_token)).toBe('EAAB_VRM_EXISTING_TOKEN');
   });
 
@@ -367,16 +370,22 @@ describe.skipIf(!hasLocalPostgres())('Phase M9 Production Hardening & Acceptance
     });
 
     // Trial expiry blocks outbound, renewal restores
+    await setup.query('BEGIN');
+    await setup.query(`SELECT set_config('app.platform_admin_context', '1', true)`);
     await setup.query(
       `UPDATE public.accounts SET trial_ends_at = now() - interval '1 hour' WHERE id = $1`,
       [compId]
     );
+    await setup.query('COMMIT');
     expect((await checkCompanyOutboundEligibility(compId)).allowed).toBe(false);
 
+    await setup.query('BEGIN');
+    await setup.query(`SELECT set_config('app.platform_admin_context', '1', true)`);
     await setup.query(
       `UPDATE public.accounts SET status = 'active', access_type = 'paid', subscription_ends_at = now() + interval '30 days' WHERE id = $1`,
       [compId]
     );
+    await setup.query('COMMIT');
     expect((await checkCompanyOutboundEligibility(compId)).allowed).toBe(true);
     expect(
       evaluateCompanyAccess({

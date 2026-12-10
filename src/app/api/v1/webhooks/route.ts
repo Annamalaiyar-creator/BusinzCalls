@@ -1,5 +1,6 @@
 import { requireApiKey } from '@/lib/auth/api-context';
 import { query } from '@/lib/db/pool';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { normalizeEvents } from '@/lib/webhooks/events';
@@ -13,26 +14,27 @@ import {
 export async function GET(request: Request) {
   try {
     const ctx = await requireApiKey(request, 'webhooks:manage');
+    return await runWithTenantScopeSafe({ accountId: ctx.accountId }, async () => {
+      let data: Array<Record<string, unknown>>;
+      try {
+        const res = await query<Record<string, unknown>>(
+          `SELECT ${WEBHOOK_PUBLIC_COLUMNS}
+           FROM public.webhook_endpoints
+           WHERE account_id = $1
+           ORDER BY created_at DESC`,
+          [ctx.accountId]
+        );
+        data = res.rows;
+      } catch (error) {
+        console.error('[api/v1/webhooks] list error:', error);
+        return fail('internal', 'Failed to list webhooks', 500);
+      }
 
-    let data: Array<Record<string, unknown>>;
-    try {
-      const res = await query<Record<string, unknown>>(
-        `SELECT ${WEBHOOK_PUBLIC_COLUMNS}
-         FROM public.webhook_endpoints
-         WHERE account_id = $1
-         ORDER BY created_at DESC`,
-        [ctx.accountId]
+      return okList(
+        data.map((r) => serializeWebhookEndpoint(r)),
+        null
       );
-      data = res.rows;
-    } catch (error) {
-      console.error('[api/v1/webhooks] list error:', error);
-      return fail('internal', 'Failed to list webhooks', 500);
-    }
-
-    return okList(
-      data.map((r) => serializeWebhookEndpoint(r)),
-      null
-    );
+    });
   } catch (err) {
     return toApiErrorResponse(err);
   }

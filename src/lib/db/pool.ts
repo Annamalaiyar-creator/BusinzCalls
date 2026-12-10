@@ -1,4 +1,19 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
+
+export interface TenantScopeContext {
+  accountId: string;
+  userId?: string | null;
+}
+
+const tenantContextStorage = new AsyncLocalStorage<TenantScopeContext>();
+
+export function runWithTenantScope<T>(
+  ctx: TenantScopeContext,
+  fn: () => Promise<T>
+): Promise<T> {
+  return tenantContextStorage.run(ctx, fn);
+}
 
 const globalForPg = globalThis as unknown as { __businzcallsPgPool?: Pool };
 
@@ -43,6 +58,10 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params?: unknown[]
 ): Promise<QueryResult<T>> {
+  const scope = tenantContextStorage.getStore();
+  if (scope) {
+    return withTenantTransaction(scope, (client) => client.query<T>(text, params));
+  }
   return getPool().query<T>(text, params);
 }
 
@@ -60,7 +79,7 @@ export async function withTenantTransaction<T>(
   try {
     await client.query('BEGIN');
     await client.query(
-      "SELECT set_config('app.account_id', $1, true), set_config('app.user_id', $2, true)",
+      "SELECT set_config('app.account_id', $1, true), set_config('app.user_id', $2, true), set_config('app.platform_admin_context', '', true)",
       [ctx.accountId, ctx.userId ?? '']
     );
     const result = await fn(client);
