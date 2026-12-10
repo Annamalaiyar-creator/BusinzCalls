@@ -66,13 +66,5 @@ export function getAdminPoolSafe() {
   if (isMockedPool()) {
     return dbPool.getPool();
   }
-  try {
-    const fn = (dbPool as { getServicePool?: typeof dbPool.getServicePool }).getServicePool;
-    if (typeof fn === 'function') {
-      return fn('admin');
-    }
-  } catch {
-    // Fall back to mocked getPool() in partial unit-test mocks
-  }
-  return dbPool.getPool();
+  return dbPool.getServicePool('admin');
 }

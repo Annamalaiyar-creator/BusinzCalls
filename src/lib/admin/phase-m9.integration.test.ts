@@ -84,6 +84,18 @@ describe.skipIf(!hasLocalPostgres())('Phase M9 Production Hardening & Acceptance
     await superPool.query(
       `CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
     );
+    await superPool.query(
+      `CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
     await superPool.query(`CREATE DATABASE bc_m9_fresh OWNER businzcalls_migrator;`);
     await superPool.query(`CREATE DATABASE bc_m9_l6 OWNER businzcalls_migrator;`);
 

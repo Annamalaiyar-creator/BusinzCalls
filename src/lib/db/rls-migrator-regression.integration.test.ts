@@ -54,6 +54,10 @@ describe('Restricted Migrator & Runtime RLS Regression (0001-0020)', () => {
     });
     await basePool.query(`CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE ROLE businzcalls_app LOGIN PASSWORD 'app' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE DATABASE ${dbName} OWNER businzcalls_migrator`);
     await basePool.end();
 

@@ -70,6 +70,8 @@ describe('Phase M2 — Super Admin Company Management, Owner Onboarding & Multi-
     await basePool.query(`CREATE ROLE businzcalls_app LOGIN PASSWORD 'app' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk' NOSUPERUSER NOBYPASSRLS`);
+    await basePool.query(`CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk' NOSUPERUSER NOBYPASSRLS`);
     await basePool.query(`CREATE DATABASE ${dbName} OWNER businzcalls_migrator`);
     await basePool.end();
 

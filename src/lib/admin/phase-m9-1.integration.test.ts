@@ -96,6 +96,12 @@ describe.skipIf(!hasLocalPostgres())('Phase M9.1 Auth, Onboarding, MFA & Company
     await superPool.query(
       `CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
     );
+    await superPool.query(
+      `CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
     await superPool.query(`CREATE DATABASE bc_m91_test OWNER businzcalls_migrator;`);
 
     const migPool = new Pool({

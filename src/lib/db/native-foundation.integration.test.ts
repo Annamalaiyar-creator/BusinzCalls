@@ -63,10 +63,22 @@ describe.skipIf(!hasLocalPostgres())('Native PostgreSQL Step A Integration', () 
     });
     await basePool.query('CREATE DATABASE businzcalls;');
     await basePool.query(
+      "CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig_test_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
       "CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_test_pw' NOSUPERUSER NOBYPASSRLS;"
     );
     await basePool.query(
       "CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_test_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_test_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_test_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_test_pw' NOSUPERUSER NOBYPASSRLS;"
     );
     await basePool.query('GRANT ALL PRIVILEGES ON DATABASE businzcalls TO businzcalls_app;');
     await basePool.end();

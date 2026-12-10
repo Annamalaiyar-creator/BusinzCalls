@@ -6,7 +6,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
-import { closePool, query, runWithTenantScope, withTenantTransaction } from '@/lib/db/pool';
+import {
+  closePool,
+  getServicePool,
+  query,
+  runWithTenantScope,
+  serviceQuery,
+  validatePoolIdentity,
+  withTenantTransaction,
+} from '@/lib/db/pool';
+import { getAdminPoolSafe } from '@/lib/db/tenant-query';
+import { runNativeMigrations } from '@/lib/db/migrate';
+import {
+  claimNextQueuedAiJob,
+  reclaimExpiredAiQueueLeases,
+  reconcileActualTokenUsage,
+  tryReservePersistentQuota,
+} from '@/lib/ai/request-manager';
+
 import {
   createNativeSession,
   getActiveNativeSession,
@@ -15,7 +32,6 @@ import {
   consumePasswordReset,
 } from '@/lib/auth/session';
 import { findActiveKeyByHash } from '@/lib/api-keys/store';
-import { claimNextQueuedAiJob, reclaimExpiredAiQueueLeases } from '@/lib/ai/request-manager';
 
 function hasLocalPostgres(): boolean {
   try {
@@ -66,6 +82,9 @@ describe.skipIf(!hasLocalPostgres())(
     const origWebhookUrl = process.env.WEBHOOK_DATABASE_URL;
     const origAuthSecret = process.env.AUTH_SESSION_SECRET;
     const origEncKey = process.env.ENCRYPTION_KEY;
+    const origRequireSeparateRoles = process.env.REQUIRE_SEPARATE_DB_ROLES;
+    const origExpectedDb = process.env.EXPECTED_DATABASE_NAME;
+    const suUrl = () => `postgresql://postgres:pg_su_pw@127.0.0.1:${port}/bc_m92_test`;
 
     const compA = crypto.randomUUID();
     const compB = crypto.randomUUID();
@@ -96,12 +115,18 @@ describe.skipIf(!hasLocalPostgres())(
       await closePool().catch(() => {});
       pgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-m92-pg-'));
       port = await getFreePort();
+      const pwFile = `${pgDir}.pw`;
+      fs.writeFileSync(pwFile, 'pg_su_pw\n', { mode: 0o600 });
 
-      execFileSync(
-        'initdb',
-        ['-D', pgDir, '-U', 'postgres', '-A', 'trust', '--encoding=UTF8'],
-        { stdio: 'ignore' }
-      );
+      try {
+        execFileSync(
+          'initdb',
+          ['-D', pgDir, '-U', 'postgres', '-A', 'scram-sha-256', `--pwfile=${pwFile}`, '--encoding=UTF8'],
+          { stdio: 'ignore' }
+        );
+      } finally {
+        if (fs.existsSync(pwFile)) fs.unlinkSync(pwFile);
+      }
       execFileSync(
         'pg_ctl',
         ['-D', pgDir, '-o', `-p ${port} -k ${pgDir}`, '-l', path.join(pgDir, 'pg.log'), 'start'],
@@ -109,7 +134,7 @@ describe.skipIf(!hasLocalPostgres())(
       );
 
       superPool = new Pool({
-        connectionString: `postgresql://postgres@127.0.0.1:${port}/postgres`,
+        connectionString: `postgresql://postgres:pg_su_pw@127.0.0.1:${port}/postgres`,
       });
       await superPool.query(
         `CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
@@ -138,7 +163,7 @@ describe.skipIf(!hasLocalPostgres())(
       expect(migrations.length).toBeGreaterThanOrEqual(30);
       await migPool.query(`
         CREATE TABLE IF NOT EXISTS public._native_migrations (
-          filename TEXT PRIMARY KEY,
+          name TEXT PRIMARY KEY,
           applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
       `);
@@ -148,7 +173,7 @@ describe.skipIf(!hasLocalPostgres())(
       await migPool.end();
 
       const adminDb = new Pool({
-        connectionString: `postgresql://postgres@127.0.0.1:${port}/bc_m92_test`,
+        connectionString: suUrl(),
       });
       await adminDb.query(`GRANT USAGE ON SCHEMA public TO businzcalls_app;`);
       await adminDb.query(`
@@ -166,7 +191,11 @@ describe.skipIf(!hasLocalPostgres())(
                 'password_reset_tokens',
                 'meta_data_deletion_requests',
                 'users',
-                'ai_provider_quota_windows'
+                'ai_provider_quota_windows',
+                'ai_quota_reconciliations',
+                'platform_admins',
+                'platform_admin_sessions',
+                'platform_audit_logs'
               )
           LOOP
             EXECUTE format(
@@ -188,9 +217,7 @@ describe.skipIf(!hasLocalPostgres())(
           public.current_account_id(),
           public.current_user_id(),
           public.is_trusted_platform_admin(),
-          public.check_persistent_rate_limit(TEXT, INTEGER, INTEGER),
-          public.reserve_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER),
-          public.reconcile_ai_provider_quota(TEXT, TIMESTAMPTZ, INTEGER, INTEGER)
+          public.check_persistent_rate_limit(TEXT, INTEGER, INTEGER)
         TO businzcalls_app;
       `);
 
@@ -288,6 +315,8 @@ describe.skipIf(!hasLocalPostgres())(
       process.env.AUTH_SESSION_SECRET = 'm92_test_auth_session_secret_0123456789abcdef';
       process.env.ENCRYPTION_KEY =
         '1111111111111111111111111111111111111111111111111111111111111111';
+      process.env.REQUIRE_SEPARATE_DB_ROLES = 'true';
+      process.env.EXPECTED_DATABASE_NAME = 'bc_m92_test';
     }, 60_000);
 
     afterAll(async () => {
@@ -306,19 +335,33 @@ describe.skipIf(!hasLocalPostgres())(
       else delete process.env.AUTH_SESSION_SECRET;
       if (origEncKey !== undefined) process.env.ENCRYPTION_KEY = origEncKey;
       else delete process.env.ENCRYPTION_KEY;
+      if (origRequireSeparateRoles !== undefined) {
+        process.env.REQUIRE_SEPARATE_DB_ROLES = origRequireSeparateRoles;
+      } else {
+        delete process.env.REQUIRE_SEPARATE_DB_ROLES;
+      }
+      if (origExpectedDb !== undefined) {
+        process.env.EXPECTED_DATABASE_NAME = origExpectedDb;
+      } else {
+        delete process.env.EXPECTED_DATABASE_NAME;
+      }
       await appPool?.end().catch(() => {});
       await superPool?.end().catch(() => {});
       if (pgDir && fs.existsSync(pgDir)) {
-        execFileSync('pg_ctl', ['-D', pgDir, 'stop', '-m', 'immediate'], {
-          stdio: 'ignore',
-        });
+        try {
+          execFileSync('pg_ctl', ['-D', pgDir, 'stop', '-m', 'immediate'], {
+            stdio: 'ignore',
+          });
+        } catch {
+          // Ignore if postgres failed to start
+        }
         fs.rmSync(pgDir, { recursive: true, force: true });
       }
     });
 
     it('0030 removes all current_account_id() IS NULL bypasses and fixes peek_account_invitation search_path', async () => {
       const db = new Pool({
-        connectionString: `postgresql://postgres@127.0.0.1:${port}/bc_m92_test`,
+        connectionString: suUrl(),
       });
       try {
         const nullPols = await db.query<{ tablename: string; policyname: string }>(
@@ -588,8 +631,9 @@ describe.skipIf(!hasLocalPostgres())(
         expect(left.rows).toHaveLength(0);
       });
 
-      // Shared AI quota works via SECURITY DEFINER functions for businzcalls_app
-      const qRes = await query<{ request_count: number }>(
+      // Shared AI quota works via SECURITY DEFINER functions for businzcalls_worker
+      const qRes = await serviceQuery<{ request_count: number }>(
+        'worker',
         `SELECT request_count FROM public.reserve_ai_provider_quota('groq:m92', now(), 100)`
       );
       expect(qRes.rows[0]?.request_count).toBe(1);
@@ -690,6 +734,304 @@ describe.skipIf(!hasLocalPostgres())(
         `SELECT COUNT(*)::int AS cnt FROM public.contacts`
       );
       expect(after.rows[0].cnt).toBe(0);
+    });
+
+    it('0032 eliminates all bare app.platform_admin_context and duplicate policies and blocks spoofing across populated tables', async () => {
+      const su = new Pool({ connectionString: suUrl() });
+      try {
+        const barePolicies = await su.query<{ tablename: string; policyname: string }>(
+          `SELECT tablename, policyname
+           FROM pg_policies
+           WHERE schemaname = 'public'
+             AND (
+               COALESCE(qual, '') ILIKE '%platform_admin_context%'
+               OR COALESCE(with_check, '') ILIKE '%platform_admin_context%'
+               OR policyname = 'platform_admin_context_isolation'
+             )`
+        );
+        expect(barePolicies.rows).toEqual([]);
+
+        // Verify password_reset_tokens policy requires trusted auth/migrator role
+        const prtPol = await su.query<{ qual: string }>(
+          `SELECT qual FROM pg_policies WHERE schemaname = 'public' AND tablename = 'password_reset_tokens' AND policyname = 'password_reset_tokens_isolation'`
+        );
+        expect(prtPol.rows[0]?.qual).toContain('businzcalls_auth');
+
+        // Seed a platform_admins row and a password_reset_tokens row as superuser
+        const paId = crypto.randomUUID();
+        await su.query(
+          `INSERT INTO public.platform_admins (id, email, full_name, password_hash, is_active)
+           VALUES ($1, 'sa@m92.local', 'SA', 'hash', true)`,
+          [paId]
+        );
+        const prtId = crypto.randomUUID();
+        await su.query(
+          `INSERT INTO public.password_reset_tokens (id, user_id, token_hash, expires_at)
+           VALUES ($1, $2, 'prt_hash_m92', now() + interval '1 hour')`,
+          [prtId, userA]
+        );
+      } finally {
+        await su.end();
+      }
+
+      // Spoofing app.platform_admin_context = '1' & app.password_reset_fn = '1' as businzcalls_app must fail closed
+      const client = await appPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `SELECT set_config('app.platform_admin_context', '1', true), set_config('app.password_reset_fn', '1', true)`
+        );
+        const msgs = await client.query(`SELECT id FROM public.messages`);
+        expect(msgs.rows).toEqual([]);
+        const memberships = await client.query(`SELECT id FROM public.account_memberships`);
+        expect(memberships.rows).toEqual([]);
+        await expect(
+          client.query(`SELECT id FROM public.platform_admins`)
+        ).rejects.toMatchObject({ code: '42501' });
+        await client.query('ROLLBACK');
+
+        await client.query('BEGIN');
+        await client.query(
+          `SELECT set_config('app.platform_admin_context', '1', true), set_config('app.password_reset_fn', '1', true)`
+        );
+        await expect(
+          client.query(`SELECT id FROM public.password_reset_tokens`)
+        ).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await client.query('ROLLBACK').catch(() => {});
+        client.release();
+      }
+    });
+
+    it('enforces profile INSERT/DELETE, cross-company admin inheritance prevention, and last-owner guard', async () => {
+      const attackerId = crypto.randomUUID();
+      const su = new Pool({ connectionString: suUrl() });
+      try {
+        await su.query(
+          `INSERT INTO public.users (id, email, password_hash) VALUES ($1, 'inherit@m92.local', 'h')`,
+          [attackerId]
+        );
+        // Attacker is OWNER in Company A (profiles), but only EMPLOYEE in Company B (or no membership in C)
+        await su.query(
+          `INSERT INTO public.profiles (id, user_id, account_id, email, full_name, account_role)
+           VALUES (gen_random_uuid(), $1, $2, 'inherit@m92.local', 'Attacker', 'owner')`,
+          [attackerId, compA]
+        );
+        await su.query(
+          `INSERT INTO public.account_memberships (account_id, user_id, role, is_active)
+           VALUES ($1, $2, 'owner', true), ($3, $2, 'employee', true)`,
+          [compA, attackerId, compB]
+        );
+      } finally {
+        await su.end();
+      }
+
+      // Cross-company inheritance: attacker scoped to Company B or C must NOT inherit owner role from Company A profile
+      await expect(
+        withTenantTransaction({ accountId: compB, userId: attackerId }, (c) =>
+          c.query(
+            `INSERT INTO public.account_memberships (account_id, user_id, role, is_active)
+             VALUES ($1, $2, 'admin', true)`,
+            [compB, userB]
+          )
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        withTenantTransaction({ accountId: compC, userId: attackerId }, (c) =>
+          c.query(
+            `INSERT INTO public.profiles (id, user_id, account_id, email, full_name, account_role)
+             VALUES (gen_random_uuid(), $1, $2, 'inherit@m92.local', 'Attacker', 'owner')`,
+            [attackerId, compC]
+          )
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Unauthorized profile DELETE by employee fails with 42501
+      await expect(
+        withTenantTransaction({ accountId: compB, userId: attackerId }, (c) =>
+          c.query(`DELETE FROM public.profiles WHERE account_id = $1 AND user_id = $2`, [compB, userB])
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Last-owner guard: Owner B cannot delete or demote themselves when they are the sole active owner of Company B
+      await expect(
+        withTenantTransaction({ accountId: compB, userId: userB }, (c) =>
+          c.query(`DELETE FROM public.account_memberships WHERE account_id = $1 AND user_id = $2`, [compB, userB])
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        withTenantTransaction({ accountId: compB, userId: userB }, (c) =>
+          c.query(
+            `UPDATE public.account_memberships SET role = 'admin' WHERE account_id = $1 AND user_id = $2`,
+            [compB, userB]
+          )
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+
+    it('enforces strict pool separation and identity validation under REQUIRE_SEPARATE_DB_ROLES=true', async () => {
+      // Missing ADMIN_DATABASE_URL must throw (no fallback to app pool)
+      const savedAdmin = process.env.ADMIN_DATABASE_URL;
+      await closePool();
+      delete process.env.ADMIN_DATABASE_URL;
+      expect(() => getAdminPoolSafe()).toThrow(/ADMIN_DATABASE_URL is required/);
+
+      // Wrong role in ADMIN_DATABASE_URL (businzcalls_app) must fail validatePoolIdentity
+      process.env.ADMIN_DATABASE_URL = process.env.DATABASE_URL;
+      const wrongRolePool = getServicePool('admin');
+      await expect(validatePoolIdentity('admin', wrongRolePool)).rejects.toThrow(
+        /Strict DB role mismatch/
+      );
+
+      // Superuser runtime credential must be rejected
+      const suRuntimePool = new Pool({ connectionString: suUrl() });
+      await expect(validatePoolIdentity('app', suRuntimePool)).rejects.toThrow(
+        /must not have SUPERUSER or BYPASSRLS/
+      );
+      await suRuntimePool.end();
+
+      // Wrong EXPECTED_DATABASE_NAME must be rejected
+      process.env.ADMIN_DATABASE_URL = savedAdmin;
+      await closePool();
+      process.env.EXPECTED_DATABASE_NAME = 'wrong_db_name';
+      await expect(
+        serviceQuery('admin', 'SELECT 1')
+      ).rejects.toThrow(/does not match expected database/);
+
+      // Restore valid config
+      process.env.EXPECTED_DATABASE_NAME = 'bc_m92_test';
+      await closePool();
+      const ok = await serviceQuery<{ usr: string }>('admin', 'SELECT current_user AS usr');
+      expect(ok.rows[0]?.usr).toBe('businzcalls_admin');
+    });
+
+    it('locks AI quota functions & legacy invitation peek to trusted service roles with idempotent reconciliation', async () => {
+      // businzcalls_app cannot execute reserve_ai_provider_quota, reconcile_ai_provider_quota, or peek_account_invitation
+      await expect(
+        appPool.query(
+          `SELECT * FROM public.reserve_ai_provider_quota('groq:test', now(), 100)`
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        appPool.query(
+          `SELECT public.reconcile_ai_provider_quota('groq:test', now(), 50, -50, 'idem-app-1')`
+        )
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        appPool.query(`SELECT * FROM public.peek_account_invitation('nonexistent')`)
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // businzcalls_worker succeeds via request-manager helpers & prevents duplicate reconciliation
+      const quotaRes = await tryReservePersistentQuota({
+        accountId: compA,
+        orgQuotaKey: 'groq:closure-test',
+        estimatedTokens: 500,
+        maxOrgRpm: 100,
+        maxOrgTpm: 100_000,
+        maxWorkspaceRpm: 100,
+      });
+      expect(quotaRes.allowed).toBe(true);
+
+      const idemKey = `idem-${crypto.randomUUID()}`;
+      await reconcileActualTokenUsage({
+        orgQuotaKey: 'groq:closure-test',
+        estimatedTokens: 500,
+        actualTokens: 320,
+        idempotencyKey: idemKey,
+      });
+      // Second reconciliation with same idempotencyKey must not double-count actual_tokens
+      await reconcileActualTokenUsage({
+        orgQuotaKey: 'groq:closure-test',
+        estimatedTokens: 500,
+        actualTokens: 320,
+        idempotencyKey: idemKey,
+      });
+
+      const windowMinute = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+      const workerCheck = await serviceQuery<{ actual_tokens: number }>(
+        'worker',
+        `SELECT actual_tokens FROM public.ai_provider_quota_windows WHERE quota_key = $1 AND window_minute = $2`,
+        ['groq:closure-test', windowMinute]
+      );
+      expect(workerCheck.rows[0]?.actual_tokens).toBe(320);
+
+      // Out-of-bounds tokens must fail with SQLSTATE 22023
+      await expect(
+        serviceQuery(
+          'worker',
+          `SELECT * FROM public.reserve_ai_provider_quota('groq:closure-test', now(), 99999999)`
+        )
+      ).rejects.toMatchObject({ code: '22023' });
+    });
+
+    it('serializes concurrent runNativeMigrations and fails immediately if lock-holding connection drops', async () => {
+      const migDbUrl = `postgresql://businzcalls_migrator:mig_pw@127.0.0.1:${port}/bc_m92_test`;
+      const tmpMigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-m92-mig-'));
+      fs.writeFileSync(
+        path.join(tmpMigDir, '9999_lock_test.sql'),
+        'SELECT pg_sleep(0.15);'
+      );
+
+      try {
+        // Two simultaneous runNativeMigrations invocations must serialize cleanly
+        const [r1, r2] = await Promise.all([
+          runNativeMigrations({
+            connectionString: migDbUrl,
+            migrationsDir: tmpMigDir,
+            expectedDatabase: 'bc_m92_test',
+            expectedUser: 'businzcalls_migrator',
+            lockTimeoutMs: 5000,
+          }),
+          runNativeMigrations({
+            connectionString: migDbUrl,
+            migrationsDir: tmpMigDir,
+            expectedDatabase: 'bc_m92_test',
+            expectedUser: 'businzcalls_migrator',
+            lockTimeoutMs: 5000,
+          }),
+        ]);
+        const totalApplied = r1.applied.length + r2.applied.length;
+        expect(totalApplied).toBe(1);
+
+        // Lock timeout when another session holds the advisory lock
+        const blocker = new Pool({ connectionString: migDbUrl });
+        const blockerClient = await blocker.connect();
+        await blockerClient.query('SELECT pg_advisory_lock(728391045)');
+        try {
+          await expect(
+            runNativeMigrations({
+              connectionString: migDbUrl,
+              migrationsDir: tmpMigDir,
+              expectedDatabase: 'bc_m92_test',
+              lockTimeoutMs: 250,
+            })
+          ).rejects.toThrow(/Timed out after 250ms waiting for migration advisory lock/);
+        } finally {
+          await blockerClient.query('SELECT pg_advisory_unlock(728391045)').catch(() => {});
+          blockerClient.release();
+          await blocker.end();
+        }
+
+        // Connection interruption during migration fails immediately (does not continue on replacement connection)
+        fs.writeFileSync(
+          path.join(tmpMigDir, '9999_kill_test.sql'),
+          'SELECT pg_terminate_backend(pg_backend_pid());'
+        );
+        await expect(
+          runNativeMigrations({
+            connectionString: migDbUrl,
+            migrationsDir: tmpMigDir,
+            expectedDatabase: 'bc_m92_test',
+            reapplyAll: true,
+          })
+        ).rejects.toThrow();
+      } finally {
+        fs.rmSync(tmpMigDir, { recursive: true, force: true });
+      }
     });
   }
 );

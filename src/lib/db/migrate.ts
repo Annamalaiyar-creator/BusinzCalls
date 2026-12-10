@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
+
+const MIGRATION_ADVISORY_LOCK_ID = 728391045;
 
 /**
  * Strip top-level wrapping `BEGIN;` / `COMMIT;` statements from a SQL file
@@ -13,15 +15,46 @@ function stripOuterTransaction(sql: string): string {
     .replace(/\s*COMMIT\s*;\s*(?:--[^\n]*\n|\s)*$/i, '');
 }
 
+async function acquireAdvisoryLock(
+  client: PoolClient,
+  lockTimeoutMs: number,
+  assertHealthy: () => void
+): Promise<void> {
+  const deadline = Date.now() + lockTimeoutMs;
+  while (true) {
+    assertHealthy();
+    const res = await client.query<{ acquired: boolean }>(
+      'SELECT pg_try_advisory_lock($1) AS acquired',
+      [MIGRATION_ADVISORY_LOCK_ID]
+    );
+    if (res.rows[0]?.acquired) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${lockTimeoutMs}ms waiting for migration advisory lock.`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 /**
  * Version-controlled SQL migration runner for native PostgreSQL.
  * Uses `MIGRATION_DATABASE_URL` when set (allowing a separate restricted
  * `businzcalls_migrator` role) and falls back to `DATABASE_URL`.
+ *
+ * All operations (target verification, bounded advisory lock, history lookup,
+ * SQL execution, history insert, and unlock) run on a single dedicated
+ * PoolClient so session-level advisory locks can never drift or silently
+ * continue on a replacement connection if the lock-holding session drops.
  */
 export async function runNativeMigrations(options?: {
   connectionString?: string;
   migrationsDir?: string;
   expectedDatabase?: string;
+  expectedUser?: string;
+  lockTimeoutMs?: number;
   reapplyAll?: boolean;
 }): Promise<{
   applied: string[];
@@ -53,11 +86,30 @@ export async function runNativeMigrations(options?: {
   const skipped: string[] = [];
   let database = '';
   let user = '';
+  let client: PoolClient | null = null;
+  let lockHeld = false;
+  let connectionLost: Error | null = null;
+
+  const assertHealthy = () => {
+    if (connectionLost) {
+      throw new Error(
+        `Migration lock-holding connection failed: ${connectionLost.message}`
+      );
+    }
+  };
 
   try {
-    await pool.query('SELECT pg_advisory_lock(728391045)');
+    client = await pool.connect();
+    client.on('error', (err) => {
+      connectionLost = err;
+    });
 
-    const idRes = await pool.query<{ db: string; usr: string }>(
+    const lockTimeoutMs = options?.lockTimeoutMs ?? 30_000;
+    await acquireAdvisoryLock(client, lockTimeoutMs, assertHealthy);
+    lockHeld = true;
+
+    assertHealthy();
+    const idRes = await client.query<{ db: string; usr: string }>(
       'SELECT current_database() AS db, current_user AS usr'
     );
     database = idRes.rows[0]?.db ?? '';
@@ -68,20 +120,26 @@ export async function runNativeMigrations(options?: {
         `Target database mismatch: expected "${options.expectedDatabase}", connected to "${database}"`
       );
     }
+    if (options?.expectedUser && user !== options.expectedUser) {
+      throw new Error(
+        `Target migrator role mismatch: expected "${options.expectedUser}", connected as "${user}"`
+      );
+    }
 
-    await pool.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS public._native_migrations (
         name TEXT PRIMARY KEY,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
     `);
 
-    const existing = await pool.query<{ name: string }>(
+    const existing = await client.query<{ name: string }>(
       'SELECT name FROM public._native_migrations'
     );
     const doneSet = new Set(existing.rows.map((r) => r.name));
 
     for (const file of files) {
+      assertHealthy();
       if (!options?.reapplyAll && doneSet.has(file)) {
         skipped.push(file);
         continue;
@@ -89,7 +147,6 @@ export async function runNativeMigrations(options?: {
 
       const rawSql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
       const sql = stripOuterTransaction(rawSql);
-      const client = await pool.connect();
       try {
         await client.query('BEGIN');
         await client.query(sql);
@@ -103,13 +160,18 @@ export async function runNativeMigrations(options?: {
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         throw err;
-      } finally {
-        client.release();
       }
     }
   } finally {
-    await pool.query('SELECT pg_advisory_unlock(728391045)').catch(() => {});
-    await pool.end();
+    if (client) {
+      if (lockHeld && !connectionLost) {
+        await client
+          .query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_ID])
+          .catch(() => {});
+      }
+      client.release(Boolean(connectionLost));
+    }
+    await pool.end().catch(() => {});
   }
 
   return { applied, skipped, database, user };

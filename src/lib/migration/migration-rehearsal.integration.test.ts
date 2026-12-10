@@ -77,7 +77,22 @@ describe.skipIf(!hasLocalPostgres())('Step D Full Migration Rehearsal', () => {
     await basePool.query('CREATE DATABASE legacy_supabase;');
     await basePool.query('CREATE DATABASE businzcalls;');
     await basePool.query(
+      "CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig_reh_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
       "CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_reh_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_reh_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_reh_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_reh_pw' NOSUPERUSER NOBYPASSRLS;"
+    );
+    await basePool.query(
+      "CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_reh_pw' NOSUPERUSER NOBYPASSRLS;"
     );
     await basePool.end();
 

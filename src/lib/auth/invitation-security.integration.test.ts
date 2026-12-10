@@ -25,6 +25,7 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
   let pgDir: string;
   let adminPool: Pool;
   let appPool: Pool;
+  let authPool: Pool;
 
   beforeAll(async () => {
     pgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-inv0009-'));
@@ -40,6 +41,7 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
 
     const adminUrl = `postgresql://postgres@127.0.0.1:${port}/businzcalls`;
     const appUrl = `postgresql://businzcalls_app:testpass@127.0.0.1:${port}/businzcalls`;
+    const authUrl = `postgresql://businzcalls_auth:testpass@127.0.0.1:${port}/businzcalls`;
     execFileSync(
       'psql',
       [`postgresql://postgres@127.0.0.1:${port}/postgres`, '-c', 'CREATE DATABASE businzcalls;'],
@@ -52,7 +54,12 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
         '-v',
         'ON_ERROR_STOP=1',
         '-c',
-        `CREATE ROLE businzcalls_app LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`,
+        `CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+         CREATE ROLE businzcalls_app LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+         CREATE ROLE businzcalls_admin LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+         CREATE ROLE businzcalls_auth LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+         CREATE ROLE businzcalls_worker LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+         CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'testpass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`,
       ],
       { stdio: 'ignore' }
     );
@@ -70,16 +77,18 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
         '-v',
         'ON_ERROR_STOP=1',
         '-c',
-        'GRANT USAGE ON SCHEMA public TO businzcalls_app; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO businzcalls_app; GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO businzcalls_app;',
+        'GRANT USAGE ON SCHEMA public TO businzcalls_app, businzcalls_auth; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO businzcalls_app; GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO businzcalls_app;',
       ],
       { stdio: 'ignore' }
     );
 
     adminPool = new Pool({ connectionString: adminUrl });
     appPool = new Pool({ connectionString: appUrl });
+    authPool = new Pool({ connectionString: authUrl });
   }, 30_000);
 
   afterAll(async () => {
+    await authPool?.end().catch(() => {});
     await appPool?.end().catch(() => {});
     await adminPool?.end().catch(() => {});
     if (pgDir) {
@@ -131,7 +140,7 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
     userId: string,
     email: string | null
   ) {
-    const client = await appPool.connect();
+    const client = await authPool.connect();
     try {
       await client.query('BEGIN');
       if (ctx) {
@@ -152,6 +161,9 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
       ]);
       await client.query('COMMIT');
       return res.rows[0];
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
     } finally {
       client.release();
     }
@@ -174,18 +186,21 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
       pub_redeem: boolean;
       pub_new: boolean;
       app_redeem: boolean;
+      auth_redeem: boolean;
     }>(
       `SELECT
          has_function_privilege('public', 'public.peek_account_invitation(text)', 'EXECUTE') AS pub_peek,
          has_function_privilege('public', 'public.redeem_account_invitation(text, uuid, text)', 'EXECUTE') AS pub_redeem,
          has_function_privilege('public', 'public.redeem_invitation_new_user(text, text, text, text)', 'EXECUTE') AS pub_new,
-         has_function_privilege('businzcalls_app', 'public.redeem_account_invitation(text, uuid, text)', 'EXECUTE') AS app_redeem`
+         has_function_privilege('businzcalls_app', 'public.redeem_account_invitation(text, uuid, text)', 'EXECUTE') AS app_redeem,
+         has_function_privilege('businzcalls_auth', 'public.redeem_account_invitation(text, uuid, text)', 'EXECUTE') AS auth_redeem`
     );
     expect(privs.rows[0]).toEqual({
       pub_peek: false,
       pub_redeem: false,
       pub_new: false,
-      app_redeem: true,
+      app_redeem: false,
+      auth_redeem: true,
     });
   });
 
@@ -270,7 +285,7 @@ describe('0009 secure invitation redemption (businzcalls_app + RLS)', () => {
 
     // Shareable invite via redeem_invitation_new_user must leave email_verified_at NULL
     const inv2 = await seedInvite(dest.acct, { email: null });
-    const newRes = await appPool.query<{
+    const newRes = await authPool.query<{
       status: number;
       user_id: string;
     }>(`SELECT status, user_id FROM public.redeem_invitation_new_user($1, $2, $3, $4)`, [

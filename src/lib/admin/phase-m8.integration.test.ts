@@ -87,6 +87,18 @@ describe.skipIf(!hasLocalPostgres())('Phase M8 Complete SaaS Security & E2E Veri
     await superPool.query(
       `CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
     );
+    await superPool.query(
+      `CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
+    await superPool.query(
+      `CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`
+    );
     await superPool.query(`CREATE DATABASE bc_m8_fresh OWNER businzcalls_migrator;`);
     await superPool.query(`CREATE DATABASE bc_m8_l6_upgrade OWNER businzcalls_migrator;`);
 

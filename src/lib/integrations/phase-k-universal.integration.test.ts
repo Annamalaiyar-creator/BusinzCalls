@@ -58,8 +58,23 @@ describe.skipIf(!hasLocalPostgres())(
       adminPool = new Pool({ host: '127.0.0.1', port, user: 'postgres', database: 'postgres' });
       await adminPool.query(
         `DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_migrator') THEN
+            CREATE ROLE businzcalls_migrator LOGIN PASSWORD 'mig_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          END IF;
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_app') THEN
             CREATE ROLE businzcalls_app LOGIN PASSWORD 'app_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_admin') THEN
+            CREATE ROLE businzcalls_admin LOGIN PASSWORD 'adm_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_auth') THEN
+            CREATE ROLE businzcalls_auth LOGIN PASSWORD 'auth_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_worker') THEN
+            CREATE ROLE businzcalls_worker LOGIN PASSWORD 'wrk_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_webhook') THEN
+            CREATE ROLE businzcalls_webhook LOGIN PASSWORD 'whk_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
           END IF;
         END $$;`
       );

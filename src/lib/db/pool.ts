@@ -20,6 +20,15 @@ export function runWithTenantScope<T>(
 const globalForPg = globalThis as unknown as {
   __businzcallsPgPool?: Pool;
   __businzcallsServicePools?: Partial<Record<ServiceRoleName, Pool>>;
+  __businzcallsValidatedPools?: WeakMap<Pool, Promise<void>>;
+};
+
+const EXPECTED_DB_ROLE: Record<ServiceRoleName, string> = {
+  app: 'businzcalls_app',
+  admin: 'businzcalls_admin',
+  auth: 'businzcalls_auth',
+  worker: 'businzcalls_worker',
+  webhook: 'businzcalls_webhook',
 };
 
 function validateConnectionString(url: string, label: string): void {
@@ -96,6 +105,91 @@ export function getServicePool(role: Exclude<ServiceRoleName, 'app'>): Pool {
   return pool;
 }
 
+export async function validatePoolIdentity(
+  role: ServiceRoleName,
+  pool: Pool = role === 'app' ? getPool() : getServicePool(role)
+): Promise<void> {
+  if (!globalForPg.__businzcallsValidatedPools) {
+    globalForPg.__businzcallsValidatedPools = new WeakMap();
+  }
+  const existing = globalForPg.__businzcallsValidatedPools.get(pool);
+  if (existing) {
+    return existing;
+  }
+
+  const checkPromise = (async () => {
+    const { rows } = await pool.query<{
+      usr: string;
+      db: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      rolcreaterole: boolean;
+      rolcreatedb: boolean;
+      has_priv_membership: boolean;
+    }>(
+      `SELECT
+         current_user AS usr,
+         current_database() AS db,
+         r.rolsuper,
+         r.rolbypassrls,
+         r.rolcreaterole,
+         r.rolcreatedb,
+         (
+           (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_admin') AND pg_has_role(current_user, 'businzcalls_admin', 'MEMBER'))
+           OR (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_auth') AND pg_has_role(current_user, 'businzcalls_auth', 'MEMBER'))
+           OR (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_worker') AND pg_has_role(current_user, 'businzcalls_worker', 'MEMBER'))
+           OR (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_webhook') AND pg_has_role(current_user, 'businzcalls_webhook', 'MEMBER'))
+           OR (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'businzcalls_migrator') AND pg_has_role(current_user, 'businzcalls_migrator', 'MEMBER'))
+         ) AS has_priv_membership
+       FROM pg_roles r
+       WHERE r.rolname = current_user`
+    );
+
+    const row = rows[0];
+    if (!row) {
+      throw new Error(`Unable to verify database role identity for "${role}" pool.`);
+    }
+
+    if (row.rolsuper || row.rolbypassrls) {
+      throw new Error(
+        `Database role "${row.usr}" for "${role}" pool must not have SUPERUSER or BYPASSRLS privileges.`
+      );
+    }
+
+    const expectedDb = process.env.EXPECTED_DATABASE_NAME?.trim();
+    if (expectedDb && row.db !== expectedDb) {
+      throw new Error(
+        `Database "${row.db}" for "${role}" pool does not match expected database "${expectedDb}".`
+      );
+    }
+
+    if (process.env.REQUIRE_SEPARATE_DB_ROLES === 'true') {
+      const expectedRole = EXPECTED_DB_ROLE[role];
+      if (row.usr !== expectedRole) {
+        throw new Error(
+          `Strict DB role mismatch for "${role}" pool: connected as "${row.usr}", expected "${expectedRole}".`
+        );
+      }
+      if (row.rolcreaterole || row.rolcreatedb) {
+        throw new Error(
+          `Runtime role "${row.usr}" for "${role}" pool must not have CREATEROLE or CREATEDB privileges.`
+        );
+      }
+      if (role === 'app' && row.has_priv_membership) {
+        throw new Error(
+          `Ordinary app role "${row.usr}" must not inherit privileged service or migrator roles.`
+        );
+      }
+    }
+  })().catch((err) => {
+    globalForPg.__businzcallsValidatedPools?.delete(pool);
+    throw err;
+  });
+
+  globalForPg.__businzcallsValidatedPools.set(pool, checkPromise);
+  return checkPromise;
+}
+
 export async function closePool(): Promise<void> {
   if (globalForPg.__businzcallsPgPool) {
     await globalForPg.__businzcallsPgPool.end();
@@ -117,7 +211,9 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
   if (scope) {
     return withTenantTransaction(scope, (client) => client.query<T>(text, params));
   }
-  return getPool().query<T>(text, params);
+  const pool = getPool();
+  await validatePoolIdentity('app', pool);
+  return pool.query<T>(text, params);
 }
 
 export async function serviceQuery<T extends QueryResultRow = QueryResultRow>(
@@ -125,7 +221,9 @@ export async function serviceQuery<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params?: unknown[]
 ): Promise<QueryResult<T>> {
-  return getServicePool(role).query<T>(text, params);
+  const pool = getServicePool(role);
+  await validatePoolIdentity(role, pool);
+  return pool.query<T>(text, params);
 }
 
 /**
@@ -138,7 +236,9 @@ export async function withTenantTransaction<T>(
   ctx: { accountId: string; userId?: string | null },
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  const client = await getPool().connect();
+  const pool = getPool();
+  await validatePoolIdentity('app', pool);
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query(
@@ -161,7 +261,9 @@ export async function withServiceTransaction<T>(
   fn: (client: PoolClient) => Promise<T>,
   ctx?: { accountId?: string; userId?: string | null }
 ): Promise<T> {
-  const client = await getServicePool(role).connect();
+  const pool = getServicePool(role);
+  await validatePoolIdentity(role, pool);
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
     if (ctx?.accountId !== undefined || ctx?.userId !== undefined) {

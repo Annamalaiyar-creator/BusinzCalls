@@ -126,7 +126,8 @@ export async function tryReservePersistentQuota(params: {
 
   try {
     if (!isMockedPool()) {
-      const orgRes = await query<{ request_count: number; reserved_tokens: number }>(
+      const orgRes = await runServiceQuery<{ request_count: number; reserved_tokens: number }>(
+        'worker',
         `SELECT request_count, reserved_tokens FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3)`,
         [params.orgQuotaKey, windowMinute, params.estimatedTokens]
       );
@@ -136,7 +137,8 @@ export async function tryReservePersistentQuota(params: {
         return { allowed: false, retryAfterMs: Math.max(200, msLeft), reason: 'org_quota_exceeded' };
       }
 
-      const wsRes = await query<{ request_count: number }>(
+      const wsRes = await runServiceQuery<{ request_count: number }>(
+        'worker',
         `SELECT request_count FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3)`,
         [wsKey, windowMinute, params.estimatedTokens]
       );
@@ -187,14 +189,17 @@ export async function reconcileActualTokenUsage(params: {
   orgQuotaKey: string;
   estimatedTokens: number;
   actualTokens: number;
+  idempotencyKey?: string;
 }): Promise<void> {
   const windowMinute = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
   const delta = params.actualTokens - params.estimatedTokens;
+  const idempotencyKey = params.idempotencyKey ?? crypto.randomUUID();
   try {
     if (!isMockedPool()) {
-      await query(
-        `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4)`,
-        [params.orgQuotaKey, windowMinute, params.actualTokens, delta]
+      await runServiceQuery(
+        'worker',
+        `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5)`,
+        [params.orgQuotaKey, windowMinute, params.actualTokens, delta, idempotencyKey]
       );
       return;
     }
@@ -298,6 +303,7 @@ export async function executeManagedAiRequest<T>(
           orgQuotaKey: orgKey,
           estimatedTokens: est,
           actualTokens: res.usage.totalTokens,
+          idempotencyKey: params.idempotencyKey,
         });
       }
       return res;
