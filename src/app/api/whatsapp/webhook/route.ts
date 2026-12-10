@@ -1,5 +1,5 @@
 import { NextResponse, after } from 'next/server';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import { writeTenantFile } from '@/lib/storage/native-storage';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api';
@@ -779,6 +779,7 @@ async function lookupInternalIdByMetaId(
  * skipped so the webhook still acks 200 to Meta.
  */
 async function handleReaction(
+  accountId: string,
   message: WhatsAppMessage,
   conversationId: string,
   contactId: string
@@ -800,10 +801,12 @@ async function handleReaction(
 
   if (!reaction.emoji) {
     try {
-      await query(
-        `DELETE FROM public.message_reactions
-         WHERE message_id = $1 AND actor_type = 'customer' AND actor_id = $2`,
-        [targetInternalId, contactId]
+      await withTenantTransaction({ accountId }, (client) =>
+        client.query(
+          `DELETE FROM public.message_reactions
+           WHERE message_id = $1 AND actor_type = 'customer' AND actor_id = $2`,
+          [targetInternalId, contactId]
+        )
       );
     } catch (delError) {
       console.error(
@@ -815,13 +818,15 @@ async function handleReaction(
   }
 
   try {
-    await query(
-      `INSERT INTO public.message_reactions (
-         message_id, conversation_id, actor_type, actor_id, emoji
-       ) VALUES ($1, $2, 'customer', $3, $4)
-       ON CONFLICT (message_id, actor_type, actor_id)
-       DO UPDATE SET emoji = EXCLUDED.emoji`,
-      [targetInternalId, conversationId, contactId, reaction.emoji]
+    await withTenantTransaction({ accountId }, (client) =>
+      client.query(
+        `INSERT INTO public.message_reactions (
+           message_id, conversation_id, actor_type, actor_id, emoji
+         ) VALUES ($1, $2, 'customer', $3, $4)
+         ON CONFLICT (message_id, actor_type, actor_id)
+         DO UPDATE SET emoji = EXCLUDED.emoji`,
+        [targetInternalId, conversationId, contactId, reaction.emoji]
+      )
     );
   } catch (upsertError) {
     console.error(
@@ -904,7 +909,7 @@ async function processMessage(
   // into `messages`, never bump unread_count, never update last_message_text.
   // Done before parseMessageContent so the media-URL fetch is skipped.
   if (message.type === 'reaction') {
-    await handleReaction(message, conversation.id, contactRecord.id);
+    await handleReaction(accountId, message, conversation.id, contactRecord.id);
     return;
   }
 

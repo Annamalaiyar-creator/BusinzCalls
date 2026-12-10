@@ -1,5 +1,5 @@
 import { requireApiKey } from '@/lib/auth/api-context';
-import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import {
   parseListParams,
@@ -58,23 +58,25 @@ export async function GET(request: Request) {
 
     let rows: Array<{ created_at: string; id: string } & Record<string, unknown>>;
     try {
-      const res = await query<{ created_at: string; id: string } & Record<string, unknown>>(
-        `SELECT c.*,
-                c.created_at::text AS created_at,
-                c.updated_at::text AS updated_at,
-                COALESCE(
-                  json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
-                  FILTER (WHERE t.id IS NOT NULL),
-                  '[]'::json
-                ) AS tags
-         FROM public.contacts c
-         LEFT JOIN public.contact_tags ct ON ct.contact_id = c.id
-         LEFT JOIN public.tags t ON t.id = ct.tag_id
-         WHERE ${conditions.join(' AND ')}
-         GROUP BY c.id
-         ORDER BY c.created_at DESC, c.id DESC
-         LIMIT $${limitIdx}`,
-        params
+      const res = await runWithTenantContext(ctx.accountId, (q) =>
+        q<{ created_at: string; id: string } & Record<string, unknown>>(
+          `SELECT c.*,
+                  c.created_at::text AS created_at,
+                  c.updated_at::text AS updated_at,
+                  COALESCE(
+                    json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FILTER (WHERE t.id IS NOT NULL),
+                    '[]'::json
+                  ) AS tags
+           FROM public.contacts c
+           LEFT JOIN public.contact_tags ct ON ct.contact_id = c.id
+           LEFT JOIN public.tags t ON t.id = ct.tag_id
+           WHERE ${conditions.join(' AND ')}
+           GROUP BY c.id
+           ORDER BY c.created_at DESC, c.id DESC
+           LIMIT $${limitIdx}`,
+          params
+        )
       );
       rows = res.rows;
     } catch (error) {

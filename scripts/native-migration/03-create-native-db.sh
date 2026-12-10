@@ -37,13 +37,45 @@ done
 PGPASSWORD="$MIGRATOR_PW" psql -h "$PG_HOST" -p "$PG_PORT" -U "$MIGRATOR_ROLE" -d "$TARGET_DB" -v ON_ERROR_STOP=1 <<SQL
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO $APP_ROLE;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO $APP_ROLE;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO $APP_ROLE;
-REVOKE ALL ON FUNCTION public.peek_account_invitation_v2(TEXT) FROM PUBLIC;
 DO \$\$
 DECLARE
+  v_tbl RECORD;
   v_fn REGPROCEDURE;
 BEGIN
+  FOR v_tbl IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename NOT IN (
+        '_native_migrations',
+        'auth_rate_limits',
+        'password_reset_tokens',
+        'meta_data_deletion_requests'
+      )
+  LOOP
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO %I', v_tbl.tablename, '$APP_ROLE');
+  END LOOP;
+
+  FOR v_tbl IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename IN (
+        '_native_migrations',
+        'auth_rate_limits',
+        'password_reset_tokens',
+        'meta_data_deletion_requests'
+      )
+  LOOP
+    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC', v_tbl.tablename);
+    EXECUTE format('REVOKE ALL ON public.%I FROM %I', v_tbl.tablename, '$APP_ROLE');
+  END LOOP;
+
+  IF to_regprocedure('public.peek_account_invitation_v2(text)') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.peek_account_invitation_v2(TEXT) FROM PUBLIC;
+  END IF;
+
   FOR v_fn IN
     SELECT p.oid::regprocedure
     FROM pg_proc p
@@ -58,7 +90,9 @@ BEGIN
         'redeem_invitation_new_user',
         'lookup_whatsapp_config_for_webhook',
         'check_whatsapp_phone_owner',
-        'check_persistent_rate_limit'
+        'check_persistent_rate_limit',
+        'create_password_reset_token',
+        'consume_password_reset_token'
       )
   LOOP
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', v_fn, '$APP_ROLE');

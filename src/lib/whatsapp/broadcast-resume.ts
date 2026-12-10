@@ -1,4 +1,5 @@
 import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import {
   BroadcastError,
   type BroadcastPlan,
@@ -110,23 +111,25 @@ export async function planBroadcastResume(
   let rows: RecipientRow[];
   let totalInScope: number;
   try {
-    const [dataRes, countRes] = await Promise.all([
-      query<RecipientRow>(
-        `SELECT br.id, br.template_params, c.phone
-         FROM public.broadcast_recipients br
-         LEFT JOIN public.contacts c ON c.id = br.contact_id
-         WHERE br.broadcast_id = $1 AND br.status = ANY($2::text[])
-         ORDER BY br.created_at ASC, br.id ASC
-         LIMIT $3`,
-        [broadcastId, statuses, RESUME_MAX_PER_REQUEST * 2]
-      ),
-      query<{ cnt: string }>(
-        `SELECT COUNT(*)::text AS cnt
-         FROM public.broadcast_recipients
-         WHERE broadcast_id = $1 AND status = ANY($2::text[])`,
-        [broadcastId, statuses]
-      ),
-    ]);
+    const [dataRes, countRes] = await runWithTenantContext(accountId, (q) =>
+      Promise.all([
+        q<RecipientRow>(
+          `SELECT br.id, br.template_params, c.phone
+           FROM public.broadcast_recipients br
+           LEFT JOIN public.contacts c ON c.id = br.contact_id
+           WHERE br.broadcast_id = $1 AND br.status = ANY($2::text[])
+           ORDER BY br.created_at ASC, br.id ASC
+           LIMIT $3`,
+          [broadcastId, statuses, RESUME_MAX_PER_REQUEST * 2]
+        ),
+        q<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM public.broadcast_recipients
+           WHERE broadcast_id = $1 AND status = ANY($2::text[])`,
+          [broadcastId, statuses]
+        ),
+      ])
+    );
     rows = dataRes.rows;
     totalInScope = Number(countRes.rows[0]?.cnt ?? rows.length);
   } catch (recError) {
@@ -144,12 +147,14 @@ export async function planBroadcastResume(
   }
 
   if (unsendable.length > 0) {
-    await query(
-      `UPDATE public.broadcast_recipients
-       SET status = 'failed',
-           error_message = 'No valid phone number on contact'
-       WHERE id = ANY($1::uuid[])`,
-      [unsendable]
+    await runWithTenantContext(accountId, (q) =>
+      q(
+        `UPDATE public.broadcast_recipients
+         SET status = 'failed',
+             error_message = 'No valid phone number on contact'
+         WHERE id = ANY($1::uuid[])`,
+        [unsendable]
+      )
     );
   }
 

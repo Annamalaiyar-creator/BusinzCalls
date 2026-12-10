@@ -217,25 +217,16 @@ export async function createPasswordReset(email: string): Promise<{
   expiresAt: Date;
 } | null> {
   const normalized = email.trim().toLowerCase();
-  const db = getDb();
-  const [user] = await db
-    .select({ id: schema.users.id })
-    .from(schema.users)
-    .where(eq(schema.users.email, normalized))
-    .limit(1);
-
-  if (!user) return null;
-
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + RESET_TTL_MS);
 
-  await db.insert(schema.passwordResetTokens).values({
-    userId: user.id,
-    tokenHash,
-    expiresAt,
-  });
+  const res = await query<{ created: boolean }>(
+    `SELECT public.create_password_reset_token($1, $2, $3::timestamptz) AS created`,
+    [normalized, tokenHash, expiresAt.toISOString()]
+  );
 
+  if (!res.rows[0]?.created) return null;
   return { rawToken, expiresAt };
 }
 
@@ -244,39 +235,12 @@ export async function consumePasswordReset(
   newPasswordHash: string
 ): Promise<boolean> {
   const tokenHash = hashToken(rawToken);
-  const db = getDb();
-  const now = new Date();
+  const res = await query<{ user_id: string | null }>(
+    `SELECT public.consume_password_reset_token($1, $2) AS user_id`,
+    [tokenHash, newPasswordHash]
+  );
 
-  const [row] = await db
-    .select({
-      id: schema.passwordResetTokens.id,
-      userId: schema.passwordResetTokens.userId,
-    })
-    .from(schema.passwordResetTokens)
-    .where(
-      and(
-        eq(schema.passwordResetTokens.tokenHash, tokenHash),
-        isNull(schema.passwordResetTokens.usedAt),
-        gt(schema.passwordResetTokens.expiresAt, now)
-      )
-    )
-    .limit(1);
-
-  if (!row) return false;
-
-  await db
-    .update(schema.passwordResetTokens)
-    .set({ usedAt: now })
-    .where(eq(schema.passwordResetTokens.id, row.id));
-
-  await db
-    .update(schema.users)
-    .set({ passwordHash: newPasswordHash, updatedAt: now })
-    .where(eq(schema.users.id, row.userId));
-
-  // Revoke all existing sessions on password reset
-  await revokeAllUserSessions(row.userId);
-  return true;
+  return Boolean(res.rows[0]?.user_id);
 }
 
 export function sessionCookieOptions(expiresAt: Date) {

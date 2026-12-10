@@ -18,7 +18,17 @@ import type {
   CreateDealStepConfig,
   AssignConversationStepConfig,
 } from '@/types';
+import type { QueryResultRow } from 'pg';
 import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
+
+function runTenantQuery<T extends QueryResultRow = QueryResultRow>(
+  accountId: string,
+  sql: string,
+  params: unknown[]
+) {
+  return runWithTenantContext(accountId, (q) => q<T>(sql, params));
+}
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write';
 import {
   MAX_TAG_CHAIN_DEPTH,
@@ -204,7 +214,8 @@ export async function resumePendingExecution(pending: {
   try {
     const resumePoint = await resolveResumePoint(
       pending,
-      pending.automation_id
+      pending.automation_id,
+      (automation as Automation).account_id
     );
     if (!resumePoint) {
       await markPending(pending.id, 'expired');
@@ -300,7 +311,8 @@ export async function resumeAwaitingReply(
 
     const resumePoint = await resolveResumePoint(
       pending,
-      pending.automation_id
+      pending.automation_id,
+      input.accountId
     );
     if (!resumePoint) {
       await markPending(pending.id, 'expired');
@@ -388,12 +400,14 @@ async function resolveResumePoint(
     PendingRow,
     'parent_step_id' | 'branch' | 'next_step_position' | 'parked_step_id'
   >,
-  automationId: string
+  automationId: string,
+  accountId: string
 ): Promise<ResumePoint | null> {
   if (pending.parked_step_id) {
-    const { rows } = await query<
+    const { rows } = await runTenantQuery<
       Pick<AutomationStep, 'parent_step_id' | 'branch' | 'position'>
     >(
+      accountId,
       `SELECT id, parent_step_id, branch, position
        FROM public.automation_steps
        WHERE id = $1 AND automation_id = $2
@@ -522,13 +536,15 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<ScopeOutcome> {
   try {
     const res =
       args.parentStepId === null
-        ? await query<AutomationStep>(
+        ? await runTenantQuery<AutomationStep>(
+            args.automation.account_id,
             `SELECT * FROM public.automation_steps
              WHERE automation_id = $1 AND position >= $2 AND parent_step_id IS NULL
              ORDER BY position ASC`,
             [args.automation.id, args.startPosition]
           )
-        : await query<AutomationStep>(
+        : await runTenantQuery<AutomationStep>(
+            args.automation.account_id,
             `SELECT * FROM public.automation_steps
              WHERE automation_id = $1 AND position >= $2 AND parent_step_id = $3 AND branch = $4
              ORDER BY position ASC`,
@@ -705,9 +721,10 @@ async function runResumed(args: ExecuteArgs): Promise<void> {
   let owner = args.parentStepId;
 
   while (outcome === 'completed' && owner !== null) {
-    const { rows: condRows } = await query<
+    const { rows: condRows } = await runTenantQuery<
       Pick<AutomationStep, 'parent_step_id' | 'branch' | 'position'>
     >(
+      args.automation.account_id,
       `SELECT parent_step_id, branch, position
        FROM public.automation_steps
        WHERE id = $1 AND automation_id = $2
@@ -909,7 +926,8 @@ async function runStep(
       const cfg = step.step_config as TagStepConfig;
       if (!args.contactId || !cfg.tag_id)
         throw new Error(tErr('needsContactAndTag', { step: 'remove_tag' }));
-      await query(
+      await runTenantQuery(
+        args.automation.account_id,
         `DELETE FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
         [args.contactId, cfg.tag_id]
       );
@@ -1238,7 +1256,8 @@ async function evaluateCondition(
   switch (cfg.subject) {
     case 'tag_presence': {
       if (!args.contactId || !cfg.operand) return false;
-      const { rows } = await query<{ cnt: string }>(
+      const { rows } = await runTenantQuery<{ cnt: string }>(
+        args.automation.account_id,
         `SELECT COUNT(*)::text AS cnt FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
         [args.contactId, cfg.operand]
       );

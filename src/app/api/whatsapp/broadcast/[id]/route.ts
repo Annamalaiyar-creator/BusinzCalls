@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 
 export async function GET(
   _request: Request,
@@ -19,14 +19,16 @@ export async function GET(
       return NextResponse.json({ error: 'Broadcast not found' }, { status: 404 });
     }
 
-    const recRes = await query<Record<string, unknown>>(
-      `SELECT r.*,
-         CASE WHEN c.id IS NOT NULL THEN row_to_json(c.*) ELSE NULL END AS contact
-       FROM public.broadcast_recipients r
-       LEFT JOIN public.contacts c ON c.id = r.contact_id
-       WHERE r.broadcast_id = $1
-       ORDER BY r.created_at DESC, r.id ASC`,
-      [id]
+    const recRes = await withTenantTransaction({ accountId }, (client) =>
+      client.query<Record<string, unknown>>(
+        `SELECT r.*,
+           CASE WHEN c.id IS NOT NULL THEN row_to_json(c.*) ELSE NULL END AS contact
+         FROM public.broadcast_recipients r
+         LEFT JOIN public.contacts c ON c.id = r.contact_id
+         WHERE r.broadcast_id = $1
+         ORDER BY r.created_at DESC, r.id ASC`,
+        [id]
+      )
     );
 
     const leaseUntil =

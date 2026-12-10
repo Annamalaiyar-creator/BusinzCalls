@@ -1,4 +1,5 @@
 import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import { resolveFallbackPolicy } from './fallback';
 
 const MS_PER_HOUR = 1000 * 60 * 60;
@@ -28,28 +29,30 @@ export async function markRunTimedOut(
   reason: string,
   now: Date
 ): Promise<boolean> {
-  const { rows: updated } = await query<{ id: string }>(
+  const { rows: updated } = await query<{ id: string; account_id: string }>(
     `UPDATE public.flow_runs
      SET status = 'timed_out',
          ended_at = $2,
          end_reason = $3
      WHERE id = $1 AND status = 'active'
-     RETURNING id`,
+     RETURNING id, account_id`,
     [runId, now.toISOString(), reason]
   );
 
   if (updated.length === 0) return false;
 
-  await query(
-    `INSERT INTO public.flow_run_events (flow_run_id, event_type, payload)
-     VALUES ($1, 'timeout', $2::jsonb)`,
-    [
-      runId,
-      JSON.stringify({
-        age_hours: Math.round(check.ageHours * 10) / 10,
-        policy_hours: check.policyHours,
-      }),
-    ]
+  await runWithTenantContext(updated[0].account_id, (q) =>
+    q(
+      `INSERT INTO public.flow_run_events (flow_run_id, event_type, payload)
+       VALUES ($1, 'timeout', $2::jsonb)`,
+      [
+        runId,
+        JSON.stringify({
+          age_hours: Math.round(check.ageHours * 10) / 10,
+          policy_hours: check.policyHours,
+        }),
+      ]
+    )
   );
   return true;
 }

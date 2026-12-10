@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import { normalizeKey } from '@/lib/contacts/dedupe-utils';
 
 export async function GET(request: Request) {
@@ -35,45 +35,61 @@ export async function GET(request: Request) {
     }
 
     const whereSql = where.join(' AND ');
-    const countRes = await query<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt FROM public.contacts c WHERE ${whereSql}`,
-      params
-    );
-    const total = Number(countRes.rows[0]?.cnt ?? 0);
-
     const listParams = [...params, limit, offset];
-    const { rows: contacts } = await query<{ id: string } & Record<string, unknown>>(
-      `SELECT c.*
-       FROM public.contacts c
-       WHERE ${whereSql}
-       ORDER BY c.created_at DESC, c.id ASC
-       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-      listParams
+    const { total, contacts, ctRows } = await withTenantTransaction(
+      { accountId },
+      async (client) => {
+        const countRes = await client.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM public.contacts c WHERE ${whereSql}`,
+          params
+        );
+        const total = Number(countRes.rows[0]?.cnt ?? 0);
+
+        const { rows: contacts } = await client.query<
+          { id: string } & Record<string, unknown>
+        >(
+          `SELECT c.*
+           FROM public.contacts c
+           WHERE ${whereSql}
+           ORDER BY c.created_at DESC, c.id ASC
+           LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+          listParams
+        );
+
+        const contactIds = contacts.map((c) => c.id);
+        let ctRows: Array<{
+          contact_id: string;
+          id: string;
+          name: string;
+          color: string;
+        }> = [];
+        if (contactIds.length > 0) {
+          const ctRes = await client.query<{
+            contact_id: string;
+            id: string;
+            name: string;
+            color: string;
+          }>(
+            `SELECT ct.contact_id, t.id, t.name, t.color
+             FROM public.contact_tags ct
+             JOIN public.tags t ON t.id = ct.tag_id
+             WHERE ct.contact_id = ANY($1::uuid[])`,
+            [contactIds]
+          );
+          ctRows = ctRes.rows;
+        }
+        return { total, contacts, ctRows };
+      }
     );
 
-    const contactIds = contacts.map((c) => c.id);
     const contactTags: Record<string, Array<{ id: string; name: string; color: string }>> = {};
-    if (contactIds.length > 0) {
-      const ctRes = await query<{
-        contact_id: string;
-        id: string;
-        name: string;
-        color: string;
-      }>(
-        `SELECT ct.contact_id, t.id, t.name, t.color
-         FROM public.contact_tags ct
-         JOIN public.tags t ON t.id = ct.tag_id
-         WHERE ct.contact_id = ANY($1::uuid[])`,
-        [contactIds]
-      );
-      for (const row of ctRes.rows) {
-        if (!contactTags[row.contact_id]) contactTags[row.contact_id] = [];
-        contactTags[row.contact_id].push({
-          id: row.id,
-          name: row.name,
-          color: row.color,
-        });
-      }
+    for (const row of ctRows) {
+      if (!contactTags[row.contact_id]) contactTags[row.contact_id] = [];
+      contactTags[row.contact_id].push({
+        id: row.id,
+        name: row.name,
+        color: row.color,
+      });
     }
 
     return NextResponse.json({ contacts, total, contactTags });

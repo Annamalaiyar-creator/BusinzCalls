@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import { validateFlowForActivation } from '@/lib/flows/validate';
 import { getT } from '@/lib/i18n/translate';
 
@@ -50,15 +50,17 @@ export async function POST(
   }
 
   if (status === 'active') {
-    const { rows: nodes } = await query<{
-      node_key: string;
-      node_type: string;
-      config: Record<string, unknown>;
-    }>(
-      `SELECT node_key, node_type, config
-       FROM public.flow_nodes
-       WHERE flow_id = $1`,
-      [id]
+    const { rows: nodes } = await withTenantTransaction({ accountId }, (client) =>
+      client.query<{
+        node_key: string;
+        node_type: string;
+        config: Record<string, unknown>;
+      }>(
+        `SELECT node_key, node_type, config
+         FROM public.flow_nodes
+         WHERE flow_id = $1`,
+        [id]
+      )
     );
     const issues = validateFlowForActivation(flow, nodes);
     const blockers = issues.filter((i) => i.severity === 'error');

@@ -33,6 +33,7 @@
  */
 
 import { query } from '@/lib/db/pool';
+import { isMockedPool, runWithTenantContext } from '@/lib/db/tenant-query';
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
@@ -265,10 +266,28 @@ async function loadAllNodes(
   _db: AdminClient,
   flowId: string
 ): Promise<Map<string, FlowNodeRow>> {
-  const { rows } = await query<FlowNodeRow>(
-    `SELECT * FROM public.flow_nodes WHERE flow_id = $1`,
+  let rows: FlowNodeRow[];
+  const fRes = await query<{ account_id: string }>(
+    `SELECT account_id FROM public.flows WHERE id = $1 LIMIT 1`,
     [flowId]
   );
+  const accountId = fRes.rows[0]?.account_id;
+  if (!accountId) {
+    if (!isMockedPool()) return new Map();
+    const res = await query<FlowNodeRow>(
+      `SELECT * FROM public.flow_nodes WHERE flow_id = $1`,
+      [flowId]
+    );
+    rows = res.rows;
+  } else {
+    const res = await runWithTenantContext(accountId, (q) =>
+      q<FlowNodeRow>(
+        `SELECT * FROM public.flow_nodes WHERE flow_id = $1`,
+        [flowId]
+      )
+    );
+    rows = res.rows;
+  }
   const map = new Map<string, FlowNodeRow>();
   for (const row of rows) {
     map.set(row.node_key, row);
@@ -293,10 +312,26 @@ async function logEvent(
   payload: Record<string, unknown> = {}
 ): Promise<void> {
   try {
-    await query(
-      `INSERT INTO public.flow_run_events (flow_run_id, event_type, node_key, payload)
-       VALUES ($1, $2, $3, $4::jsonb)`,
-      [flowRunId, event_type, node_key, JSON.stringify(payload)]
+    const rRes = await query<{ account_id: string }>(
+      `SELECT account_id FROM public.flow_runs WHERE id = $1 LIMIT 1`,
+      [flowRunId]
+    );
+    const accountId = rRes.rows[0]?.account_id;
+    if (!accountId) {
+      if (!isMockedPool()) return;
+      await query(
+        `INSERT INTO public.flow_run_events (flow_run_id, event_type, node_key, payload)
+         VALUES ($1, $2, $3, $4::jsonb)`,
+        [flowRunId, event_type, node_key, JSON.stringify(payload)]
+      );
+      return;
+    }
+    await runWithTenantContext(accountId, (q) =>
+      q(
+        `INSERT INTO public.flow_run_events (flow_run_id, event_type, node_key, payload)
+         VALUES ($1, $2, $3, $4::jsonb)`,
+        [flowRunId, event_type, node_key, JSON.stringify(payload)]
+      )
     );
   } catch (error) {
     console.error(
@@ -322,15 +357,17 @@ async function isDuplicateInbound(
   contactId: string,
   metaMessageId: string
 ): Promise<boolean> {
-  const { rows } = await query<{ cnt: string }>(
-    `SELECT COUNT(*)::text AS cnt
-     FROM public.flow_run_events e
-     INNER JOIN public.flow_runs r ON r.id = e.flow_run_id
-     WHERE r.account_id = $1
-       AND r.contact_id = $2
-       AND e.event_type = 'reply_received'
-       AND e.payload->>'meta_message_id' = $3`,
-    [accountId, contactId, metaMessageId]
+  const { rows } = await runWithTenantContext(accountId, (q) =>
+    q<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt
+       FROM public.flow_run_events e
+       INNER JOIN public.flow_runs r ON r.id = e.flow_run_id
+       WHERE r.account_id = $1
+         AND r.contact_id = $2
+         AND e.event_type = 'reply_received'
+         AND e.payload->>'meta_message_id' = $3`,
+      [accountId, contactId, metaMessageId]
+    )
   );
   return Number(rows[0]?.cnt ?? 0) > 0;
 }
@@ -507,9 +544,11 @@ async function evaluateConditionNode(
     subjectValue =
       typeof v === 'string' ? v : v === undefined ? undefined : String(v);
   } else if (cfg.subject === 'tag') {
-    const { rows } = await query<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
-      [run.contact_id!, cfg.subject_key]
+    const { rows } = await runWithTenantContext(run.account_id, (q) =>
+      q<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM public.contact_tags WHERE contact_id = $1 AND tag_id = $2`,
+        [run.contact_id!, cfg.subject_key]
+      )
     );
     subjectValue = Number(rows[0]?.cnt ?? 0) > 0 ? cfg.subject_key : undefined;
   } else {

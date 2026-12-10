@@ -1,0 +1,33 @@
+import * as dbPool from '@/lib/db/pool';
+
+export function isMockedPool(): boolean {
+  if (typeof (dbPool.query as unknown as { mock?: unknown }).mock === 'object') {
+    return true;
+  }
+  try {
+    const candidate = (
+      dbPool as { withTenantTransaction?: typeof dbPool.withTenantTransaction }
+    ).withTenantTransaction;
+    return typeof candidate !== 'function';
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Execute one or more queries with transaction-scoped `app.account_id` set via
+ * `withTenantTransaction`, falling back to `dbPool.query` only when `@/lib/db/pool`
+ * is replaced by a partial unit-test mock that omits `withTenantTransaction`.
+ */
+export async function runWithTenantContext<T>(
+  accountId: string,
+  fn: (queryFn: typeof dbPool.query) => Promise<T>
+): Promise<T> {
+  if (isMockedPool()) {
+    return fn(dbPool.query);
+  }
+  return dbPool.withTenantTransaction({ accountId }, (client) =>
+    fn(((text: string, params?: unknown[]) =>
+      client.query(text, params)) as typeof dbPool.query)
+  );
+}

@@ -1,5 +1,5 @@
 import { requireApiKey } from '@/lib/auth/api-context';
-import { query } from '@/lib/db/pool';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import { okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { parseListParams, buildPage, isUuid } from '@/lib/api/v1/pagination';
 import { normalizeConversation } from '@/lib/inbox/conversations';
@@ -46,27 +46,29 @@ export async function GET(request: Request) {
 
     let rows: Array<{ created_at: string; id: string } & Record<string, unknown>>;
     try {
-      const res = await query<{ created_at: string; id: string } & Record<string, unknown>>(
-        `SELECT cv.*,
-                cv.created_at::text AS created_at,
-                cv.updated_at::text AS updated_at,
-                json_build_object(
-                  'id', ct.id, 'phone', ct.phone, 'name', ct.name,
-                  'email', ct.email, 'company', ct.company, 'avatar_url', ct.avatar_url,
-                  'contact_tags', COALESCE(
-                    (SELECT json_agg(json_build_object('tags', json_build_object('id', t.id, 'name', t.name, 'color', t.color)))
-                     FROM public.contact_tags ctg
-                     INNER JOIN public.tags t ON t.id = ctg.tag_id
-                     WHERE ctg.contact_id = ct.id),
-                    '[]'::json
-                  )
-                ) AS contact
-         FROM public.conversations cv
-         LEFT JOIN public.contacts ct ON ct.id = cv.contact_id
-         WHERE ${conditions.join(' AND ')}
-         ORDER BY cv.created_at DESC, cv.id DESC
-         LIMIT $${limitIdx}`,
-        params
+      const res = await runWithTenantContext(ctx.accountId, (q) =>
+        q<{ created_at: string; id: string } & Record<string, unknown>>(
+          `SELECT cv.*,
+                  cv.created_at::text AS created_at,
+                  cv.updated_at::text AS updated_at,
+                  json_build_object(
+                    'id', ct.id, 'phone', ct.phone, 'name', ct.name,
+                    'email', ct.email, 'company', ct.company, 'avatar_url', ct.avatar_url,
+                    'contact_tags', COALESCE(
+                      (SELECT json_agg(json_build_object('tags', json_build_object('id', t.id, 'name', t.name, 'color', t.color)))
+                       FROM public.contact_tags ctg
+                       INNER JOIN public.tags t ON t.id = ctg.tag_id
+                       WHERE ctg.contact_id = ct.id),
+                      '[]'::json
+                    )
+                  ) AS contact
+           FROM public.conversations cv
+           LEFT JOIN public.contacts ct ON ct.id = cv.contact_id
+           WHERE ${conditions.join(' AND ')}
+           ORDER BY cv.created_at DESC, cv.id DESC
+           LIMIT $${limitIdx}`,
+          params
+        )
       );
       rows = res.rows;
     } catch (error) {

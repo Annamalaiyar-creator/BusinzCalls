@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentEmployeeContext, toErrorResponse } from '@/lib/auth/account';
 import { assertUserCanAccessContact } from '@/lib/auth/resource-access';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 
 export async function GET(
   _request: Request,
@@ -45,9 +45,11 @@ export async function GET(
            ORDER BY field_name ASC`,
           [accountId]
         ),
-        query(
-          `SELECT * FROM public.contact_custom_values WHERE contact_id = $1`,
-          [id]
+        withTenantTransaction({ accountId, userId }, (client) =>
+          client.query(
+            `SELECT * FROM public.contact_custom_values WHERE contact_id = $1`,
+            [id]
+          )
         ),
         query(
           `SELECT * FROM public.conversations
@@ -106,18 +108,22 @@ export async function PATCH(
       }
       const val = body.value === null || body.value === '' ? null : String(body.value);
       if (val === null) {
-        await query(
-          `DELETE FROM public.contact_custom_values
-           WHERE contact_id = $1 AND custom_field_id = $2`,
-          [id, fieldId]
+        await withTenantTransaction({ accountId, userId }, (client) =>
+          client.query(
+            `DELETE FROM public.contact_custom_values
+             WHERE contact_id = $1 AND custom_field_id = $2`,
+            [id, fieldId]
+          )
         );
       } else {
-        await query(
-          `INSERT INTO public.contact_custom_values (contact_id, custom_field_id, value)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (contact_id, custom_field_id)
-           DO UPDATE SET value = EXCLUDED.value`,
-          [id, fieldId, val]
+        await withTenantTransaction({ accountId, userId }, (client) =>
+          client.query(
+            `INSERT INTO public.contact_custom_values (contact_id, custom_field_id, value)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (contact_id, custom_field_id)
+             DO UPDATE SET value = EXCLUDED.value`,
+            [id, fieldId, val]
+          )
         );
       }
       return NextResponse.json({ success: true });

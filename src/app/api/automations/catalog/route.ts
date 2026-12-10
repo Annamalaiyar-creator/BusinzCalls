@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 
 export async function GET() {
   try {
@@ -22,13 +22,15 @@ export async function GET() {
           'SELECT id, name FROM public.pipelines WHERE account_id = $1 ORDER BY name ASC',
           [accountId]
         ),
-        query(
-          `SELECT ps.id, ps.name, ps.pipeline_id, ps.position
-           FROM public.pipeline_stages ps
-           JOIN public.pipelines p ON p.id = ps.pipeline_id
-           WHERE p.account_id = $1
-           ORDER BY ps.position ASC`,
-          [accountId]
+        withTenantTransaction({ accountId }, (client) =>
+          client.query(
+            `SELECT ps.id, ps.name, ps.pipeline_id, ps.position
+             FROM public.pipeline_stages ps
+             JOIN public.pipelines p ON p.id = ps.pipeline_id
+             WHERE p.account_id = $1
+             ORDER BY ps.position ASC`,
+            [accountId]
+          )
         ),
       ]);
 

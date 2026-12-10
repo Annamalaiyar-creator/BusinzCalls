@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 
 export async function GET(request: Request) {
   try {
@@ -30,11 +30,13 @@ export async function GET(request: Request) {
 
     let sampleCustomValues: Array<{ custom_field_id: string; value: string | null }> = [];
     if (sampleContact) {
-      const valRes = await query<{ custom_field_id: string; value: string | null }>(
-        `SELECT custom_field_id, value
-         FROM public.contact_custom_values
-         WHERE contact_id = $1`,
-        [sampleContact.id]
+      const valRes = await withTenantTransaction({ accountId }, (client) =>
+        client.query<{ custom_field_id: string; value: string | null }>(
+          `SELECT custom_field_id, value
+           FROM public.contact_custom_values
+           WHERE contact_id = $1`,
+          [sampleContact.id]
+        )
       );
       sampleCustomValues = valRes.rows;
     }

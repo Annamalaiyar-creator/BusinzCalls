@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
-import { query } from '@/lib/db/pool';
+import { query, withTenantTransaction } from '@/lib/db/pool';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('Api');
@@ -66,18 +66,20 @@ export async function GET(
 
   if (runIds.length > 0) {
     try {
-      const res = await query<{
-        flow_run_id: string;
-        event_type: string;
-        node_key: string | null;
-        payload: Record<string, unknown>;
-        created_at: string;
-      }>(
-        `SELECT flow_run_id, event_type, node_key, payload, created_at::text AS created_at
-         FROM public.flow_run_events
-         WHERE flow_run_id = ANY($1::uuid[])
-         ORDER BY created_at ASC`,
-        [runIds]
+      const res = await withTenantTransaction({ accountId }, (client) =>
+        client.query<{
+          flow_run_id: string;
+          event_type: string;
+          node_key: string | null;
+          payload: Record<string, unknown>;
+          created_at: string;
+        }>(
+          `SELECT flow_run_id, event_type, node_key, payload, created_at::text AS created_at
+           FROM public.flow_run_events
+           WHERE flow_run_id = ANY($1::uuid[])
+           ORDER BY created_at ASC`,
+          [runIds]
+        )
       );
       events = res.rows;
     } catch (evsErr) {

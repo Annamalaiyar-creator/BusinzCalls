@@ -1,15 +1,19 @@
 import { NextResponse } from 'next/server';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { createPasswordReset } from '@/lib/auth/session';
-import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
+import {
+  checkPersistentRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from '@/lib/rate-limit';
 
 export async function POST(request: Request) {
   if (!verifyCsrfOrigin(request)) {
     return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
   }
 
-  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
-  const limit = checkRateLimit(`native-forgot:${ip}`, {
+  const ip = getClientIp(request);
+  const limit = await checkPersistentRateLimit(`native-forgot:${ip}`, {
     limit: 5,
     windowMs: 60_000,
   });
