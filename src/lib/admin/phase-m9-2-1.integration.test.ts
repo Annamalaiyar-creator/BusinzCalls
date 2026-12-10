@@ -130,7 +130,7 @@ describe.skipIf(!hasLocalPostgres())(
         expectedDatabase: 'bc_m921_fresh',
         expectedUser: 'businzcalls_migrator',
       });
-      expect(freshRes.applied.length).toBe(33);
+      expect(freshRes.applied.length).toBe(34);
       expect(freshRes.applied).toContain('0033_m9_2_final_authorization_corrections.sql');
 
       // Seed synthetic fixtures
@@ -245,10 +245,10 @@ describe.skipIf(!hasLocalPostgres())(
           connectionString: migUrl('bc_m91_upg'),
           expectedDatabase: 'bc_m91_upg',
         });
-        expect(r91Upg.applied.length).toBe(4);
+        expect(r91Upg.applied.length).toBe(5);
         expect(r91Upg.skipped.length).toBe(29);
 
-        // M9.2 -> M9.2.1
+        // M9.2 -> M9.2.2
         await superPool.query(`CREATE DATABASE bc_m92_upg OWNER businzcalls_migrator;`);
         const r92 = await runNativeMigrations({
           connectionString: migUrl('bc_m92_upg'),
@@ -260,16 +260,16 @@ describe.skipIf(!hasLocalPostgres())(
           connectionString: migUrl('bc_m92_upg'),
           expectedDatabase: 'bc_m92_upg',
         });
-        expect(r92Upg.applied.length).toBe(1);
+        expect(r92Upg.applied.length).toBe(2);
         expect(r92Upg.skipped.length).toBe(32);
 
-        // Repeat run -> 0 applied, 33 skipped
+        // Repeat run -> 0 applied, 34 skipped
         const rRepeat = await runNativeMigrations({
           connectionString: migUrl('bc_m92_upg'),
           expectedDatabase: 'bc_m92_upg',
         });
         expect(rRepeat.applied.length).toBe(0);
-        expect(rRepeat.skipped.length).toBe(33);
+        expect(rRepeat.skipped.length).toBe(34);
       } finally {
         fs.rmSync(m91Dir, { recursive: true, force: true });
         fs.rmSync(m92Dir, { recursive: true, force: true });

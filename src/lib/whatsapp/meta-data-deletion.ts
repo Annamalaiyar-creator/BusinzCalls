@@ -46,8 +46,13 @@ export async function processMetaDataDeletionRequest(params: {
       deletedOnboardingSessions: Number(row.deleted_onboarding_sessions ?? 0),
     };
   } catch (err) {
-    if ((err as { code?: string })?.code === '42883') {
-      // Legacy pre-0033 schema compatibility path (e.g. 0001-0010 integration tests)
+    const pgCode = (err as { code?: string })?.code;
+    const isStrictMode =
+      process.env.REQUIRE_SEPARATE_DB_ROLES === 'true' ||
+      process.env.NODE_ENV === 'production';
+
+    if (pgCode === '42883' && !isStrictMode) {
+      // Legacy pre-0033 schema compatibility path (non-strict test environments only)
       await runServiceQuery(
         'webhook',
         `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'pending', $3::jsonb)`,
@@ -92,18 +97,20 @@ export async function processMetaDataDeletionRequest(params: {
         };
       });
     }
-    await runServiceQuery(
-      'webhook',
-      `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'failed', $3::jsonb)`,
-      [
-        confirmationCode,
-        metaUserId,
-        JSON.stringify({
-          source: 'meta_signed_request',
-          error: err instanceof Error ? err.message : 'deletion_error',
-        }),
-      ]
-    ).catch(() => {});
+    if (pgCode !== '42501') {
+      await runServiceQuery(
+        'webhook',
+        `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'failed', $3::jsonb)`,
+        [
+          confirmationCode,
+          metaUserId,
+          JSON.stringify({
+            source: 'meta_signed_request',
+            error: err instanceof Error ? err.message : 'deletion_error',
+          }),
+        ]
+      ).catch(() => {});
+    }
     throw err;
   }
 }

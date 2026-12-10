@@ -134,6 +134,25 @@ export async function releasePersistentQuota(reservationId?: string | null): Pro
   return Boolean(res.rows[0]?.released);
 }
 
+export async function releasePersistentQuotaPair(
+  orgReservationId?: string | null,
+  wsReservationId?: string | null
+): Promise<void> {
+  if ((!orgReservationId && !wsReservationId) || isMockedPool()) return;
+  await withServiceTransaction('worker', async (client) => {
+    if (orgReservationId) {
+      await client.query(`SELECT public.release_ai_provider_quota($1::uuid)`, [
+        orgReservationId,
+      ]);
+    }
+    if (wsReservationId) {
+      await client.query(`SELECT public.release_ai_provider_quota($1::uuid)`, [
+        wsReservationId,
+      ]);
+    }
+  });
+}
+
 export async function tryReservePersistentQuota(params: {
   accountId: string;
   orgQuotaKey: string;
@@ -144,6 +163,7 @@ export async function tryReservePersistentQuota(params: {
   idempotencyKey?: string;
 }): Promise<{
   allowed: boolean;
+  alreadyReserved?: boolean;
   retryAfterMs?: number;
   reason?: string;
   reservationId?: string;
@@ -166,28 +186,38 @@ export async function tryReservePersistentQuota(params: {
           request_count: number;
           reserved_tokens: number;
           window_minute: string;
+          already_reserved: boolean;
         }>(
-          `SELECT reservation_id, request_count, reserved_tokens, window_minute::text
-           FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3, $4::uuid, $5)`,
+          `SELECT reservation_id, request_count, reserved_tokens, window_minute::text, already_reserved
+           FROM public.reserve_ai_provider_quota_v2($1, $2::timestamptz, $3, $4::uuid, $5)`,
           [params.orgQuotaKey, windowMinute, params.estimatedTokens, params.accountId, orgIdemKey]
         );
         const orgRow = orgRes.rows[0];
-        if (orgRow && (orgRow.request_count > params.maxOrgRpm || orgRow.reserved_tokens > params.maxOrgTpm)) {
+        if (
+          orgRow &&
+          !orgRow.already_reserved &&
+          (orgRow.request_count > params.maxOrgRpm || orgRow.reserved_tokens > params.maxOrgTpm)
+        ) {
           throw new QuotaDeniedError('org_quota_exceeded', msLeft);
         }
 
-        const wsRes = await client.query<{ reservation_id: string; request_count: number }>(
-          `SELECT reservation_id, request_count
-           FROM public.reserve_ai_provider_quota($1, $2::timestamptz, $3, $4::uuid, $5)`,
+        const wsRes = await client.query<{
+          reservation_id: string;
+          request_count: number;
+          already_reserved: boolean;
+        }>(
+          `SELECT reservation_id, request_count, already_reserved
+           FROM public.reserve_ai_provider_quota_v2($1, $2::timestamptz, $3, $4::uuid, $5)`,
           [wsKey, windowMinute, params.estimatedTokens, params.accountId, wsIdemKey]
         );
         const wsRow = wsRes.rows[0];
-        if (wsRow && wsRow.request_count > params.maxWorkspaceRpm) {
+        if (wsRow && !wsRow.already_reserved && wsRow.request_count > params.maxWorkspaceRpm) {
           throw new QuotaDeniedError('workspace_fair_share_exceeded', msLeft);
         }
 
         return {
           allowed: true,
+          alreadyReserved: Boolean(orgRow?.already_reserved || wsRow?.already_reserved),
           reservationId: orgRow?.reservation_id,
           wsReservationId: wsRow?.reservation_id,
           windowMinute: orgRow?.window_minute ?? windowMinute,
@@ -339,6 +369,48 @@ export async function enqueueAiRequest(params: {
   }
 }
 
+export async function reconcileActualTokenPair(params: {
+  accountId: string;
+  orgQuotaKey: string;
+  actualTokens: number;
+  idempotencyKey: string;
+  windowMinute: string;
+  orgReservationId: string;
+  wsReservationId?: string;
+}): Promise<boolean> {
+  if (isMockedPool()) return true;
+  return await withServiceTransaction('worker', async (client) => {
+    const orgRes = await client.query<{ reconciled: boolean }>(
+      `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5::uuid, $6::uuid) AS reconciled`,
+      [
+        params.orgQuotaKey,
+        params.windowMinute,
+        params.actualTokens,
+        `${params.idempotencyKey}:reconcile:org`,
+        params.orgReservationId,
+        params.accountId,
+      ]
+    );
+    if (params.wsReservationId) {
+      const wsRes = await client.query<{ reconciled: boolean }>(
+        `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5::uuid, $6::uuid) AS reconciled`,
+        [
+          `ws:${params.accountId}`,
+          params.windowMinute,
+          params.actualTokens,
+          `${params.idempotencyKey}:reconcile:ws`,
+          params.wsReservationId,
+          params.accountId,
+        ]
+      );
+      if (!wsRes.rows[0]?.reconciled) {
+        throw new Error('Workspace quota reconciliation did not match an active reservation.');
+      }
+    }
+    return Boolean(orgRes.rows[0]?.reconciled);
+  });
+}
+
 export async function executeManagedAiRequest<T>(
   params: ManagedAiRequestParams<T>
 ): Promise<T & { usage?: AiUsage | null }> {
@@ -354,6 +426,7 @@ export async function executeManagedAiRequest<T>(
   let reservation:
     | {
         allowed: boolean;
+        alreadyReserved?: boolean;
         retryAfterMs?: number;
         reason?: string;
         reservationId?: string;
@@ -372,6 +445,15 @@ export async function executeManagedAiRequest<T>(
       maxWorkspaceRpm: maxWsRpm,
       idempotencyKey: stableKey,
     });
+    if (reservation.alreadyReserved) {
+      throw new AiError(
+        `Duplicate AI request already in progress for idempotency key "${stableKey}"`,
+        {
+          code: 'duplicate_request',
+          status: 409,
+        }
+      );
+    }
     if (!reservation.allowed) {
       const maxWait = params.maxQuotaWaitMs ?? 15_000;
       if (params.waitOnQuota !== false && reservation.retryAfterMs && reservation.retryAfterMs <= maxWait) {
@@ -401,43 +483,42 @@ export async function executeManagedAiRequest<T>(
 
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let providerSucceeded = false;
     try {
       const res = await params.fn();
-      if (enforceQuota && params.accountId) {
+      providerSucceeded = true;
+      if (enforceQuota && params.accountId && reservation?.reservationId && reservation?.windowMinute) {
         if (res.usage?.totalTokens !== undefined && res.usage?.totalTokens !== null) {
-          await reconcileActualTokenUsage({
-            orgQuotaKey: orgKey,
-            estimatedTokens: est,
-            actualTokens: res.usage.totalTokens,
-            idempotencyKey: `${stableKey}:reconcile:org`,
-            windowMinute: reservation?.windowMinute,
-            reservationId: reservation?.reservationId,
+          await reconcileActualTokenPair({
             accountId: params.accountId,
+            orgQuotaKey: orgKey,
+            actualTokens: res.usage.totalTokens,
+            idempotencyKey: stableKey,
+            windowMinute: reservation.windowMinute,
+            orgReservationId: reservation.reservationId,
+            wsReservationId: reservation.wsReservationId,
           });
-          if (reservation?.wsReservationId) {
-            await reconcileActualTokenUsage({
-              orgQuotaKey: `ws:${params.accountId}`,
-              estimatedTokens: est,
-              actualTokens: res.usage.totalTokens,
-              idempotencyKey: `${stableKey}:reconcile:ws`,
-              windowMinute: reservation?.windowMinute,
-              reservationId: reservation.wsReservationId,
-              accountId: params.accountId,
-            });
-          }
-        } else if (reservation?.reservationId) {
-          await releasePersistentQuota(reservation.reservationId);
-          await releasePersistentQuota(reservation.wsReservationId);
+        } else {
+          await releasePersistentQuotaPair(
+            reservation.reservationId,
+            reservation.wsReservationId
+          );
         }
       }
       return res;
     } catch (err) {
       lastErr = err;
+      if (providerSucceeded) {
+        // Provider already executed & incurred charges: surface accounting failure without releasing or retrying
+        throw err;
+      }
       const isRateLimited = err instanceof AiError && err.code === 'rate_limited';
       if (!isRateLimited || attempt === maxRetries) {
         if (enforceQuota && reservation?.reservationId) {
-          await releasePersistentQuota(reservation.reservationId).catch(() => {});
-          await releasePersistentQuota(reservation.wsReservationId).catch(() => {});
+          await releasePersistentQuotaPair(
+            reservation.reservationId,
+            reservation.wsReservationId
+          );
         }
         throw err;
       }
