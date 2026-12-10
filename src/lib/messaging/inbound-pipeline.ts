@@ -1,4 +1,5 @@
 import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import { normalizePhone } from '@/lib/whatsapp/phone-utils';
 import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
 import { reopenClosedConversation } from '@/lib/conversations/reopen';
@@ -53,7 +54,7 @@ async function resolveConnectionForInbound(event: {
     return rows[0] ?? null;
   }
 
-  const { rows } = await query<{
+  const { rows } = await runServiceQuery<{
     id: string;
     account_id: string;
     user_id: string;
@@ -61,6 +62,7 @@ async function resolveConnectionForInbound(event: {
     is_active: boolean;
     connection_state: string;
   }>(
+    'webhook',
     `SELECT id, account_id, user_id, provider_key, is_active, connection_state
      FROM public.lookup_whatsapp_config_for_webhook($1, $2)`,
     [event.providerKey ?? null, event.externalConnectionId]

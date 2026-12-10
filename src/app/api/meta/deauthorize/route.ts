@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import {
   extractSignedRequestFromHttp,
   getMetaEmbeddedSignupConfig,
@@ -28,7 +28,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid signed_request.' }, { status: 400 });
   }
 
-  const { rows } = await query<{ disabled_count: number }>(
+  const { rows } = await runServiceQuery<{ disabled_count: number }>(
+    'webhook',
     `SELECT public.deauthorize_meta_user_connections($1) AS disabled_count`,
     [String(payload.user_id).trim()]
   );

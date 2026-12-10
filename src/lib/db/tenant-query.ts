@@ -68,3 +68,29 @@ export function getAdminPoolSafe() {
   }
   return dbPool.getServicePool('admin');
 }
+
+export async function getValidatedAdminPoolSafe() {
+  if (isMockedPool()) {
+    return dbPool.getPool();
+  }
+  const pool = dbPool.getServicePool('admin');
+  await dbPool.validatePoolIdentity('admin', pool);
+  return pool;
+}
+
+export async function runWithServiceTransactionSafe<T>(
+  role: Exclude<dbPool.ServiceRoleName, 'app'>,
+  fn: (queryFn: typeof dbPool.query) => Promise<T>,
+  ctx?: { accountId?: string; userId?: string | null }
+): Promise<T> {
+  if (isMockedPool()) {
+    return fn(dbPool.query);
+  }
+  return dbPool.withServiceTransaction(
+    role,
+    (client) =>
+      fn(((text: string, params?: unknown[]) =>
+        client.query(text, params)) as typeof dbPool.query),
+    ctx
+  );
+}

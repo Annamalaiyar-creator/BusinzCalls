@@ -120,7 +120,7 @@ describe.skipIf(!hasLocalPostgres())('Phase M8 Complete SaaS Security & E2E Veri
     const freshAdmin = new Pool({
       connectionString: `postgresql://postgres@127.0.0.1:${port}/bc_m8_fresh`,
     });
-    await freshAdmin.query(`GRANT USAGE ON SCHEMA public TO businzcalls_app;`);
+    await freshAdmin.query(`GRANT USAGE ON SCHEMA public TO businzcalls_app, businzcalls_worker;`);
     await freshAdmin.query(
       `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO businzcalls_app;`
     );
@@ -128,14 +128,16 @@ describe.skipIf(!hasLocalPostgres())('Phase M8 Complete SaaS Security & E2E Veri
 
     appPool = new Pool({ connectionString: appUrl });
 
-    // Also point global DATABASE_URL for quotas/takeover helpers to fresh DB
+    // Also point global DATABASE_URL & WORKER_DATABASE_URL for quotas/takeover helpers to fresh DB
     process.env.DATABASE_URL = appUrl;
+    process.env.WORKER_DATABASE_URL = `postgresql://businzcalls_worker:wrk_pw@127.0.0.1:${port}/bc_m8_fresh`;
     l6Pool = new Pool({
       connectionString: `postgresql://businzcalls_migrator:mig_pw@127.0.0.1:${port}/bc_m8_l6_upgrade`,
     });
   }, 60_000);
 
   afterAll(async () => {
+    delete process.env.WORKER_DATABASE_URL;
     await closePool().catch(() => {});
     await appPool?.end().catch(() => {});
     await l6Pool?.end().catch(() => {});

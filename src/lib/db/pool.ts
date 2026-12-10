@@ -20,7 +20,7 @@ export function runWithTenantScope<T>(
 const globalForPg = globalThis as unknown as {
   __businzcallsPgPool?: Pool;
   __businzcallsServicePools?: Partial<Record<ServiceRoleName, Pool>>;
-  __businzcallsValidatedPools?: WeakMap<Pool, Promise<void>>;
+  __businzcallsValidatedPools?: WeakMap<Pool, Partial<Record<ServiceRoleName, Promise<void>>>>;
 };
 
 const EXPECTED_DB_ROLE: Record<ServiceRoleName, string> = {
@@ -112,7 +112,8 @@ export async function validatePoolIdentity(
   if (!globalForPg.__businzcallsValidatedPools) {
     globalForPg.__businzcallsValidatedPools = new WeakMap();
   }
-  const existing = globalForPg.__businzcallsValidatedPools.get(pool);
+  const roleCache = globalForPg.__businzcallsValidatedPools.get(pool) ?? {};
+  const existing = roleCache[role];
   if (existing) {
     return existing;
   }
@@ -182,12 +183,28 @@ export async function validatePoolIdentity(
       }
     }
   })().catch((err) => {
-    globalForPg.__businzcallsValidatedPools?.delete(pool);
+    const cache = globalForPg.__businzcallsValidatedPools?.get(pool);
+    if (cache) delete cache[role];
     throw err;
   });
 
-  globalForPg.__businzcallsValidatedPools.set(pool, checkPromise);
+  roleCache[role] = checkPromise;
+  globalForPg.__businzcallsValidatedPools.set(pool, roleCache);
   return checkPromise;
+}
+
+export async function getValidatedPool(): Promise<Pool> {
+  const pool = getPool();
+  await validatePoolIdentity('app', pool);
+  return pool;
+}
+
+export async function getValidatedServicePool(
+  role: Exclude<ServiceRoleName, 'app'>
+): Promise<Pool> {
+  const pool = getServicePool(role);
+  await validatePoolIdentity(role, pool);
+  return pool;
 }
 
 export async function closePool(): Promise<void> {
@@ -290,7 +307,8 @@ export async function checkDbHealth(): Promise<{
 }> {
   const start = performance.now();
   try {
-    await getPool().query('SELECT 1');
+    const pool = await getValidatedPool();
+    await pool.query('SELECT 1');
     return { ok: true, latencyMs: Math.round(performance.now() - start) };
   } catch (err) {
     return {

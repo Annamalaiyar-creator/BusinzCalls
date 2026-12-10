@@ -53,11 +53,9 @@ export async function POST(request: Request) {
       { accountId: ctx.accountId, userId: ctx.userId },
       async (client) => {
         const { rows } = await client.query<{ user_id: string }>(
-          `SELECT p.user_id
-           FROM public.profiles p
-           LEFT JOIN public.account_memberships m
-             ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
-           WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
+          `SELECT m.user_id
+           FROM public.account_memberships m
+           WHERE m.user_id = $1 AND m.account_id = $2 AND m.is_active = true
            LIMIT 1`,
           [newOwnerUserId, ctx.accountId]
         );
@@ -66,8 +64,14 @@ export async function POST(request: Request) {
         }
 
         await client.query(
-          `UPDATE public.profiles
-           SET account_role = 'admin', updated_at = now()
+          `UPDATE public.account_memberships
+           SET role = 'owner', updated_at = now()
+           WHERE user_id = $1 AND account_id = $2`,
+          [newOwnerUserId, ctx.accountId]
+        );
+        await client.query(
+          `UPDATE public.account_memberships
+           SET role = 'admin', updated_at = now()
            WHERE user_id = $1 AND account_id = $2`,
           [ctx.userId, ctx.accountId]
         );
@@ -78,17 +82,11 @@ export async function POST(request: Request) {
           [newOwnerUserId, ctx.accountId]
         );
         await client.query(
-          `UPDATE public.account_memberships
-           SET role = 'admin', updated_at = now()
+          `UPDATE public.profiles
+           SET account_role = 'admin', updated_at = now()
            WHERE user_id = $1 AND account_id = $2`,
           [ctx.userId, ctx.accountId]
-        ).catch(() => {});
-        await client.query(
-          `UPDATE public.account_memberships
-           SET role = 'owner', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [newOwnerUserId, ctx.accountId]
-        ).catch(() => {});
+        );
         await client.query(
           `UPDATE public.workspace_employees
            SET role = 'admin', updated_at = now()

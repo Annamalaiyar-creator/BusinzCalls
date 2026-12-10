@@ -609,7 +609,7 @@ describe.skipIf(!hasLocalPostgres())(
             [userMulti, compB]
           )
         )
-      ).rejects.toThrow(/Administrator privileges required/i);
+      ).rejects.toThrow(/Active administrator membership required/i);
 
       // Pipeline deletion cascades cleanly to deals (deals_pipeline_account_fk ON DELETE CASCADE)
       await withTenantTransaction({ accountId: compA, userId: userA }, async (c) => {

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import type { PoolClient } from 'pg';
-import { getAdminPoolSafe } from '@/lib/db/tenant-query';
+import { getValidatedAdminPoolSafe } from '@/lib/db/tenant-query';
 
 export const ADMIN_SESSION_COOKIE_NAME = 'bc_admin_session';
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -118,7 +118,8 @@ export function verifySignedAdminCookie(cookieValue: string): string | null {
 export async function withPlatformAdminContext<T>(
   fn: (client: PoolClient) => Promise<T>
 ): Promise<T> {
-  const client = await getAdminPoolSafe().connect();
+  const pool = await getValidatedAdminPoolSafe();
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query(`SELECT set_config('app.platform_admin_context', '1', true)`);

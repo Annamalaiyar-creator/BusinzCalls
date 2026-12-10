@@ -600,14 +600,14 @@ export async function transferCompanyOwnershipByAdmin(params: {
 
     await client.query(
       `UPDATE public.account_memberships
-       SET role = 'admin', updated_at = now()
-       WHERE account_id = $1 AND role = 'owner' AND user_id <> $2`,
+       SET role = 'owner', updated_at = now()
+       WHERE account_id = $1 AND user_id = $2`,
       [params.companyId, params.newOwnerUserId]
     );
     await client.query(
       `UPDATE public.account_memberships
-       SET role = 'owner', updated_at = now()
-       WHERE account_id = $1 AND user_id = $2`,
+       SET role = 'admin', updated_at = now()
+       WHERE account_id = $1 AND role = 'owner' AND user_id <> $2`,
       [params.companyId, params.newOwnerUserId]
     );
     await client.query(

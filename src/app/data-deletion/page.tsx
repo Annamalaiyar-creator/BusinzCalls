@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 
 export const metadata: Metadata = {
   title: 'Data Deletion — BusinzCalls',
@@ -24,12 +24,13 @@ export default async function DataDeletionPage({
 
   if (trimmedCode) {
     try {
-      const { rows } = await query<{
+      const { rows } = await runServiceQuery<{
         confirmation_code: string;
         status: string;
         created_at: string;
         completed_at: string | null;
       }>(
+        'webhook',
         `SELECT confirmation_code, status, created_at::text, completed_at::text
          FROM public.get_meta_data_deletion_status($1)`,
         [trimmedCode]

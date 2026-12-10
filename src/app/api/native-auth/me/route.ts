@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db';
+import { runWithTenantContext } from '@/lib/db/tenant-query';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { getActiveNativeSession } from '@/lib/auth/session';
 
@@ -9,35 +9,38 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const { rows } = await query<{
-    profile_id: string;
-    full_name: string | null;
-    email: string | null;
-    avatar_url: string | null;
-    role: string | null;
-    beta_features: string[] | null;
-    account_id: string;
-    account_role: string;
-    account_name: string;
-    default_currency: string;
-  }>(
-    `SELECT
-       p.id AS profile_id,
-       p.full_name,
-       COALESCE(p.email, u.email) AS email,
-       p.avatar_url,
-       p.role,
-       p.beta_features,
-       p.account_id,
-       p.account_role,
-       a.name AS account_name,
-       a.default_currency
-     FROM public.profiles p
-     JOIN public.users u ON u.id = p.user_id
-     JOIN public.accounts a ON a.id = p.account_id
-     WHERE p.user_id = $1 AND p.account_id = $2
-     LIMIT 1`,
-    [session.userId, session.accountId]
+  const { rows } = await runWithTenantContext(session.accountId, (q) =>
+    q<{
+      profile_id: string;
+      full_name: string | null;
+      email: string | null;
+      avatar_url: string | null;
+      role: string | null;
+      beta_features: string[] | null;
+      account_id: string;
+      account_role: string;
+      account_name: string;
+      default_currency: string;
+    }>(
+      `SELECT
+         p.id AS profile_id,
+         p.full_name,
+         COALESCE(p.email, u.email) AS email,
+         p.avatar_url,
+         p.role,
+         p.beta_features,
+         a.id AS account_id,
+         m.role AS account_role,
+         a.name AS account_name,
+         a.default_currency
+       FROM public.account_memberships m
+       JOIN public.users u ON u.id = m.user_id
+       JOIN public.profiles p ON p.user_id = u.id
+       JOIN public.accounts a ON a.id = m.account_id
+       WHERE m.user_id = $1 AND m.account_id = $2 AND m.is_active = true
+       LIMIT 1`,
+      [session.userId, session.accountId]
+    )
   );
 
   const row = rows[0];
@@ -101,11 +104,13 @@ export async function PATCH(request: Request) {
   }
 
   params.push(session.userId, session.accountId);
-  await query(
-    `UPDATE public.profiles
-     SET ${updates.join(', ')}, updated_at = now()
-     WHERE user_id = $${params.length - 1} AND account_id = $${params.length}`,
-    params
+  await runWithTenantContext(session.accountId, (q) =>
+    q(
+      `UPDATE public.profiles
+       SET ${updates.join(', ')}, updated_at = now()
+       WHERE user_id = $${params.length - 1} AND account_id = $${params.length}`,
+      params
+    )
   );
 
   return NextResponse.json({ success: true });

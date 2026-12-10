@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { getPool, query, withTenantTransaction } from '@/lib/db/pool';
+import { query, withServiceTransaction, withTenantTransaction } from '@/lib/db/pool';
 import {
   EntitlementError,
   assertCompanyOperationalWrite,
@@ -374,25 +374,20 @@ export async function reserveResourceQuota(params: {
 
   await assertCompanyOperationalWrite(params.accountId, undefined, now);
 
-  const client = await getPool().connect();
   try {
-    await client.query('BEGIN');
-    await client.query(`SELECT set_config('app.account_id', $1, true)`, [
-      params.accountId,
-    ]);
+    return await withTenantTransaction({ accountId: params.accountId }, async (client) => {
+      // Serialize concurrent quota checks for this company
+      await client.query(
+        `SELECT id FROM public.accounts WHERE id = $1 FOR UPDATE`,
+        [params.accountId]
+      );
 
-    // Serialize concurrent quota checks for this company
-    await client.query(
-      `SELECT id FROM public.accounts WHERE id = $1 FOR UPDATE`,
-      [params.accountId]
-    );
-
-    // Expire stale reservations
-    await client.query(
-      `UPDATE public.company_quota_reservations
-       SET status = 'expired', updated_at = now()
-       WHERE account_id = $1 AND status = 'reserved' AND expires_at <= $2::timestamptz`,
-      [params.accountId, now.toISOString()]
+      // Expire stale reservations
+      await client.query(
+        `UPDATE public.company_quota_reservations
+         SET status = 'expired', updated_at = now()
+         WHERE account_id = $1 AND status = 'reserved' AND expires_at <= $2::timestamptz`,
+        [params.accountId, now.toISOString()]
     );
 
     if (params.idempotencyKey) {
@@ -435,21 +430,18 @@ export async function reserveResourceQuota(params: {
       ]
     );
 
-    await client.query('COMMIT');
     return {
       reservationId: ins.rows[0].id,
       currentUsage,
       limit: spec.limit,
     };
+    });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     const code = (err as { code?: string })?.code;
     if (code === '42P01' || code === '42703') {
       return { reservationId: 'legacy-schema-noop', currentUsage: 0, limit: null };
     }
     throw err;
-  } finally {
-    client.release();
   }
 }
 
@@ -597,26 +589,22 @@ export async function reserveMeteredUsage(params: {
   const now = params.now ?? new Date();
   await assertCompanyOperationalWrite(params.accountId, undefined, now);
 
-  const client = await getPool().connect();
   try {
-    await client.query('BEGIN');
-    await client.query(`SELECT set_config('app.account_id', $1, true)`, [
-      params.accountId,
-    ]);
+    return await withServiceTransaction(
+      'worker',
+      async (client) => {
+        const period = await getOrCreateBillingPeriod(params.accountId, now, client);
 
-    const period = await getOrCreateBillingPeriod(params.accountId, now, client);
-
-    // Check idempotency first
-    const existing = await client.query<{ id: string }>(
-      `SELECT id FROM public.company_usage_events
-       WHERE account_id = $1 AND idempotency_key = $2
-       LIMIT 1`,
-      [params.accountId, params.idempotencyKey]
-    );
-    if (existing.rows[0]) {
-      await client.query('COMMIT');
-      return { periodId: period.periodId, alreadyReserved: true };
-    }
+        // Check idempotency first
+        const existing = await client.query<{ id: string }>(
+          `SELECT id FROM public.company_usage_events
+           WHERE account_id = $1 AND idempotency_key = $2
+           LIMIT 1`,
+          [params.accountId, params.idempotencyKey]
+        );
+        if (existing.rows[0]) {
+          return { periodId: period.periodId, alreadyReserved: true };
+        }
 
     const lockRes = await client.query<{
       ai_requests_used: number;
@@ -679,24 +667,23 @@ export async function reserveMeteredUsage(params: {
       );
     }
 
-    await client.query(
-      `INSERT INTO public.company_usage_events (
-         account_id, period_id, metric_key, idempotency_key, status, reserved_amount
-       ) VALUES ($1, $2, $3, $4, 'reserved', $5)`,
-      [params.accountId, period.periodId, params.metricKey, params.idempotencyKey, amount]
-    );
+        await client.query(
+          `INSERT INTO public.company_usage_events (
+             account_id, period_id, metric_key, idempotency_key, status, reserved_amount
+           ) VALUES ($1, $2, $3, $4, 'reserved', $5)`,
+          [params.accountId, period.periodId, params.metricKey, params.idempotencyKey, amount]
+        );
 
-    await client.query('COMMIT');
-    return { periodId: period.periodId, alreadyReserved: false };
+        return { periodId: period.periodId, alreadyReserved: false };
+      },
+      { accountId: params.accountId }
+    );
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     const code = (err as { code?: string })?.code;
     if (code === '42P01' || code === '42703') {
       return { periodId: 'legacy-schema-noop', alreadyReserved: false };
     }
     throw err;
-  } finally {
-    client.release();
   }
 }
 
@@ -715,97 +702,87 @@ export async function reconcileMeteredUsage(params: {
   const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
   if (isMockedQuery) return;
 
-  const client = await getPool().connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(`SELECT set_config('app.account_id', $1, true)`, [
-      params.accountId,
-    ]);
-
-    const evRes = await client.query<{
-      id: string;
-      period_id: string;
-      metric_key: MeteredUsageKey;
-      status: string;
-      reserved_amount: string;
-    }>(
-      `SELECT id, period_id, metric_key, status, reserved_amount::text
-       FROM public.company_usage_events
-       WHERE account_id = $1 AND idempotency_key = $2
-       LIMIT 1
-       FOR UPDATE`,
-      [params.accountId, params.idempotencyKey]
-    );
-
-    const ev = evRes.rows[0];
-    if (!ev || ev.status !== 'reserved') {
-      await client.query('COMMIT');
-      return;
-    }
-
-    const reserved = Number(ev.reserved_amount ?? 0);
-    const actual =
-      params.status === 'committed'
-        ? Math.max(0, Math.floor(params.actualAmount ?? reserved))
-        : 0;
-
-    if (ev.metric_key === 'ai_requests') {
-      await client.query(
-        `UPDATE public.company_usage_periods
-         SET ai_requests_reserved = GREATEST(0, ai_requests_reserved - $1),
-             ai_requests_used = ai_requests_used + $2,
-             ai_input_tokens_used = ai_input_tokens_used + $3,
-             ai_output_tokens_used = ai_output_tokens_used + $4,
-             updated_at = now()
-         WHERE id = $5`,
-        [
-          reserved,
-          actual,
-          params.status === 'committed' ? Math.max(0, params.inputTokens ?? 0) : 0,
-          params.status === 'committed' ? Math.max(0, params.outputTokens ?? 0) : 0,
-          ev.period_id,
-        ]
+  await withServiceTransaction(
+    'worker',
+    async (client) => {
+      const evRes = await client.query<{
+        id: string;
+        period_id: string;
+        metric_key: MeteredUsageKey;
+        status: string;
+        reserved_amount: string;
+      }>(
+        `SELECT id, period_id, metric_key, status, reserved_amount::text
+         FROM public.company_usage_events
+         WHERE account_id = $1 AND idempotency_key = $2
+         LIMIT 1
+         FOR UPDATE`,
+        [params.accountId, params.idempotencyKey]
       );
-    } else if (ev.metric_key === 'ai_tokens') {
+
+      const ev = evRes.rows[0];
+      if (!ev || ev.status !== 'reserved') {
+        return;
+      }
+
+      const reserved = Number(ev.reserved_amount ?? 0);
+      const actual =
+        params.status === 'committed'
+          ? Math.max(0, Math.floor(params.actualAmount ?? reserved))
+          : 0;
+
+      if (ev.metric_key === 'ai_requests') {
+        await client.query(
+          `UPDATE public.company_usage_periods
+           SET ai_requests_reserved = GREATEST(0, ai_requests_reserved - $1),
+               ai_requests_used = ai_requests_used + $2,
+               ai_input_tokens_used = ai_input_tokens_used + $3,
+               ai_output_tokens_used = ai_output_tokens_used + $4,
+               updated_at = now()
+           WHERE id = $5`,
+          [
+            reserved,
+            actual,
+            params.status === 'committed' ? Math.max(0, params.inputTokens ?? 0) : 0,
+            params.status === 'committed' ? Math.max(0, params.outputTokens ?? 0) : 0,
+            ev.period_id,
+          ]
+        );
+      } else if (ev.metric_key === 'ai_tokens') {
+        await client.query(
+          `UPDATE public.company_usage_periods
+           SET ai_tokens_reserved = GREATEST(0, ai_tokens_reserved - $1),
+               ai_input_tokens_used = ai_input_tokens_used + $2,
+               ai_output_tokens_used = ai_output_tokens_used + $3,
+               updated_at = now()
+           WHERE id = $4`,
+          [
+            reserved,
+            params.status === 'committed' ? Math.max(0, params.inputTokens ?? actual) : 0,
+            params.status === 'committed' ? Math.max(0, params.outputTokens ?? 0) : 0,
+            ev.period_id,
+          ]
+        );
+      } else {
+        await client.query(
+          `UPDATE public.company_usage_periods
+           SET broadcast_recipients_reserved = GREATEST(0, broadcast_recipients_reserved - $1),
+               broadcast_recipients_used = broadcast_recipients_used + $2,
+               updated_at = now()
+           WHERE id = $3`,
+          [reserved, actual, ev.period_id]
+        );
+      }
+
       await client.query(
-        `UPDATE public.company_usage_periods
-         SET ai_tokens_reserved = GREATEST(0, ai_tokens_reserved - $1),
-             ai_input_tokens_used = ai_input_tokens_used + $2,
-             ai_output_tokens_used = ai_output_tokens_used + $3,
-             updated_at = now()
-         WHERE id = $4`,
-        [
-          reserved,
-          params.status === 'committed' ? Math.max(0, params.inputTokens ?? actual) : 0,
-          params.status === 'committed' ? Math.max(0, params.outputTokens ?? 0) : 0,
-          ev.period_id,
-        ]
-      );
-    } else {
-      await client.query(
-        `UPDATE public.company_usage_periods
-         SET broadcast_recipients_reserved = GREATEST(0, broadcast_recipients_reserved - $1),
-             broadcast_recipients_used = broadcast_recipients_used + $2,
-             updated_at = now()
+        `UPDATE public.company_usage_events
+         SET status = $1, committed_amount = $2, updated_at = now()
          WHERE id = $3`,
-        [reserved, actual, ev.period_id]
+        [params.status, actual, ev.id]
       );
-    }
-
-    await client.query(
-      `UPDATE public.company_usage_events
-       SET status = $1, committed_amount = $2, updated_at = now()
-       WHERE id = $3`,
-      [params.status, actual, ev.id]
-    );
-
-    await client.query('COMMIT');
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+    },
+    { accountId: params.accountId }
+  );
 }
 
 export async function recordSimpleUsageMetric(params: {
@@ -821,46 +798,38 @@ export async function recordSimpleUsageMetric(params: {
   const amount = Math.max(1, Math.floor(params.amount ?? 1));
   const now = params.now ?? new Date();
 
-  const client = await getPool().connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(`SELECT set_config('app.account_id', $1, true)`, [
-      params.accountId,
-    ]);
-    const period = await getOrCreateBillingPeriod(params.accountId, now, client);
+  await withServiceTransaction(
+    'worker',
+    async (client) => {
+      const period = await getOrCreateBillingPeriod(params.accountId, now, client);
 
-    if (params.idempotencyKey) {
-      const ins = await client.query<{ id: string }>(
-        `INSERT INTO public.company_usage_events (
-           account_id, period_id, metric_key, idempotency_key, status, reserved_amount, committed_amount
-         ) VALUES ($1, $2, $3, $4, 'committed', 0, $5)
-         ON CONFLICT (account_id, idempotency_key) DO NOTHING
-         RETURNING id`,
-        [params.accountId, period.periodId, params.metricKey, params.idempotencyKey, amount]
-      );
-      if (ins.rows.length === 0) {
-        await client.query('COMMIT');
-        return;
+      if (params.idempotencyKey) {
+        const ins = await client.query<{ id: string }>(
+          `INSERT INTO public.company_usage_events (
+             account_id, period_id, metric_key, idempotency_key, status, reserved_amount, committed_amount
+           ) VALUES ($1, $2, $3, $4, 'committed', 0, $5)
+           ON CONFLICT (account_id, idempotency_key) DO NOTHING
+           RETURNING id`,
+          [params.accountId, period.periodId, params.metricKey, params.idempotencyKey, amount]
+        );
+        if (ins.rows.length === 0) {
+          return;
+        }
       }
-    }
 
-    const col =
-      params.metricKey === 'api_requests'
-        ? 'api_requests_used'
-        : 'crm_operations_used';
-    await client.query(
-      `UPDATE public.company_usage_periods
-       SET ${col} = ${col} + $1, updated_at = now()
-       WHERE id = $2`,
-      [amount, period.periodId]
-    );
-    await client.query('COMMIT');
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+      const col =
+        params.metricKey === 'api_requests'
+          ? 'api_requests_used'
+          : 'crm_operations_used';
+      await client.query(
+        `UPDATE public.company_usage_periods
+         SET ${col} = ${col} + $1, updated_at = now()
+         WHERE id = $2`,
+        [amount, period.periodId]
+      );
+    },
+    { accountId: params.accountId }
+  );
 }
 
 export function computeOverLimitQuotas(

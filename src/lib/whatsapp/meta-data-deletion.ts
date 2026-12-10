@@ -1,4 +1,5 @@
-import { getPool, query } from '@/lib/db/pool';
+import { withServiceTransaction } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 
 export interface MetaDataDeletionOutcome {
   confirmationCode: string;
@@ -24,72 +25,70 @@ export async function processMetaDataDeletionRequest(params: {
   const metaUserId = params.metaUserId.trim();
   const confirmationCode = params.confirmationCode.trim();
 
-  await query(
+  await runServiceQuery(
+    'webhook',
     `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'pending', $3::jsonb)`,
     [confirmationCode, metaUserId, JSON.stringify({ source: 'meta_signed_request' })]
   );
 
-  const client = await getPool().connect();
   try {
-    await client.query('BEGIN');
+    return await withServiceTransaction('webhook', async (client) => {
+      const deauthRes = await client.query<{ disabled_count: number }>(
+        `SELECT public.deauthorize_meta_user_connections($1) AS disabled_count`,
+        [metaUserId]
+      );
+      const deauthorizedConnections = Number(deauthRes.rows[0]?.disabled_count ?? 0);
 
-    const deauthRes = await client.query<{ disabled_count: number }>(
-      `SELECT public.deauthorize_meta_user_connections($1) AS disabled_count`,
-      [metaUserId]
-    );
-    const deauthorizedConnections = Number(deauthRes.rows[0]?.disabled_count ?? 0);
+      const clearedRes = await client.query<{ id: string }>(
+        `UPDATE public.whatsapp_config
+         SET access_token = '',
+             is_active = false,
+             status = 'disconnected',
+             connection_state = 'disconnected',
+             meta_user_id = $2,
+             updated_at = NOW()
+         WHERE meta_user_id = $1
+         RETURNING id`,
+        [metaUserId, `deleted:${confirmationCode}`]
+      );
+      const clearedConfigs = clearedRes.rowCount ?? 0;
+      const clearedIds = clearedRes.rows.map((r) => r.id);
 
-    const clearedRes = await client.query<{ id: string }>(
-      `UPDATE public.whatsapp_config
-       SET access_token = '',
-           is_active = false,
-           status = 'disconnected',
-           connection_state = 'disconnected',
-           meta_user_id = $2,
-           updated_at = NOW()
-       WHERE meta_user_id = $1
-       RETURNING id`,
-      [metaUserId, `deleted:${confirmationCode}`]
-    );
-    const clearedConfigs = clearedRes.rowCount ?? 0;
-    const clearedIds = clearedRes.rows.map((r) => r.id);
+      const sessRes = clearedIds.length > 0
+        ? await client.query(
+            `DELETE FROM public.whatsapp_onboarding_sessions WHERE whatsapp_config_id = ANY($1::uuid[])`,
+            [clearedIds]
+          )
+        : { rowCount: 0 };
+      const deletedOnboardingSessions = sessRes.rowCount ?? 0;
 
-    const sessRes = clearedIds.length > 0
-      ? await client.query(
-          `DELETE FROM public.whatsapp_onboarding_sessions WHERE whatsapp_config_id = ANY($1::uuid[])`,
-          [clearedIds]
-        )
-      : { rowCount: 0 };
-    const deletedOnboardingSessions = sessRes.rowCount ?? 0;
+      await client.query(
+        `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'completed', $3::jsonb)`,
+        [
+          confirmationCode,
+          metaUserId,
+          JSON.stringify({
+            source: 'meta_signed_request',
+            deauthorizedConnections,
+            clearedConfigs,
+            deletedOnboardingSessions,
+            tenantDataRetention: 'Workspace CRM conversations/messages retained under tenant ownership per Privacy Policy',
+            processedAt: new Date().toISOString(),
+          }),
+        ]
+      );
 
-    await client.query(
-      `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'completed', $3::jsonb)`,
-      [
+      return {
         confirmationCode,
-        metaUserId,
-        JSON.stringify({
-          source: 'meta_signed_request',
-          deauthorizedConnections,
-          clearedConfigs,
-          deletedOnboardingSessions,
-          tenantDataRetention: 'Workspace CRM conversations/messages retained under tenant ownership per Privacy Policy',
-          processedAt: new Date().toISOString(),
-        }),
-      ]
-    );
-
-    await client.query('COMMIT');
-
-    return {
-      confirmationCode,
-      status: 'completed',
-      deauthorizedConnections,
-      clearedConfigs,
-      deletedOnboardingSessions,
-    };
+        status: 'completed',
+        deauthorizedConnections,
+        clearedConfigs,
+        deletedOnboardingSessions,
+      };
+    });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
-    await query(
+    await runServiceQuery(
+      'webhook',
       `SELECT * FROM public.record_meta_data_deletion_request($1, $2, 'failed', $3::jsonb)`,
       [
         confirmationCode,
@@ -101,7 +100,5 @@ export async function processMetaDataDeletionRequest(params: {
       ]
     ).catch(() => {});
     throw err;
-  } finally {
-    client.release();
   }
 }

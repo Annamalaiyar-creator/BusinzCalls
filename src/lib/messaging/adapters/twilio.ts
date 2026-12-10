@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import type {
   MessagingConnectionContext,
@@ -240,10 +240,11 @@ export const twilioAdapter: MessagingProviderAdapter = {
     let authToken = process.env.TWILIO_AUTH_TOKEN?.trim() || '';
     if (senderKey) {
       try {
-        const { rows } = await query<{
+        const { rows } = await runServiceQuery<{
           waba_id: string | null;
           access_token: string;
         }>(
+          'webhook',
           `SELECT waba_id, access_token
            FROM public.lookup_whatsapp_config_for_webhook('bsp_twilio', $1)`,
           [formatTwilioWhatsAppAddress(senderKey)]

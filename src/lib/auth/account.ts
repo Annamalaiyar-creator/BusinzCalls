@@ -119,9 +119,7 @@ export async function getCurrentAccount(options?: {
   let effectiveAccountId = profileRow.account_id;
   let effectiveRoleRaw = profileRow.account_role;
 
-  // Multi-company support & membership active check:
-  // Always verify account_memberships when switching workspaces, and on real DB
-  // also verify active membership for the primary workspace.
+  // Active membership is mandatory for authorization on real DB (never fall back to profiles.account_role).
   const targetAccountId = session.accountId || profileRow.account_id;
   const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
   if (targetAccountId !== profileRow.account_id || !isMockedQuery) {
@@ -132,18 +130,11 @@ export async function getCurrentAccount(options?: {
       [session.userId, targetAccountId]
     ).catch(() => ({ rows: [] as Array<{ role: string; is_active: boolean }> }));
 
-    if (targetAccountId !== profileRow.account_id) {
-      if (mRes.rows.length === 0 || !mRes.rows[0].is_active) {
-        throw new ForbiddenError('Not an active member of the selected workspace');
-      }
-      effectiveAccountId = targetAccountId;
-      effectiveRoleRaw = mRes.rows[0].role;
-    } else if (mRes.rows.length > 0) {
-      if (!mRes.rows[0].is_active) {
-        throw new ForbiddenError('Workspace membership has been deactivated');
-      }
-      effectiveRoleRaw = mRes.rows[0].role;
+    if (mRes.rows.length === 0 || !mRes.rows[0].is_active) {
+      throw new ForbiddenError('Not an active member of the selected workspace');
     }
+    effectiveAccountId = targetAccountId;
+    effectiveRoleRaw = mRes.rows[0].role;
   }
 
   if (!isAccountRole(effectiveRoleRaw)) {

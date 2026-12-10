@@ -65,11 +65,9 @@ export async function PATCH(
       { accountId: ctx.accountId, userId: ctx.userId },
       async (client) => {
         const r = await client.query<{ account_role: string }>(
-          `SELECT COALESCE(m.role, p.account_role) AS account_role
-           FROM public.profiles p
-           LEFT JOIN public.account_memberships m
-             ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
-           WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
+          `SELECT m.role AS account_role
+           FROM public.account_memberships m
+           WHERE m.user_id = $1 AND m.account_id = $2 AND m.is_active = true
            LIMIT 1`,
           [userId, ctx.accountId]
         );
@@ -163,13 +161,12 @@ export async function DELETE(
           full_name: string | null;
           is_primary_account: boolean;
         }>(
-          `SELECT COALESCE(m.role, p.account_role) AS account_role,
+          `SELECT m.role AS account_role,
                   p.full_name,
                   (p.account_id = $2) AS is_primary_account
-           FROM public.profiles p
-           LEFT JOIN public.account_memberships m
-             ON m.user_id = p.user_id AND m.account_id = $2 AND m.is_active = true
-           WHERE p.user_id = $1 AND (p.account_id = $2 OR m.id IS NOT NULL)
+           FROM public.account_memberships m
+           JOIN public.profiles p ON p.user_id = m.user_id
+           WHERE m.user_id = $1 AND m.account_id = $2 AND m.is_active = true
            LIMIT 1`,
           [userId, ctx.accountId]
         );

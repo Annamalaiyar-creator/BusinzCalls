@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
-import { query, withTenantTransaction } from '@/lib/db/pool';
+import { withTenantTransaction } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { recordConnectionAudit } from '@/lib/whatsapp/connections';
 import {
@@ -94,7 +95,8 @@ export async function POST(request: Request) {
         : rawPhoneId;
 
     // Cross-workspace duplicate check BEFORE saving
-    const { rows: dupRows } = await query<{ id: string; account_id: string }>(
+    const { rows: dupRows } = await runServiceQuery<{ id: string; account_id: string }>(
+      'webhook',
       `SELECT id, account_id FROM public.check_whatsapp_phone_owner($1)`,
       [normalizedPhoneId]
     );

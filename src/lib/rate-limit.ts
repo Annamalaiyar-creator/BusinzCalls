@@ -21,7 +21,7 @@
  */
 
 import { NextResponse } from 'next/server';
-import { query } from '@/lib/db/pool';
+import { isMockedPool, runServiceQuery } from '@/lib/db/tenant-query';
 import { getT } from '@/lib/i18n/translate';
 
 const t = getT('LibErrors');
@@ -106,16 +106,17 @@ export async function checkPersistentRateLimit(
   key: string,
   options: RateLimitOptions
 ): Promise<RateLimitResult> {
-  const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
-  if (isMockedQuery) {
+  if (isMockedPool()) {
     return checkRateLimit(key, options);
   }
+  const role = key.startsWith('admin-') ? 'admin' : 'auth';
   try {
-    const res = await query<{
+    const res = await runServiceQuery<{
       allowed: boolean;
       remaining: number;
       reset_epoch_ms: string;
     }>(
+      role,
       `SELECT allowed, remaining, reset_epoch_ms::text
        FROM public.check_persistent_rate_limit($1, $2, $3)`,
       [key, options.limit, options.windowMs]
