@@ -120,7 +120,7 @@ describe.skipIf(!hasLocalPostgres())(
         expectedDatabase: 'bc_m922_fresh',
         expectedUser: 'businzcalls_migrator',
       });
-      expect(freshRes.applied.length).toBe(34);
+      expect(freshRes.applied.length).toBe(35);
       expect(freshRes.applied).toContain('0034_m9_2_2_behavioral_acceptance.sql');
 
       const suDb = new Pool({ connectionString: suUrl('bc_m922_fresh') });
@@ -217,7 +217,7 @@ describe.skipIf(!hasLocalPostgres())(
           connectionString: migUrl('bc_m921_to_m922'),
           expectedDatabase: 'bc_m921_to_m922',
         });
-        expect(upg.applied.length).toBe(1);
+        expect(upg.applied.length).toBe(2);
         expect(upg.skipped.length).toBe(33);
 
         const rep = await runNativeMigrations({
@@ -225,7 +225,7 @@ describe.skipIf(!hasLocalPostgres())(
           expectedDatabase: 'bc_m921_to_m922',
         });
         expect(rep.applied.length).toBe(0);
-        expect(rep.skipped.length).toBe(34);
+        expect(rep.skipped.length).toBe(35);
       } finally {
         fs.rmSync(m921Dir, { recursive: true, force: true });
       }

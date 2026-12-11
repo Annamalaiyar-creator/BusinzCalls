@@ -244,6 +244,33 @@ export async function tryReservePersistentQuota(params: {
           throw new QuotaDeniedError('workspace_fair_share_exceeded', msLeft);
         }
 
+        if (
+          params.idempotencyKey &&
+          orgRow?.reservation_id &&
+          wsRow?.reservation_id &&
+          !orgRow.already_reserved &&
+          !wsRow.already_reserved
+        ) {
+          await client.query(
+            `INSERT INTO public.ai_accounting_outbox (
+               idempotency_key, account_id, org_quota_key,
+               org_reservation_id, ws_reservation_id, window_minute,
+               estimated_tokens, usage_source, provider_outcome, accounting_status
+             )
+             VALUES ($1, $2::uuid, $3, $4::uuid, $5::uuid, $6::timestamptz, $7, 'pending', 'reserved', 'reserved')
+             ON CONFLICT (idempotency_key) DO NOTHING`,
+            [
+              params.idempotencyKey,
+              params.accountId,
+              params.orgQuotaKey,
+              orgRow.reservation_id,
+              wsRow.reservation_id,
+              orgRow.window_minute ?? windowMinute,
+              params.estimatedTokens,
+            ]
+          );
+        }
+
         return {
           allowed: true,
           alreadyReserved: Boolean(orgRow?.already_reserved || wsRow?.already_reserved),
@@ -606,6 +633,228 @@ export async function recoverStaleAiQuotaReservation(params: {
   return 'released';
 }
 
+async function updateOutboxState(
+  idempotencyKey: string | undefined,
+  fields: {
+    providerOutcome?: 'reserved' | 'in_progress' | 'succeeded' | 'failed_before_charge' | 'uncertain';
+    accountingStatus?: 'reserved' | 'accounting_pending' | 'reconciled' | 'released' | 'terminal_failure';
+    actualTokens?: number | null;
+    usageSource?: 'pending' | 'actual' | 'estimated_missing_usage' | 'estimated_uncertain' | 'none';
+    lastError?: string | null;
+    nextRetryDelayMs?: number;
+    resolved?: boolean;
+  }
+): Promise<void> {
+  if (!idempotencyKey || isMockedPool()) return;
+  const sets: string[] = ['updated_at = now()'];
+  const vals: unknown[] = [idempotencyKey];
+  if (fields.providerOutcome !== undefined) {
+    vals.push(fields.providerOutcome);
+    sets.push(`provider_outcome = $${vals.length}`);
+  }
+  if (fields.accountingStatus !== undefined) {
+    vals.push(fields.accountingStatus);
+    sets.push(`accounting_status = $${vals.length}`);
+  }
+  if (fields.actualTokens !== undefined) {
+    vals.push(fields.actualTokens);
+    sets.push(`actual_tokens = $${vals.length}`);
+  }
+  if (fields.usageSource !== undefined) {
+    vals.push(fields.usageSource);
+    sets.push(`usage_source = $${vals.length}`);
+  }
+  if (fields.lastError !== undefined) {
+    vals.push(fields.lastError ? fields.lastError.slice(0, 500) : null);
+    sets.push(`last_error = $${vals.length}`);
+  }
+  if (fields.nextRetryDelayMs !== undefined) {
+    vals.push(new Date(Date.now() + Math.max(0, fields.nextRetryDelayMs)).toISOString());
+    sets.push(`next_retry_at = $${vals.length}::timestamptz`);
+  }
+  if (fields.resolved) {
+    sets.push('resolved_at = now()');
+    sets.push('worker_id = NULL');
+    sets.push('lease_expires_at = NULL');
+  }
+  await runServiceQuery(
+    'worker',
+    `UPDATE public.ai_accounting_outbox SET ${sets.join(', ')} WHERE idempotency_key = $1`,
+    vals
+  );
+}
+
+/**
+ * Claims and processes due or stale rows from `public.ai_accounting_outbox`
+ * using `FOR UPDATE SKIP LOCKED` for safe concurrent worker execution.
+ *
+ * - `succeeded`: retries idempotent pair reconciliation without re-invoking provider.
+ * - `failed_before_charge`: retries pair release.
+ * - stale `in_progress`: marks `uncertain` and conservatively reconciles `estimated_tokens`.
+ * - stale `reserved`: safely releases (provider never started).
+ */
+export async function processAiAccountingOutboxBatch(
+  workerId: string,
+  opts: { limit?: number; staleMs?: number; leaseSeconds?: number } = {}
+): Promise<{
+  claimed: number;
+  reconciled: number;
+  alreadyReconciled: number;
+  released: number;
+  uncertainReconciled: number;
+  failed: number;
+}> {
+  const summary = {
+    claimed: 0,
+    reconciled: 0,
+    alreadyReconciled: 0,
+    released: 0,
+    uncertainReconciled: 0,
+    failed: 0,
+  };
+  if (isMockedPool()) return summary;
+
+  const limit = opts.limit ?? 20;
+  const staleCutoffIso = new Date(Date.now() - Math.max(0, opts.staleMs ?? 5 * 60_000)).toISOString();
+  const leaseUntilIso = new Date(Date.now() + Math.max(5, opts.leaseSeconds ?? 30) * 1000).toISOString();
+
+  for (let i = 0; i < limit; i++) {
+    const claimed = await withServiceTransaction('worker', async (client) => {
+      const res = await client.query<{
+        id: string;
+        idempotency_key: string;
+        account_id: string;
+        org_quota_key: string;
+        org_reservation_id: string;
+        ws_reservation_id: string;
+        window_minute: string;
+        estimated_tokens: number;
+        actual_tokens: number | null;
+        usage_source: string;
+        provider_outcome: string;
+        accounting_status: string;
+        retry_count: number;
+        max_retries: number;
+      }>(
+        `WITH candidate AS (
+           SELECT id
+           FROM public.ai_accounting_outbox
+           WHERE (lease_expires_at IS NULL OR lease_expires_at <= now())
+             AND (
+               (accounting_status = 'accounting_pending' AND (next_retry_at IS NULL OR next_retry_at <= now()))
+               OR (accounting_status = 'reserved' AND updated_at <= $1::timestamptz)
+             )
+           ORDER BY updated_at ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED
+         )
+         UPDATE public.ai_accounting_outbox o
+         SET worker_id = $2,
+             lease_expires_at = $3::timestamptz,
+             updated_at = now()
+         FROM candidate
+         WHERE o.id = candidate.id
+         RETURNING o.id, o.idempotency_key, o.account_id, o.org_quota_key,
+                   o.org_reservation_id, o.ws_reservation_id, o.window_minute::text,
+                   o.estimated_tokens, o.actual_tokens, o.usage_source,
+                   o.provider_outcome, o.accounting_status, o.retry_count, o.max_retries`,
+        [staleCutoffIso, workerId, leaseUntilIso]
+      );
+      return res.rows[0] ?? null;
+    });
+
+    if (!claimed) break;
+    summary.claimed++;
+
+    try {
+      if (claimed.provider_outcome === 'failed_before_charge') {
+        await releasePersistentQuotaPair(claimed.org_reservation_id, claimed.ws_reservation_id);
+        await updateOutboxState(claimed.idempotency_key, {
+          accountingStatus: 'released',
+          usageSource: 'none',
+          lastError: null,
+          resolved: true,
+        });
+        summary.released++;
+      } else if (claimed.provider_outcome === 'reserved') {
+        await releasePersistentQuotaPair(claimed.org_reservation_id, claimed.ws_reservation_id);
+        await updateOutboxState(claimed.idempotency_key, {
+          providerOutcome: 'failed_before_charge',
+          accountingStatus: 'released',
+          usageSource: 'none',
+          lastError: 'stale_unstarted_reservation_released',
+          resolved: true,
+        });
+        summary.released++;
+      } else if (claimed.provider_outcome === 'in_progress' || claimed.provider_outcome === 'uncertain') {
+        const outcome = await recoverReconciliationPair({
+          accountId: claimed.account_id,
+          orgQuotaKey: claimed.org_quota_key,
+          actualTokens: claimed.estimated_tokens,
+          idempotencyKey: claimed.idempotency_key,
+          windowMinute: claimed.window_minute,
+          orgReservationId: claimed.org_reservation_id,
+          wsReservationId: claimed.ws_reservation_id,
+        });
+        await updateOutboxState(claimed.idempotency_key, {
+          providerOutcome: 'uncertain',
+          accountingStatus: 'reconciled',
+          actualTokens: claimed.estimated_tokens,
+          usageSource: 'estimated_uncertain',
+          lastError: null,
+          resolved: true,
+        });
+        if (outcome === 'reconciled') summary.uncertainReconciled++;
+        else summary.alreadyReconciled++;
+      } else {
+        const tokens = claimed.actual_tokens ?? claimed.estimated_tokens;
+        const outcome = await recoverReconciliationPair({
+          accountId: claimed.account_id,
+          orgQuotaKey: claimed.org_quota_key,
+          actualTokens: tokens,
+          idempotencyKey: claimed.idempotency_key,
+          windowMinute: claimed.window_minute,
+          orgReservationId: claimed.org_reservation_id,
+          wsReservationId: claimed.ws_reservation_id,
+        });
+        await updateOutboxState(claimed.idempotency_key, {
+          accountingStatus: 'reconciled',
+          actualTokens: tokens,
+          lastError: null,
+          resolved: true,
+        });
+        if (outcome === 'reconciled') summary.reconciled++;
+        else summary.alreadyReconciled++;
+      }
+    } catch (err) {
+      summary.failed++;
+      const nextRetry = claimed.retry_count + 1;
+      const terminal = nextRetry >= claimed.max_retries;
+      const backoffMs = Math.min(300_000, 1000 * Math.pow(2, nextRetry));
+      await runServiceQuery(
+        'worker',
+        `UPDATE public.ai_accounting_outbox
+         SET retry_count = $2,
+             accounting_status = $3,
+             last_error = $4,
+             next_retry_at = $5::timestamptz,
+             worker_id = NULL,
+             lease_expires_at = NULL,
+             updated_at = now()
+         WHERE id = $1::uuid`,
+        [
+          claimed.id,
+          nextRetry,
+          terminal ? 'terminal_failure' : 'accounting_pending',
+          (err instanceof Error ? err.message : String(err)).slice(0, 500),
+          terminal ? null : new Date(Date.now() + backoffMs).toISOString(),
+        ]
+      ).catch(() => {});
+    }
+  }
+  return summary;
+}
+
 function assertNotAlreadyReserved(
   reservation: { alreadyReserved?: boolean },
   stableKey: string
@@ -690,6 +939,11 @@ export async function executeManagedAiRequest<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     let providerSucceeded = false;
     try {
+      if (enforceQuota && reservation?.reservationId) {
+        await updateOutboxState(stableKey, {
+          providerOutcome: 'in_progress',
+        });
+      }
       const res = await params.fn();
       providerSucceeded = true;
       if (enforceQuota && params.accountId && reservation?.reservationId && reservation?.windowMinute) {
@@ -699,6 +953,12 @@ export async function executeManagedAiRequest<T>(
         const usageSource: 'actual' | 'estimated_missing_usage' = hasActualUsage
           ? 'actual'
           : 'estimated_missing_usage';
+        await updateOutboxState(stableKey, {
+          providerOutcome: 'succeeded',
+          accountingStatus: 'accounting_pending',
+          actualTokens: tokensToReconcile,
+          usageSource,
+        });
         try {
           await reconcileActualTokenPair({
             accountId: params.accountId,
@@ -710,7 +970,17 @@ export async function executeManagedAiRequest<T>(
             wsReservationId: reservation.wsReservationId,
             requireWorkspaceReservation: true,
           });
+          await updateOutboxState(stableKey, {
+            accountingStatus: 'reconciled',
+            lastError: null,
+            resolved: true,
+          });
         } catch (acctErr) {
+          await updateOutboxState(stableKey, {
+            accountingStatus: 'accounting_pending',
+            lastError: acctErr instanceof Error ? acctErr.message : String(acctErr),
+            nextRetryDelayMs: 5_000,
+          }).catch(() => {});
           throw new AiAccountingPendingError(
             acctErr instanceof Error
               ? `Provider succeeded but quota reconciliation is pending recovery: ${acctErr.message}`
@@ -742,10 +1012,28 @@ export async function executeManagedAiRequest<T>(
       const isRateLimited = err instanceof AiError && err.code === 'rate_limited';
       if (!isRateLimited || attempt === maxRetries) {
         if (enforceQuota && reservation?.reservationId) {
-          await releasePersistentQuotaPair(
-            reservation.reservationId,
-            reservation.wsReservationId
-          );
+          await updateOutboxState(stableKey, {
+            providerOutcome: 'failed_before_charge',
+            accountingStatus: 'accounting_pending',
+          }).catch(() => {});
+          try {
+            await releasePersistentQuotaPair(
+              reservation.reservationId,
+              reservation.wsReservationId
+            );
+            await updateOutboxState(stableKey, {
+              accountingStatus: 'released',
+              usageSource: 'none',
+              lastError: null,
+              resolved: true,
+            }).catch(() => {});
+          } catch (relErr) {
+            await updateOutboxState(stableKey, {
+              accountingStatus: 'accounting_pending',
+              lastError: relErr instanceof Error ? relErr.message : String(relErr),
+              nextRetryDelayMs: 5_000,
+            }).catch(() => {});
+          }
         }
         throw err;
       }

@@ -133,13 +133,13 @@ describe.skipIf(!hasLocalPostgres())(
         connectionString: migUrl(dbName),
         expectedDatabase: dbName,
       });
-      expect(freshRes.applied.length).toBe(34);
+      expect(freshRes.applied.length).toBe(35);
       const repeatRes = await runNativeMigrations({
         connectionString: migUrl(dbName),
         expectedDatabase: dbName,
       });
       expect(repeatRes.applied.length).toBe(0);
-      expect(repeatRes.skipped.length).toBe(34);
+      expect(repeatRes.skipped.length).toBe(35);
 
       process.env.DATABASE_URL = `postgresql://businzcalls_app:app_pw@127.0.0.1:${port}/${dbName}`;
       process.env.ADMIN_DATABASE_URL = `postgresql://businzcalls_admin:adm_pw@127.0.0.1:${port}/${dbName}`;
@@ -907,7 +907,7 @@ describe.skipIf(!hasLocalPostgres())(
       const restoredPool = new Pool({ connectionString: suUrl(restoredDb) });
       const origMigs = await dbPool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM public._native_migrations`);
       const restMigs = await restoredPool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM public._native_migrations`);
-      expect(restMigs.rows[0]?.cnt).toBe('34');
+      expect(restMigs.rows[0]?.cnt).toBe('35');
       expect(restMigs.rows[0]?.cnt).toBe(origMigs.rows[0]?.cnt);
 
       const origContacts = await dbPool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM public.contacts`);

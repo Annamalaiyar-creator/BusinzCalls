@@ -52,60 +52,13 @@ export async function POST(request: Request) {
     const result = await withTenantTransaction(
       { accountId: ctx.accountId, userId: ctx.userId },
       async (client) => {
-        const { rows } = await client.query<{ user_id: string }>(
-          `SELECT m.user_id
-           FROM public.account_memberships m
-           WHERE m.user_id = $1 AND m.account_id = $2 AND m.is_active = true
-           LIMIT 1`,
-          [newOwnerUserId, ctx.accountId]
+        const { rows } = await client.query<{ transferred: boolean }>(
+          `SELECT public.transfer_account_ownership($1::uuid, $2::uuid, $3::uuid) AS transferred`,
+          [ctx.accountId, ctx.userId, newOwnerUserId]
         );
-        if (rows.length === 0) {
+        if (!rows[0]?.transferred) {
           return { status: 400, error: 'Target user is not a member of this account' };
         }
-
-        // Promote new owner & update profiles/employees/accounts BEFORE demoting transferring owner's membership
-        await client.query(
-          `UPDATE public.account_memberships
-           SET role = 'owner', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [newOwnerUserId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.profiles
-           SET account_role = 'owner', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [newOwnerUserId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.profiles
-           SET account_role = 'admin', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [ctx.userId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.workspace_employees
-           SET role = 'owner', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [newOwnerUserId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.workspace_employees
-           SET role = 'admin', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [ctx.userId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.accounts
-           SET owner_user_id = $1, updated_at = now()
-           WHERE id = $2`,
-          [newOwnerUserId, ctx.accountId]
-        );
-        await client.query(
-          `UPDATE public.account_memberships
-           SET role = 'admin', updated_at = now()
-           WHERE user_id = $1 AND account_id = $2`,
-          [ctx.userId, ctx.accountId]
-        );
         return { status: 200 as const };
       }
     );

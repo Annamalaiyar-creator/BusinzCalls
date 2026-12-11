@@ -130,7 +130,7 @@ describe.skipIf(!hasLocalPostgres())(
         expectedDatabase: 'bc_m921_fresh',
         expectedUser: 'businzcalls_migrator',
       });
-      expect(freshRes.applied.length).toBe(34);
+      expect(freshRes.applied.length).toBe(35);
       expect(freshRes.applied).toContain('0033_m9_2_final_authorization_corrections.sql');
 
       // Seed synthetic fixtures
@@ -245,7 +245,7 @@ describe.skipIf(!hasLocalPostgres())(
           connectionString: migUrl('bc_m91_upg'),
           expectedDatabase: 'bc_m91_upg',
         });
-        expect(r91Upg.applied.length).toBe(5);
+        expect(r91Upg.applied.length).toBe(6);
         expect(r91Upg.skipped.length).toBe(29);
 
         // M9.2 -> M9.2.2
@@ -260,7 +260,7 @@ describe.skipIf(!hasLocalPostgres())(
           connectionString: migUrl('bc_m92_upg'),
           expectedDatabase: 'bc_m92_upg',
         });
-        expect(r92Upg.applied.length).toBe(2);
+        expect(r92Upg.applied.length).toBe(3);
         expect(r92Upg.skipped.length).toBe(32);
 
         // Repeat run -> 0 applied, 34 skipped
@@ -269,7 +269,7 @@ describe.skipIf(!hasLocalPostgres())(
           expectedDatabase: 'bc_m92_upg',
         });
         expect(rRepeat.applied.length).toBe(0);
-        expect(rRepeat.skipped.length).toBe(34);
+        expect(rRepeat.skipped.length).toBe(35);
       } finally {
         fs.rmSync(m91Dir, { recursive: true, force: true });
         fs.rmSync(m92Dir, { recursive: true, force: true });
