@@ -1,16 +1,9 @@
 #!/usr/bin/env node
 /**
- * Standalone BusinzCalls AI Accounting Recovery Worker (M9.2.4 Priority 4).
+ * Standalone BusinzCalls AI Accounting Recovery Worker (M9.2.4 O05).
  *
- * Uses strictly restricted `businzcalls_worker` credentials (`WORKER_DATABASE_URL`)
- * to recover pending or stale rows in `public.ai_accounting_outbox`.
- * Never invokes external AI providers. Safe to run multiple instances concurrently.
- *
- * Required env:
- *   AI_RECOVERY_WORKER_ENABLED=true
- *   REQUIRE_SEPARATE_DB_ROLES=true
- *   WORKER_DATABASE_URL=postgresql://businzcalls_worker:...@.../db
- *   EXPECTED_DATABASE_NAME=<db>
+ * Compiled to `dist/worker/ai-recovery-worker.cjs` via `npm run build:worker`
+ * so runtime requires only `node` (zero `npx`, zero `tsx`, zero runtime installs).
  */
 import { closePool, validatePoolIdentity } from '@/lib/db/pool';
 import {
@@ -19,12 +12,40 @@ import {
 } from '@/lib/ai/recovery-worker';
 
 function log(event: Record<string, unknown>): void {
-  console.info(JSON.stringify({ component: 'ai-recovery-worker-main', ts: new Date().toISOString(), ...event }));
+  console.info(
+    JSON.stringify({
+      component: 'ai-recovery-worker-main',
+      ts: new Date().toISOString(),
+      ...event,
+    })
+  );
 }
+
+let activeHandle: ReturnType<typeof startAiAccountingRecoveryLoop> | null = null;
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log({ event: 'shutting_down', signal });
+  if (activeHandle) {
+    await activeHandle.stop().catch(() => {});
+  }
+  await closePool().catch(() => {});
+  log({ event: 'stopped' });
+  process.exit(0);
+}
+
+// O05: Register shutdown handlers BEFORE any async startup work.
+process.once('SIGTERM', () => void shutdown('SIGTERM'));
+process.once('SIGINT', () => void shutdown('SIGINT'));
 
 async function main(): Promise<void> {
   if (process.env.AI_RECOVERY_WORKER_ENABLED !== 'true') {
-    log({ event: 'disabled', message: 'Set AI_RECOVERY_WORKER_ENABLED=true to run recovery worker.' });
+    log({
+      event: 'disabled',
+      message: 'Set AI_RECOVERY_WORKER_ENABLED=true to run recovery worker.',
+    });
     process.exit(0);
   }
   if (process.env.REQUIRE_SEPARATE_DB_ROLES !== 'true') {
@@ -36,12 +57,12 @@ async function main(): Promise<void> {
     throw new Error('WORKER_DATABASE_URL and EXPECTED_DATABASE_NAME are required.');
   }
 
-  // Validate actual database identity & restricted role before entering loop
+  // Validate exact database identity & restricted role before entering loop
   await validatePoolIdentity('worker');
 
-  const intervalMs = Math.max(250, Number(process.env.AI_RECOVERY_INTERVAL_MS) || 15_000);
+  const intervalMs = Math.max(100, Number(process.env.AI_RECOVERY_INTERVAL_MS) || 15_000);
   const batchSize = Math.min(100, Math.max(1, Number(process.env.AI_RECOVERY_BATCH_SIZE) || 20));
-  const staleMs = Math.max(10_000, Number(process.env.AI_RECOVERY_STALE_MS) || 5 * 60_000);
+  const staleMs = Math.max(5_000, Number(process.env.AI_RECOVERY_STALE_MS) || 5 * 60_000);
   const leaseSeconds = Math.max(10, Number(process.env.AI_RECOVERY_LEASE_SECONDS) || 30);
   const workerId = process.env.AI_RECOVERY_WORKER_ID || `recovery-standalone:${process.pid}`;
 
@@ -49,7 +70,7 @@ async function main(): Promise<void> {
   const initialMetrics = await getAiAccountingOutboxMetrics(staleMs);
   log({ event: 'metrics', ...initialMetrics });
 
-  const handle = startAiAccountingRecoveryLoop({
+  activeHandle = startAiAccountingRecoveryLoop({
     workerId,
     intervalMs,
     batchSize,
@@ -58,22 +79,24 @@ async function main(): Promise<void> {
     onLog: log,
   });
 
+  // Periodic operational metrics emit (including terminal failures)
+  const metricsTimer = setInterval(() => {
+    void getAiAccountingOutboxMetrics(staleMs)
+      .then((m) => log({ event: 'metrics', ...m }))
+      .catch((err) =>
+        log({
+          event: 'metrics_error',
+          error: err instanceof Error ? err.message.slice(0, 200) : 'metrics_error',
+        })
+      );
+  }, Math.max(intervalMs, 30_000));
+  if (typeof metricsTimer.unref === 'function') metricsTimer.unref();
+
   // Run one cycle immediately on startup
-  await handle.runOnce();
+  await activeHandle.runOnce();
 
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    log({ event: 'shutting_down', signal });
-    await handle.stop();
-    await closePool().catch(() => {});
-    log({ event: 'stopped' });
-    process.exit(0);
-  };
-
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
-  process.once('SIGINT', () => void shutdown('SIGINT'));
+  // Keep standalone process alive when idle (unref'd timers alone would exit!)
+  await new Promise<void>(() => {});
 }
 
 main().catch(async (err) => {
@@ -81,7 +104,7 @@ main().catch(async (err) => {
     JSON.stringify({
       component: 'ai-recovery-worker-main',
       event: 'fatal',
-      error: err instanceof Error ? err.message : String(err),
+      error: err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300),
     })
   );
   await closePool().catch(() => {});

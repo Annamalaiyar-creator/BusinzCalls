@@ -666,8 +666,9 @@ export function classifyProviderFailure(err: unknown): 'failed_before_charge' | 
       'rate_limited',
       'duplicate_request',
     ]);
-    // Do NOT assume every 4xx proves zero consumption: 408/409/422 are ambiguous.
-    const confirmedPreChargeStatuses = new Set([400, 401, 403, 404, 429]);
+    // O04: Only confirmed pre-charge codes or explicit 401/429 are treated as
+    // zero-consumption rejections; generic 400/403/404/408/409/422/5xx are uncertain.
+    const confirmedPreChargeStatuses = new Set([401, 429]);
     if (preChargeCodes.has(err.code) || confirmedPreChargeStatuses.has(err.status)) {
       return 'failed_before_charge';
     }
@@ -701,6 +702,8 @@ export async function renewOutboxExecutionLease(
      WHERE idempotency_key = $1
        AND claim_token = $2::uuid
        AND version = $3
+       AND lease_expires_at IS NOT NULL
+       AND lease_expires_at > now()
        AND accounting_status IN ('reserved', 'accounting_pending')`,
     [idempotencyKey, fence.claimToken, fence.version, leaseUntilIso]
   );
@@ -734,10 +737,12 @@ export async function reconcileOutboxFenced(params: {
       accounting_status: string;
       claim_token: string | null;
       version: string;
+      lease_valid: boolean;
     }>(
       `SELECT id, account_id, org_quota_key, org_reservation_id, ws_reservation_id,
               window_minute::text, actual_tokens, usage_source, provider_outcome,
-              accounting_status, claim_token, version::text
+              accounting_status, claim_token, version::text,
+              (lease_expires_at IS NOT NULL AND lease_expires_at > now()) AS lease_valid
        FROM public.ai_accounting_outbox
        WHERE idempotency_key = $1
        FOR UPDATE`,
@@ -746,6 +751,7 @@ export async function reconcileOutboxFenced(params: {
     const row = lockRes.rows[0];
     if (
       !row ||
+      !row.lease_valid ||
       row.claim_token !== params.fence.claimToken ||
       Number(row.version) !== params.fence.version ||
       !['reserved', 'accounting_pending'].includes(row.accounting_status)
@@ -877,13 +883,19 @@ export async function releaseOutboxFenced(params: {
   return await withServiceTransaction('worker', async (client) => {
     const lockRes = await client.query<{
       id: string;
+      account_id: string;
+      org_quota_key: string;
       org_reservation_id: string;
       ws_reservation_id: string;
+      window_minute: string;
       accounting_status: string;
       claim_token: string | null;
       version: string;
+      lease_valid: boolean;
     }>(
-      `SELECT id, org_reservation_id, ws_reservation_id, accounting_status, claim_token, version::text
+      `SELECT id, account_id, org_quota_key, org_reservation_id, ws_reservation_id,
+              window_minute::text, accounting_status, claim_token, version::text,
+              (lease_expires_at IS NOT NULL AND lease_expires_at > now()) AS lease_valid
        FROM public.ai_accounting_outbox
        WHERE idempotency_key = $1
        FOR UPDATE`,
@@ -892,6 +904,7 @@ export async function releaseOutboxFenced(params: {
     const row = lockRes.rows[0];
     if (
       !row ||
+      !row.lease_valid ||
       row.claim_token !== params.fence.claimToken ||
       Number(row.version) !== params.fence.version ||
       !['reserved', 'accounting_pending'].includes(row.accounting_status)
@@ -899,15 +912,38 @@ export async function releaseOutboxFenced(params: {
       return { outcome: 'fenced' as const };
     }
 
-    const rsvRes = await client.query<{ id: string; status: string }>(
-      `SELECT id, status FROM public.ai_quota_reservations WHERE id IN ($1::uuid, $2::uuid) FOR UPDATE`,
+    // O06: Equivalent reservation identity validation on release path
+    const rsvRes = await client.query<{
+      id: string;
+      status: string;
+      account_id: string;
+      quota_key: string;
+      window_minute: string;
+    }>(
+      `SELECT id, status, account_id, quota_key, window_minute::text
+       FROM public.ai_quota_reservations
+       WHERE id IN ($1::uuid, $2::uuid)
+       FOR UPDATE`,
       [row.org_reservation_id, row.ws_reservation_id]
     );
     if (rsvRes.rows.length !== 2) {
       throw new Error('One or both quota reservations were not found inside fenced release.');
     }
-    const orgRow = rsvRes.rows.find((r) => r.id === row.org_reservation_id)!;
-    const wsRow = rsvRes.rows.find((r) => r.id === row.ws_reservation_id)!;
+    const orgRow = rsvRes.rows.find((r) => r.id === row.org_reservation_id);
+    const wsRow = rsvRes.rows.find((r) => r.id === row.ws_reservation_id);
+    const reqWinMs = new Date(row.window_minute).getTime();
+    if (
+      !orgRow ||
+      !wsRow ||
+      orgRow.account_id !== row.account_id ||
+      wsRow.account_id !== row.account_id ||
+      orgRow.quota_key !== row.org_quota_key ||
+      wsRow.quota_key !== `ws:${row.account_id}` ||
+      new Date(orgRow.window_minute).getTime() !== reqWinMs ||
+      new Date(wsRow.window_minute).getTime() !== reqWinMs
+    ) {
+      throw new Error('Quota reservation identity mismatch inside fenced release.');
+    }
     let outcome: 'released' | 'already_released' = 'released';
 
     if (orgRow.status === 'released' && wsRow.status === 'released') {
@@ -1324,6 +1360,17 @@ export async function executeManagedAiRequest<T>(
       }
     }
     let providerSucceeded = false;
+    // O04: Periodic execution lease renewal while provider call is in flight (no DB tx held open).
+    let renewalLost = false;
+    let renewTimer: ReturnType<typeof setInterval> | undefined;
+    if (enforceQuota && execFence) {
+      renewTimer = setInterval(() => {
+        void renewOutboxExecutionLease(stableKey, execFence!, 60).then((ok) => {
+          if (!ok) renewalLost = true;
+        }).catch(() => {});
+      }, 20_000);
+      if (typeof renewTimer.unref === 'function') renewTimer.unref();
+    }
     try {
       const res = await params.fn();
       providerSucceeded = true;
@@ -1335,14 +1382,19 @@ export async function executeManagedAiRequest<T>(
           ? 'actual'
           : 'estimated_missing_usage';
         if (execFence) {
-          const fencedRec = await reconcileOutboxFenced({
-            idempotencyKey: stableKey,
-            fence: execFence,
-            actualTokens: tokensToReconcile,
-            providerOutcome: 'succeeded',
-            usageSource,
-          });
-          if (fencedRec.outcome === 'fenced') {
+          // O03: Durably persist actual usage & succeeded outcome BEFORE attempting settlement
+          // so any transient settlement error preserves the exact actual token count for recovery.
+          const persisted = await updateOutboxState(
+            stableKey,
+            {
+              providerOutcome: 'succeeded',
+              accountingStatus: 'accounting_pending',
+              actualTokens: tokensToReconcile,
+              usageSource,
+            },
+            execFence
+          );
+          if (!persisted || renewalLost) {
             throw new AiAccountingPendingError(
               `Provider succeeded but outbox execution lease for "${stableKey}" was superseded by recovery.`,
               {
@@ -1358,6 +1410,64 @@ export async function executeManagedAiRequest<T>(
                 failedAt: new Date().toISOString(),
                 lastError: 'execution_lease_superseded',
               }
+            );
+          }
+          try {
+            const fencedRec = await reconcileOutboxFenced({
+              idempotencyKey: stableKey,
+              fence: execFence,
+              actualTokens: tokensToReconcile,
+              providerOutcome: 'succeeded',
+              usageSource,
+            });
+            if (fencedRec.outcome === 'fenced') {
+              throw new AiAccountingPendingError(
+                `Provider succeeded but outbox execution lease for "${stableKey}" was superseded during settlement.`,
+                {
+                  accountId: params.accountId,
+                  orgQuotaKey: orgKey,
+                  idempotencyKey: stableKey,
+                  windowMinute: reservation.windowMinute,
+                  orgReservationId: reservation.reservationId,
+                  wsReservationId: reservation.wsReservationId,
+                  estimatedTokens: est,
+                  actualTokens: tokensToReconcile,
+                  usageSource,
+                  failedAt: new Date().toISOString(),
+                  lastError: 'execution_lease_superseded',
+                }
+              );
+            }
+          } catch (acctErr) {
+            if (acctErr instanceof AiAccountingPendingError) throw acctErr;
+            await updateOutboxState(
+              stableKey,
+              {
+                accountingStatus: 'accounting_pending',
+                lastError: acctErr instanceof Error ? acctErr.message : String(acctErr),
+                nextRetryDelayMs: 5_000,
+                releaseLease: true,
+              },
+              execFence
+            ).catch(() => {});
+            throw new AiAccountingPendingError(
+              acctErr instanceof Error
+                ? `Provider succeeded but quota reconciliation is pending recovery: ${acctErr.message}`
+                : 'Provider succeeded but quota reconciliation is pending recovery.',
+              {
+                accountId: params.accountId,
+                orgQuotaKey: orgKey,
+                idempotencyKey: stableKey,
+                windowMinute: reservation.windowMinute,
+                orgReservationId: reservation.reservationId,
+                wsReservationId: reservation.wsReservationId,
+                estimatedTokens: est,
+                actualTokens: tokensToReconcile,
+                usageSource,
+                failedAt: new Date().toISOString(),
+                lastError: acctErr instanceof Error ? acctErr.message : String(acctErr),
+              },
+              acctErr
             );
           }
           return res;
@@ -1452,46 +1562,32 @@ export async function executeManagedAiRequest<T>(
       const isRateLimited = err instanceof AiError && err.code === 'rate_limited';
       if (!isRateLimited || attempt === maxRetries) {
         if (enforceQuota && reservation?.reservationId) {
-          // S04: Classify failure safely; uncertain outcomes are NEVER auto-released.
+          // O01: Route EVERY persistent managed-request release through releaseOutboxFenced().
           const outcome = classifyProviderFailure(err);
           if (outcome === 'failed_before_charge') {
-            await updateOutboxState(
-              stableKey,
-              {
-                providerOutcome: 'failed_before_charge',
-                accountingStatus: 'accounting_pending',
-              },
-              execFence
-            ).catch(() => {});
-            try {
-              await releasePersistentQuotaPair(
-                reservation.reservationId,
-                reservation.wsReservationId
-              );
-              await updateOutboxState(
-                stableKey,
-                {
-                  accountingStatus: 'released',
-                  usageSource: 'none',
-                  lastError: null,
-                  resolved: true,
-                },
-                execFence
-              ).catch(() => {});
-            } catch (relErr) {
-              await updateOutboxState(
-                stableKey,
-                {
-                  accountingStatus: 'accounting_pending',
-                  lastError: relErr instanceof Error ? relErr.message : String(relErr),
-                  nextRetryDelayMs: 5_000,
-                  releaseLease: true,
-                },
-                execFence
-              ).catch(() => {});
+            if (execFence) {
+              try {
+                await releaseOutboxFenced({
+                  idempotencyKey: stableKey,
+                  fence: execFence,
+                  lastError: err instanceof Error ? err.message : String(err),
+                });
+              } catch (relErr) {
+                await updateOutboxState(
+                  stableKey,
+                  {
+                    providerOutcome: 'failed_before_charge',
+                    accountingStatus: 'accounting_pending',
+                    lastError: relErr instanceof Error ? relErr.message : String(relErr),
+                    nextRetryDelayMs: 5_000,
+                    releaseLease: true,
+                  },
+                  execFence
+                ).catch(() => {});
+              }
             }
           } else {
-            // Uncertain outcome (network timeout, disconnect, 5xx, unknown error)
+            // Uncertain outcome (network timeout, disconnect, 408/409/422, 5xx, unknown error)
             await updateOutboxState(
               stableKey,
               {
@@ -1515,6 +1611,8 @@ export async function executeManagedAiRequest<T>(
       const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
       const jitter = Math.floor(Math.random() * 400);
       await new Promise((r) => setTimeout(r, Math.min(maxMs, Math.max(retryAfter, exp + jitter))));
+    } finally {
+      if (renewTimer) clearInterval(renewTimer);
     }
   }
   throw lastErr;

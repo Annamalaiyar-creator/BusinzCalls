@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     '.next/**',
     'out/**',
     'build/**',
+    'dist/**',
     'next-env.d.ts',
     // Vendored minified opus-recorder encoder worker (served statically).
     'public/opus/**',
