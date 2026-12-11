@@ -22,6 +22,7 @@ import {
   releasePersistentQuota,
   tryReservePersistentQuota,
 } from '@/lib/ai/request-manager';
+import { AiError } from '@/lib/ai/types';
 import { checkPersistentRateLimit } from '@/lib/rate-limit';
 import { processMetaDataDeletionRequest } from '@/lib/whatsapp/meta-data-deletion';
 
@@ -668,10 +669,10 @@ describe.skipIf(!hasLocalPostgres())(
           enforceQuota: true,
           idempotencyKey: 'req-fail-managed',
           fn: async () => {
-            throw new Error('simulated provider outage');
+            throw new AiError('simulated pre-charge rejection', { code: 'invalid_key', status: 401 });
           },
         })
-      ).rejects.toThrow(/simulated provider outage/);
+      ).rejects.toThrow(/simulated pre-charge rejection/);
 
       // Successful executeManagedAiRequest reconciles BOTH org and workspace reservations
       const okManaged = await executeManagedAiRequest({
