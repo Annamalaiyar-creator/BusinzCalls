@@ -16,7 +16,34 @@ export interface ManagedAiRequestParams<T> {
   enforceQuota?: boolean;
   waitOnQuota?: boolean;
   maxQuotaWaitMs?: number;
+  now?: () => number;
   fn: () => Promise<T & { usage?: AiUsage | null }>;
+}
+
+export interface PendingQuotaRecoveryRecord {
+  accountId: string;
+  orgQuotaKey: string;
+  idempotencyKey: string;
+  windowMinute: string;
+  orgReservationId: string;
+  wsReservationId?: string;
+  estimatedTokens: number;
+  actualTokens: number;
+  usageSource: 'actual' | 'estimated_missing_usage';
+  failedAt: string;
+  lastError: string;
+}
+
+export class AiAccountingPendingError extends AiError {
+  readonly recovery: PendingQuotaRecoveryRecord;
+  constructor(message: string, recovery: PendingQuotaRecoveryRecord, cause?: unknown) {
+    super(message, { code: 'accounting_pending', status: 500 });
+    this.name = 'AiAccountingPendingError';
+    this.recovery = recovery;
+    if (cause !== undefined) {
+      this.cause = cause;
+    }
+  }
 }
 
 const DEFAULT_ORG_RPM = 30;
@@ -161,6 +188,7 @@ export async function tryReservePersistentQuota(params: {
   maxOrgTpm: number;
   maxWorkspaceRpm: number;
   idempotencyKey?: string;
+  now?: () => number;
 }): Promise<{
   allowed: boolean;
   alreadyReserved?: boolean;
@@ -170,8 +198,9 @@ export async function tryReservePersistentQuota(params: {
   wsReservationId?: string;
   windowMinute?: string;
 }> {
-  const now = new Date();
-  const windowMinute = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
+  const currentMs = params.now ? params.now() : Date.now();
+  const now = new Date(currentMs);
+  const windowMinute = new Date(Math.floor(currentMs / 60_000) * 60_000).toISOString();
   const wsKey = `ws:${params.accountId}`;
 
   if (!isMockedPool()) {
@@ -377,7 +406,15 @@ export async function reconcileActualTokenPair(params: {
   windowMinute: string;
   orgReservationId: string;
   wsReservationId?: string;
+  requireWorkspaceReservation?: boolean;
 }): Promise<boolean> {
+  if (!params.orgReservationId) {
+    throw new Error('Organization reservationId is required for pair reconciliation.');
+  }
+  const requireWs = params.requireWorkspaceReservation !== false;
+  if (requireWs && !params.wsReservationId) {
+    throw new Error('Workspace reservationId is required for pair reconciliation.');
+  }
   if (isMockedPool()) return true;
   return await withServiceTransaction('worker', async (client) => {
     const orgRes = await client.query<{ reconciled: boolean }>(
@@ -391,6 +428,9 @@ export async function reconcileActualTokenPair(params: {
         params.accountId,
       ]
     );
+    if (!orgRes.rows[0]?.reconciled) {
+      throw new Error('Organization quota reconciliation did not match an active reservation.');
+    }
     if (params.wsReservationId) {
       const wsRes = await client.query<{ reconciled: boolean }>(
         `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5::uuid, $6::uuid) AS reconciled`,
@@ -407,8 +447,178 @@ export async function reconcileActualTokenPair(params: {
         throw new Error('Workspace quota reconciliation did not match an active reservation.');
       }
     }
-    return Boolean(orgRes.rows[0]?.reconciled);
+    return true;
   });
+}
+
+/**
+ * Idempotently recovers a previously failed pair reconciliation without
+ * invoking the external AI provider again. Distinguishes already-reconciled
+ * matching requests from invalid/missing reservations.
+ */
+export async function recoverReconciliationPair(params: {
+  accountId: string;
+  orgQuotaKey: string;
+  actualTokens: number;
+  idempotencyKey: string;
+  windowMinute: string;
+  orgReservationId: string;
+  wsReservationId: string;
+}): Promise<'reconciled' | 'already_reconciled'> {
+  if (isMockedPool()) return 'reconciled';
+  return await withServiceTransaction('worker', async (client) => {
+    const existing = await client.query<{
+      id: string;
+      status: string;
+      quota_key: string;
+      window_minute: string;
+      account_id: string;
+    }>(
+      `SELECT id, status, quota_key, window_minute::text, account_id
+       FROM public.ai_quota_reservations
+       WHERE id IN ($1::uuid, $2::uuid)
+       FOR UPDATE`,
+      [params.orgReservationId, params.wsReservationId]
+    );
+    if (existing.rows.length !== 2) {
+      throw new Error('One or both quota reservations were not found for recovery.');
+    }
+    const orgRow = existing.rows.find((r) => r.id === params.orgReservationId);
+    const wsRow = existing.rows.find((r) => r.id === params.wsReservationId);
+    if (
+      !orgRow ||
+      !wsRow ||
+      orgRow.account_id !== params.accountId ||
+      wsRow.account_id !== params.accountId ||
+      orgRow.quota_key !== params.orgQuotaKey ||
+      wsRow.quota_key !== `ws:${params.accountId}`
+    ) {
+      throw new Error('Quota reservation recovery payload does not match stored records.');
+    }
+    if (orgRow.status === 'reconciled' && wsRow.status === 'reconciled') {
+      return 'already_reconciled';
+    }
+    if (orgRow.status !== 'reserved' || wsRow.status !== 'reserved') {
+      throw new Error(
+        `Cannot recover reservation pair in statuses org=${orgRow.status}, ws=${wsRow.status}.`
+      );
+    }
+
+    const orgRes = await client.query<{ reconciled: boolean }>(
+      `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5::uuid, $6::uuid) AS reconciled`,
+      [
+        params.orgQuotaKey,
+        params.windowMinute,
+        params.actualTokens,
+        `${params.idempotencyKey}:reconcile:org`,
+        params.orgReservationId,
+        params.accountId,
+      ]
+    );
+    if (!orgRes.rows[0]?.reconciled) {
+      throw new Error('Organization quota reconciliation recovery failed.');
+    }
+    const wsRes = await client.query<{ reconciled: boolean }>(
+      `SELECT public.reconcile_ai_provider_quota($1, $2::timestamptz, $3, $4, $5::uuid, $6::uuid) AS reconciled`,
+      [
+        `ws:${params.accountId}`,
+        params.windowMinute,
+        params.actualTokens,
+        `${params.idempotencyKey}:reconcile:ws`,
+        params.wsReservationId,
+        params.accountId,
+      ]
+    );
+    if (!wsRes.rows[0]?.reconciled) {
+      throw new Error('Workspace quota reconciliation recovery failed.');
+    }
+    return 'reconciled';
+  });
+}
+
+/**
+ * Lists stale un-reconciled reservations older than `maxAgeMs` so workers
+ * can reconcile or release abandoned reservations after a crash/restart.
+ */
+export async function findStaleAiQuotaReservations(
+  maxAgeMs = 5 * 60_000,
+  limit = 100
+): Promise<
+  Array<{
+    id: string;
+    account_id: string;
+    quota_key: string;
+    window_minute: string;
+    estimated_tokens: number;
+    idempotency_key: string | null;
+    created_at: string;
+  }>
+> {
+  if (isMockedPool()) return [];
+  const cutoffIso = new Date(Date.now() - Math.max(0, maxAgeMs)).toISOString();
+  const res = await runServiceQuery<{
+    id: string;
+    account_id: string;
+    quota_key: string;
+    window_minute: string;
+    estimated_tokens: number;
+    idempotency_key: string | null;
+    created_at: string;
+  }>(
+    'worker',
+    `SELECT id, account_id, quota_key, window_minute::text, estimated_tokens, idempotency_key, created_at::text
+     FROM public.ai_quota_reservations
+     WHERE status = 'reserved' AND created_at <= $1::timestamptz
+     ORDER BY created_at ASC
+     LIMIT $2`,
+    [cutoffIso, limit]
+  );
+  return res.rows;
+}
+
+/**
+ * Recovers an abandoned reservation pair either conservatively (reconcile with
+ * estimatedTokens when provider outcome is succeeded/ambiguous) or by releasing
+ * it (only when the provider is confirmed not to have been invoked).
+ */
+export async function recoverStaleAiQuotaReservation(params: {
+  accountId: string;
+  orgQuotaKey: string;
+  idempotencyKey: string;
+  windowMinute: string;
+  orgReservationId: string;
+  wsReservationId: string;
+  estimatedTokens: number;
+  outcome: 'reconcile_estimated' | 'release';
+}): Promise<'reconciled' | 'already_reconciled' | 'released'> {
+  if (params.outcome === 'reconcile_estimated') {
+    return await recoverReconciliationPair({
+      accountId: params.accountId,
+      orgQuotaKey: params.orgQuotaKey,
+      actualTokens: params.estimatedTokens,
+      idempotencyKey: params.idempotencyKey,
+      windowMinute: params.windowMinute,
+      orgReservationId: params.orgReservationId,
+      wsReservationId: params.wsReservationId,
+    });
+  }
+  await releasePersistentQuotaPair(params.orgReservationId, params.wsReservationId);
+  return 'released';
+}
+
+function assertNotAlreadyReserved(
+  reservation: { alreadyReserved?: boolean },
+  stableKey: string
+): void {
+  if (reservation.alreadyReserved) {
+    throw new AiError(
+      `Duplicate AI request already in progress or completed for idempotency key "${stableKey}"`,
+      {
+        code: 'duplicate_request',
+        status: 409,
+      }
+    );
+  }
 }
 
 export async function executeManagedAiRequest<T>(
@@ -444,16 +654,9 @@ export async function executeManagedAiRequest<T>(
       maxOrgTpm,
       maxWorkspaceRpm: maxWsRpm,
       idempotencyKey: stableKey,
+      now: params.now,
     });
-    if (reservation.alreadyReserved) {
-      throw new AiError(
-        `Duplicate AI request already in progress for idempotency key "${stableKey}"`,
-        {
-          code: 'duplicate_request',
-          status: 409,
-        }
-      );
-    }
+    assertNotAlreadyReserved(reservation, stableKey);
     if (!reservation.allowed) {
       const maxWait = params.maxQuotaWaitMs ?? 15_000;
       if (params.waitOnQuota !== false && reservation.retryAfterMs && reservation.retryAfterMs <= maxWait) {
@@ -465,8 +668,10 @@ export async function executeManagedAiRequest<T>(
           maxOrgRpm,
           maxOrgTpm,
           maxWorkspaceRpm: maxWsRpm,
-          idempotencyKey: `${stableKey}:retry`,
+          idempotencyKey: stableKey,
+          now: params.now,
         });
+        assertNotAlreadyReserved(reservation, stableKey);
       }
       if (!reservation.allowed) {
         throw new AiError(
@@ -488,20 +693,42 @@ export async function executeManagedAiRequest<T>(
       const res = await params.fn();
       providerSucceeded = true;
       if (enforceQuota && params.accountId && reservation?.reservationId && reservation?.windowMinute) {
-        if (res.usage?.totalTokens !== undefined && res.usage?.totalTokens !== null) {
+        const hasActualUsage =
+          res.usage?.totalTokens !== undefined && res.usage?.totalTokens !== null;
+        const tokensToReconcile = hasActualUsage ? res.usage!.totalTokens : est;
+        const usageSource: 'actual' | 'estimated_missing_usage' = hasActualUsage
+          ? 'actual'
+          : 'estimated_missing_usage';
+        try {
           await reconcileActualTokenPair({
             accountId: params.accountId,
             orgQuotaKey: orgKey,
-            actualTokens: res.usage.totalTokens,
+            actualTokens: tokensToReconcile,
             idempotencyKey: stableKey,
             windowMinute: reservation.windowMinute,
             orgReservationId: reservation.reservationId,
             wsReservationId: reservation.wsReservationId,
+            requireWorkspaceReservation: true,
           });
-        } else {
-          await releasePersistentQuotaPair(
-            reservation.reservationId,
-            reservation.wsReservationId
+        } catch (acctErr) {
+          throw new AiAccountingPendingError(
+            acctErr instanceof Error
+              ? `Provider succeeded but quota reconciliation is pending recovery: ${acctErr.message}`
+              : 'Provider succeeded but quota reconciliation is pending recovery.',
+            {
+              accountId: params.accountId,
+              orgQuotaKey: orgKey,
+              idempotencyKey: stableKey,
+              windowMinute: reservation.windowMinute,
+              orgReservationId: reservation.reservationId,
+              wsReservationId: reservation.wsReservationId,
+              estimatedTokens: est,
+              actualTokens: tokensToReconcile,
+              usageSource,
+              failedAt: new Date().toISOString(),
+              lastError: acctErr instanceof Error ? acctErr.message : String(acctErr),
+            },
+            acctErr
           );
         }
       }
