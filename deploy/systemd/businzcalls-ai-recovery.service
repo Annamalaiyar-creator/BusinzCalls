@@ -1,0 +1,24 @@
+# Isolated BusinzCalls AI Accounting Recovery Worker (M9.2.4)
+# DO NOT install or activate on production without explicit approval.
+# Copy to /etc/systemd/system/businzcalls-ai-recovery.service for isolated rehearsal.
+
+[Unit]
+Description=BusinzCalls AI Accounting Recovery Worker (Isolated)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/businzcalls-m924
+EnvironmentFile=/etc/businzcalls-m924/recovery-worker.env
+ExecStart=/usr/bin/env npx tsx scripts/ai-recovery-worker.ts
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
