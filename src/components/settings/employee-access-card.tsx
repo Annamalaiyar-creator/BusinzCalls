@@ -511,7 +511,7 @@ export function EmployeeAccessCard() {
       </CardContent>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[90vh] w-full overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing ? 'Edit Employee Access' : 'Add Employee'}</DialogTitle>
             <DialogDescription>
@@ -520,30 +520,33 @@ export function EmployeeAccessCard() {
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
                 <Label>Full Name</Label>
                 <Input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Sales Rep Name" />
               </div>
-              <div>
+              <div className="space-y-1.5">
+                <Label>Email</Label>
+                <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" />
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
                 <Label>Employee ID</Label>
                 <Input value={employeeCode} onChange={(e) => setEmployeeCode(e.target.value)} placeholder="EMP-001" />
               </div>
-              <div>
+              <div className="space-y-1.5">
                 <Label>Mobile Number</Label>
                 <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98..." />
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <Label>Email</Label>
-                <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" />
-              </div>
-              <div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
                 <Label>Role</Label>
                 <Select value={role} onValueChange={(v) => setRole(v as 'admin' | 'manager' | 'employee')}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="employee">Employee</SelectItem>
                     <SelectItem value="manager">Manager</SelectItem>
@@ -551,10 +554,10 @@ export function EmployeeAccessCard() {
                   </SelectContent>
                 </Select>
               </div>
-              <div>
+              <div className="space-y-1.5">
                 <Label>Access Mode</Label>
                 <Select value={accessMode} onValueChange={(v) => setAccessMode(v as AccessMode)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="whatsapp_only">WhatsApp Only (No Login)</SelectItem>
                     <SelectItem value="limited_access">Limited Access</SelectItem>
@@ -564,11 +567,11 @@ export function EmployeeAccessCard() {
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
                 <Label>Reporting Manager</Label>
                 <select
-                  className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
                   value={reportingManagerId}
                   onChange={(e) => setReportingManagerId(e.target.value)}
                 >
@@ -582,10 +585,10 @@ export function EmployeeAccessCard() {
                     ))}
                 </select>
               </div>
-              <div>
+              <div className="space-y-1.5">
                 <Label>Team</Label>
                 <select
-                  className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
                   value={teamId}
                   onChange={(e) => setTeamId(e.target.value)}
                 >
@@ -601,13 +604,13 @@ export function EmployeeAccessCard() {
               </div>
             </div>
 
-            <div>
+            <div className="space-y-1.5">
               <Label>Assigned WhatsApp Accounts</Label>
-              <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-2 sm:grid-cols-2">
                 {accounts.map((acc) => {
                   const checked = assignedIds.includes(acc.id);
                   return (
-                    <label key={acc.id} className="flex cursor-pointer items-center gap-2 rounded border p-2 text-xs">
+                    <label key={acc.id} className="hover:bg-muted/40 flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors">
                       <Checkbox
                         checked={checked}
                         onCheckedChange={(v) => {
@@ -616,7 +619,7 @@ export function EmployeeAccessCard() {
                           );
                         }}
                       />
-                      <span>{acc.display_name || acc.display_phone_number || acc.id}</span>
+                      <span className="truncate font-medium">{acc.display_name || acc.display_phone_number || acc.id}</span>
                     </label>
                   );
                 })}
@@ -624,11 +627,11 @@ export function EmployeeAccessCard() {
             </div>
 
             {accessMode === 'custom_access' && (
-              <div>
+              <div className="space-y-1.5">
                 <Label>Custom Permissions</Label>
-                <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-2 sm:grid-cols-2">
                   {PERMISSION_KEYS.filter((k) => k !== 'billing.manage').map((key) => (
-                    <label key={key} className="flex cursor-pointer items-start gap-2 rounded border p-2 text-xs">
+                    <label key={key} className="hover:bg-muted/40 flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 text-xs transition-colors">
                       <Checkbox
                         checked={Boolean(customPerms[key])}
                         onCheckedChange={(v) =>
