@@ -33,7 +33,10 @@ import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 import { query } from '@/lib/db/pool';
-import { runWithTenantContext } from '@/lib/db/tenant-query';
+import {
+  runWithTenantContext,
+  runWithTenantScopeSafe,
+} from '@/lib/db/tenant-query';
 import {
   evaluateCompanyAccess,
   type AccountEntitlementRow,
@@ -185,4 +188,29 @@ export async function requireApiKey(
     scopes: row.scopes,
     createdBy: row.created_by,
   };
+}
+
+/**
+ * Authenticate a public-API request via `requireApiKey` and execute `fn` inside
+ * a request-scoped AsyncLocalStorage tenant context (`runWithTenantScopeSafe`),
+ * ensuring all downstream `query()` calls inherit `app.account_id`.
+ */
+export async function withApiKey<T>(
+  request: Request,
+  fn: (ctx: ApiKeyContext) => Promise<T>
+): Promise<T>;
+export async function withApiKey<T>(
+  request: Request,
+  requiredScope: string | undefined,
+  fn: (ctx: ApiKeyContext) => Promise<T>
+): Promise<T>;
+export async function withApiKey<T>(
+  request: Request,
+  scopeOrFn: string | undefined | ((ctx: ApiKeyContext) => Promise<T>),
+  maybeFn?: (ctx: ApiKeyContext) => Promise<T>
+): Promise<T> {
+  const requiredScope = typeof scopeOrFn === 'function' ? undefined : scopeOrFn;
+  const fn = typeof scopeOrFn === 'function' ? scopeOrFn : maybeFn!;
+  const ctx = await requireApiKey(request, requiredScope as ApiScope | undefined);
+  return runWithTenantScopeSafe({ accountId: ctx.accountId }, () => fn(ctx));
 }

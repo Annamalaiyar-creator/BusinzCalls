@@ -278,3 +278,53 @@ export async function requirePermission(
   }
   return ctx;
 }
+
+/**
+ * Resolve the current account context and execute `fn` inside a request-scoped
+ * AsyncLocalStorage tenant context (`runWithTenantScopeSafe`), ensuring all
+ * downstream `query()` calls inherit `app.account_id` and `app.user_id`.
+ */
+export async function withAccountContext<T>(
+  fn: (ctx: AccountContext) => Promise<T>,
+  opts?: { skipActiveCheck?: boolean; allowBlockedRenewal?: boolean }
+): Promise<T> {
+  const ctx = await getCurrentAccount(
+    opts
+      ? { allowBlockedRenewal: opts.allowBlockedRenewal ?? opts.skipActiveCheck }
+      : undefined
+  );
+  return runWithTenantScopeSafe(
+    { accountId: ctx.accountId, userId: ctx.userId },
+    () => fn(ctx)
+  );
+}
+
+/**
+ * Require a minimum account role and execute `fn` inside a request-scoped
+ * AsyncLocalStorage tenant context (`runWithTenantScopeSafe`).
+ */
+export async function withRole<T>(
+  min: AccountRole,
+  fn: (ctx: AccountContext) => Promise<T>
+): Promise<T> {
+  const ctx = await requireRole(min);
+  return runWithTenantScopeSafe(
+    { accountId: ctx.accountId, userId: ctx.userId },
+    () => fn(ctx)
+  );
+}
+
+/**
+ * Require an employee permission and execute `fn` inside a request-scoped
+ * AsyncLocalStorage tenant context (`runWithTenantScopeSafe`).
+ */
+export async function withPermission<T>(
+  permission: PermissionKey,
+  fn: (ctx: EmployeeAccountContext) => Promise<T>
+): Promise<T> {
+  const ctx = await requirePermission(permission);
+  return runWithTenantScopeSafe(
+    { accountId: ctx.accountId, userId: ctx.userId },
+    () => fn(ctx)
+  );
+}
