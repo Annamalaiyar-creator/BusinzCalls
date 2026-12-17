@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -17,8 +17,7 @@ import {
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId, role } = await requireRole('agent');
-
+    return await withRole('agent', async ({ accountId, userId, role }) => {
     const limit = checkRateLimit(`voice-note:${userId}`, RATE_LIMITS.send);
     if (!limit.success) return rateLimitResponse(limit);
 
@@ -115,6 +114,7 @@ export async function POST(request: Request) {
       media_url: mediaUrl,
       message_id: messageId,
       whatsapp_message_id: whatsappMessageId,
+    });
     });
   } catch (error) {
     console.error('Error in voice note POST:', error);

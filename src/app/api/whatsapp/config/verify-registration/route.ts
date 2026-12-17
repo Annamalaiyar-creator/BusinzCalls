@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withAccountContext } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { getSubscribedApps, verifyPhoneNumber } from '@/lib/whatsapp/meta-api';
@@ -14,8 +14,7 @@ const t = getT('Api');
 
 export async function GET() {
   try {
-    const { accountId, userId } = await getCurrentAccount();
-
+    return await withAccountContext(async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
       RATE_LIMITS.whatsappAdmin
@@ -126,6 +125,7 @@ export async function GET() {
       last_registration_error: config.last_registration_error ?? null,
       registered_at: config.registered_at ?? null,
       subscribed_apps_at: config.subscribed_apps_at ?? null,
+    });
     });
   } catch (err) {
     return toErrorResponse(err);

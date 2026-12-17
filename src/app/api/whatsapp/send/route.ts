@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { assertUserCanReplyOnConversation } from '@/lib/auth/resource-access';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
@@ -20,7 +20,7 @@ const t = getT('Api');
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId, role } = await requireRole('agent');
+    return await withRole('agent', async ({ accountId, userId, role }) => {
     await assertCompanyOutboundAllowed(accountId);
 
     const limit = checkRateLimit(`send:${userId}`, RATE_LIMITS.send);
@@ -164,6 +164,7 @@ export async function POST(request: Request) {
       }
       throw err;
     }
+    });
   } catch (error) {
     console.error('Error in WhatsApp send POST:', error);
     return toErrorResponse(error);

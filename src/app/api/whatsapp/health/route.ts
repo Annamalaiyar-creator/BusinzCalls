@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withAccountContext } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { getPhoneNumberHealth } from '@/lib/whatsapp/meta-api';
@@ -28,8 +28,7 @@ const EMPTY: Omit<PhoneHealth, 'state'> = {
 
 export async function GET() {
   try {
-    const { accountId, userId } = await getCurrentAccount();
-
+    return await withAccountContext(async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-health:${userId}`,
       RATE_LIMITS.whatsappHealth
@@ -74,6 +73,7 @@ export async function GET() {
       );
       return reply({ state: 'unavailable', ...EMPTY });
     }
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

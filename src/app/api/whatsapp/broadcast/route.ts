@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import {
   assertFeatureEnabled,
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
     // to arbitrary phone numbers from the account's WhatsApp number.
     // Nothing about that is recoverable after the fact, so the check has
     // to happen here.
-    const { accountId, userId } = await requireRole('agent');
+    return await withRole('agent', async ({ accountId, userId }) => {
     await assertCompanyOutboundAllowed(accountId, 'broadcasts');
     await assertFeatureEnabled(accountId, 'broadcasts');
 
@@ -364,6 +364,7 @@ export async function POST(request: Request) {
       sent: sentCount,
       failed: failedCount,
       results,
+    });
     });
   } catch (error) {
     // requireRole throws Unauthorized/Forbidden; toErrorResponse maps

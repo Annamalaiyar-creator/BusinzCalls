@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
@@ -10,7 +10,7 @@ import {
 
 export async function POST(request: Request) {
   try {
-    const { accountId } = await requireRole('agent');
+    return await withRole('agent', async ({ accountId }) => {
     await assertCompanyOutboundAllowed(accountId, 'broadcasts');
     await assertFeatureEnabled(accountId, 'broadcasts');
     const body = (await request.json()) as {
@@ -40,6 +40,7 @@ export async function POST(request: Request) {
         : await acquireWizardDeliveryLease(body.broadcastId);
 
     return NextResponse.json(result);
+    });
   } catch (error) {
     return toErrorResponse(error);
   }

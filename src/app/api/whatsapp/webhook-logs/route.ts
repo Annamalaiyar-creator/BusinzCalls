@@ -1,11 +1,10 @@
 import { NextResponse } from 'next/server';
-import { requirePermission, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withPermission } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 
 export async function GET() {
   try {
-    const { accountId } = await requirePermission('integrations.manage');
-
+    return await withPermission('integrations.manage', async ({ accountId }) => {
     try {
       const { rows } = await query(
         `SELECT id, phone_number_id, field, api_version, event_type,
@@ -24,6 +23,7 @@ export async function GET() {
       );
       return NextResponse.json({ logs: [] });
     }
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

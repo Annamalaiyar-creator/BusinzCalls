@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import {
   ForbiddenError,
   UnauthorizedError,
-  requireRole,
   toErrorResponse,
+  withRole,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -143,8 +143,7 @@ export async function POST() {
     // settings-class data: `canEditSettings` and the message_templates
     // insert/update RLS policies (migration 017) both require 'admin'.
     // Resolving account_id off the profile only proved membership.
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
       RATE_LIMITS.whatsappAdmin
@@ -362,6 +361,7 @@ export async function POST() {
       updated,
       errors,
       truncated: pageCount >= PAGE_CAP && nextUrl !== null,
+    });
     });
   } catch (error) {
     // Auth failures map to 401/403 rather than being folded into the

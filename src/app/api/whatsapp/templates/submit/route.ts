@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import {
   ForbiddenError,
   UnauthorizedError,
-  requireRole,
   toErrorResponse,
+  withRole,
 } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { query } from '@/lib/db/pool';
@@ -153,7 +153,7 @@ async function saveTemplateRow(
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('admin');
+    return await withRole('admin', async ({ accountId, userId }) => {
     await assertCompanyOutboundAllowed(accountId);
 
     const limit = checkRateLimit(
@@ -328,6 +328,7 @@ export async function POST(request: Request) {
       success: true,
       template: row,
       dry_run: dryRun,
+    });
     });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {

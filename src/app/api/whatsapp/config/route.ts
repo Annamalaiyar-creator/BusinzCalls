@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server';
 import {
   ForbiddenError,
   UnauthorizedError,
-  getCurrentAccount,
-  requireRole,
   toErrorResponse,
+  withAccountContext,
+  withRole,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
@@ -84,26 +84,10 @@ function metaFailure(
  */
 export async function GET() {
   try {
-    let accountId: string;
+    let resolved = false;
     try {
-      const ctx = await getCurrentAccount();
-      accountId = ctx.accountId;
-    } catch (err) {
-      if (err instanceof UnauthorizedError) {
-        return NextResponse.json(
-          { error: t('common.unauthorized') },
-          { status: 401 }
-        );
-      }
-      return NextResponse.json(
-        {
-          connected: false,
-          reason: 'no_account',
-          message: t('common.profileNotLinked'),
-        },
-        { status: 200 }
-      );
-    }
+      return await withAccountContext(async ({ accountId }) => {
+        resolved = true;
 
     let config: {
       phone_number_id: string;
@@ -351,6 +335,24 @@ export async function GET() {
             : 'unverified',
       },
     });
+      });
+    } catch (err) {
+      if (resolved) throw err;
+      if (err instanceof UnauthorizedError) {
+        return NextResponse.json(
+          { error: t('common.unauthorized') },
+          { status: 401 }
+        );
+      }
+      return NextResponse.json(
+        {
+          connected: false,
+          reason: 'no_account',
+          message: t('common.profileNotLinked'),
+        },
+        { status: 200 }
+      );
+    }
   } catch (error) {
     console.error('Error in WhatsApp config GET:', error);
     return NextResponse.json(
@@ -377,8 +379,7 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
       RATE_LIMITS.whatsappAdmin
@@ -773,6 +774,7 @@ export async function POST(request: Request) {
       registration_skipped: registrationSkipped,
       phone_info: phoneInfo,
     });
+    });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       return toErrorResponse(error);
@@ -794,8 +796,7 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { accountId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId }) => {
     try {
       await query(`DELETE FROM public.whatsapp_config WHERE account_id = $1`, [
         accountId,
@@ -809,6 +810,7 @@ export async function DELETE() {
     }
 
     return NextResponse.json({ success: true });
+    });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       return toErrorResponse(error);
@@ -830,8 +832,7 @@ export async function DELETE() {
  */
 export async function PATCH(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
       RATE_LIMITS.whatsappAdmin
@@ -889,6 +890,7 @@ export async function PATCH(request: Request) {
     }
 
     return NextResponse.json({ success: true, updated: patch });
+    });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       return toErrorResponse(error);

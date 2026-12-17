@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { assertCompanyOutboundAllowed } from '@/lib/entitlements/service';
 import { assertFeatureEnabled } from '@/lib/entitlements/quotas';
 import { query } from '@/lib/db/pool';
@@ -22,7 +22,7 @@ const MAX_MESSAGE_LENGTH = 1000;
 // configured via env vars; otherwise returns 503.
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('agent');
+    return await withRole('agent', async ({ accountId, userId }) => {
     await assertCompanyOutboundAllowed(accountId, 'voice_calling');
     await assertFeatureEnabled(accountId, 'voice_calling');
 
@@ -100,6 +100,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ success: true, ...result });
+    });
   } catch (error) {
     console.error('Error in voice call POST:', error);
     return toErrorResponse(error);

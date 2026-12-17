@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import {
   ForbiddenError,
   UnauthorizedError,
-  requireRole,
   toErrorResponse,
+  withRole,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -79,8 +79,7 @@ export async function PATCH(
     }
     // Editing a template pushes a component replacement to Meta before
     // anything is written locally, so the role has to be checked here.
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
       RATE_LIMITS.whatsappAdmin
@@ -279,6 +278,7 @@ export async function PATCH(
       template: row,
       dry_run: isDryRun(),
     });
+    });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       return toErrorResponse(error);
@@ -308,8 +308,7 @@ export async function DELETE(
     }
     // Deleting removes the template on Meta first; same reasoning as
     // the PATCH handler above.
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `whatsapp-admin:${userId}`,
       RATE_LIMITS.whatsappAdmin
@@ -386,6 +385,7 @@ export async function DELETE(
     }
 
     return NextResponse.json({ success: true, dry_run: isDryRun() });
+    });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       return toErrorResponse(error);
