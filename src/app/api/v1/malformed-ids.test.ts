@@ -19,7 +19,8 @@ vi.mock('@/lib/auth/api-context', () => {
       ) => {
         const scope = typeof scopeOrFn === 'function' ? undefined : scopeOrFn;
         const fn = typeof scopeOrFn === 'function' ? scopeOrFn : maybeFn!;
-        return fn(await requireApiKey(request, scope));
+        const caller = requireApiKey as unknown as (req: Request, s?: string) => Promise<unknown>;
+        return fn(await caller(request, scope));
       }
     ),
   };
