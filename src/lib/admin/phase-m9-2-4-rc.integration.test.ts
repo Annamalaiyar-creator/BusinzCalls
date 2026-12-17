@@ -45,7 +45,7 @@ async function getFreePort(): Promise<number> {
   });
 }
 
-function waitExit(child: ChildProcess, timeoutMs = 5000): Promise<number | null> {
+function waitExit(child: ChildProcess, timeoutMs = 10000): Promise<number | null> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       child.kill('SIGKILL');

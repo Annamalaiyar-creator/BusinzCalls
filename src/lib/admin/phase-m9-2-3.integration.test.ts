@@ -526,6 +526,7 @@ describe.skipIf(!hasLocalPostgres())(
         idempotencyKey: recKey,
         now: () => baseMs,
       });
+      await new Promise((r) => setTimeout(r, 15));
       const staleRows = await findStaleAiQuotaReservations(0, 200);
       expect(staleRows.some((r) => r.id === recRes.reservationId)).toBe(true);
       const rec1 = await recoverReconciliationPair({
