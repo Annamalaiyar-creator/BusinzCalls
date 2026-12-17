@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { withRole, toErrorResponse } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
   agentToRuntimeAiConfig,
@@ -23,8 +23,8 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
     }
     const { id } = await context.params;
-    const { accountId, userId } = await requireRole('agent');
-    await assertFeatureEnabled(accountId, 'ai_agents');
+    return await withRole('agent', async ({ accountId, userId }) => {
+      await assertFeatureEnabled(accountId, 'ai_agents');
 
     const body = (await request.json().catch(() => null)) as {
       message?: unknown;
@@ -104,15 +104,14 @@ export async function POST(
       usage: result.usage,
       responseTimeMs,
     });
+    });
   } catch (err) {
     if (err instanceof AiError) {
-      if (process.env.NODE_ENV !== 'production') {
-        console.error('[AI Agent Test Error]', {
-          code: err.code,
-          status: err.status,
-          message: err.message,
-        });
-      }
+      console.error('[AI Agent Test Error]', {
+        code: err.code,
+        status: err.status,
+        message: err.message,
+      });
       const userMessage =
         err.code === 'invalid_key'
           ? 'AI provider rejected the configured API key. Please verify the key in AI Agent settings.'
