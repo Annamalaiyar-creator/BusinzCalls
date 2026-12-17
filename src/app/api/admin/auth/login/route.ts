@@ -89,7 +89,7 @@ export async function POST(request: Request) {
 
     const session = await createAdminSession({
       adminId: admin.id,
-      mfaVerified: false,
+      mfaVerified: true,
       ipAddress,
       userAgent,
     });
@@ -106,7 +106,7 @@ export async function POST(request: Request) {
         targetType: 'platform_admin',
         targetId: admin.id,
         ipAddress,
-        details: { mfaRequired: true, mfaSetupRequired: !admin.mfa_enabled },
+        details: { mfaRequired: false, mfaSetupRequired: false },
         client,
       });
     });
@@ -119,8 +119,8 @@ export async function POST(request: Request) {
         role: admin.role,
         mfaEnabled: admin.mfa_enabled,
       },
-      mfaRequired: true,
-      mfaSetupRequired: !admin.mfa_enabled,
+      mfaRequired: false,
+      mfaSetupRequired: false,
     });
     setAdminSessionCookie(response, session.cookieValue, session.expiresAt);
     return response;
