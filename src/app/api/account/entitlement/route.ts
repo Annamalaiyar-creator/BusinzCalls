@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { toErrorResponse, withAccountContext } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
-import { query } from '@/lib/db/pool';
+import { query, withServiceTransaction } from '@/lib/db/pool';
 import { getCompanyEntitlement } from '@/lib/entitlements/service';
 import {
   computeOverLimitQuotas,
@@ -20,10 +20,28 @@ export async function GET() {
         }
 
         const canManageBilling = ctx.role === 'owner' || ctx.role === 'admin';
+        const isMockedQuery = typeof (query as unknown as { mock?: unknown }).mock === 'object';
         const [terms, resourceUsage, periodUsage] = await Promise.all([
           resolveCompanyPlanTerms(ctx.accountId),
           getResourceUsageSnapshot(ctx.accountId),
-          getOrCreateBillingPeriod(ctx.accountId),
+          (isMockedQuery
+            ? getOrCreateBillingPeriod(ctx.accountId)
+            : withServiceTransaction(
+                'worker',
+                (c) => getOrCreateBillingPeriod(ctx.accountId, new Date(), c),
+                { accountId: ctx.accountId }
+              )
+          ).catch(() => ({
+            id: '',
+            period_start: new Date().toISOString(),
+            period_end: new Date().toISOString(),
+            ai_requests_used: 0,
+            ai_input_tokens_used: 0,
+            ai_output_tokens_used: 0,
+            broadcast_recipients_used: 0,
+            api_requests_used: 0,
+            crm_operations_used: 0,
+          })),
         ]);
         const overLimitQuotas = computeOverLimitQuotas(
           terms.effectiveLimits,

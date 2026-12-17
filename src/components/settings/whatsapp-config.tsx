@@ -1052,29 +1052,6 @@ export function WhatsAppConfig() {
                     : t('webhookVerifyTokenHint')}
                 </p>
               </div>
-
-              <div className="space-y-2">
-                <Label className="text-foreground">
-                  {t('twoStepPin')}
-                  <span className="text-muted-foreground ml-1">
-                    {t('optional')}
-                  </span>
-                </Label>
-                <Input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder={t('pinPlaceholder')}
-                  value={pin}
-                  onChange={(e) =>
-                    setPin(e.target.value.replace(/\D/g, '').slice(0, 6))
-                  }
-                  className="text-foreground placeholder:text-muted-foreground tracking-widest"
-                />
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  <span dangerouslySetInnerHTML={{ __html: t('pinHint') }} />
-                </p>
-              </div>
             </CardContent>
           </Card>
 

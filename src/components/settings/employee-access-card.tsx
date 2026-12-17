@@ -518,7 +518,7 @@ export function EmployeeAccessCard() {
       </CardContent>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] w-full overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[90vh] w-full overflow-y-auto p-6 sm:!max-w-3xl">
           <DialogHeader>
             <DialogTitle>{editing ? 'Edit Employee Access' : 'Add Employee'}</DialogTitle>
             <DialogDescription>
@@ -577,37 +577,41 @@ export function EmployeeAccessCard() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>Reporting Manager</Label>
-                <select
-                  className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
-                  value={reportingManagerId}
-                  onChange={(e) => setReportingManagerId(e.target.value)}
+                <Select
+                  value={reportingManagerId || '__none__'}
+                  onValueChange={(v) => setReportingManagerId(!v || v === '__none__' ? '' : v)}
                 >
-                  <option value="">None</option>
-                  {managerOptions
-                    .filter((m) => m.id !== editing?.id)
-                    .map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.full_name} ({m.role})
-                      </option>
-                    ))}
-                </select>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">None</SelectItem>
+                    {managerOptions
+                      .filter((m) => m.id !== editing?.id)
+                      .map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.full_name} ({m.role})
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1.5">
                 <Label>Team</Label>
-                <select
-                  className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
-                  value={teamId}
-                  onChange={(e) => setTeamId(e.target.value)}
+                <Select
+                  value={teamId || '__none__'}
+                  onValueChange={(v) => setTeamId(!v || v === '__none__' ? '' : v)}
                 >
-                  <option value="">No team</option>
-                  {teams
-                    .filter((t) => !t.is_archived)
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                      </option>
-                    ))}
-                </select>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">No team</SelectItem>
+                    {teams
+                      .filter((t) => !t.is_archived)
+                      .map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
@@ -680,18 +684,20 @@ export function EmployeeAccessCard() {
             </div>
             <div className="space-y-1.5">
               <Label>Team Manager</Label>
-              <select
-                className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
-                value={teamManagerId}
-                onChange={(e) => setTeamManagerId(e.target.value)}
+              <Select
+                value={teamManagerId || '__none__'}
+                onValueChange={(v) => setTeamManagerId(!v || v === '__none__' ? '' : v)}
               >
-                <option value="">Select manager...</option>
-                {managerOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.full_name} ({m.role})
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">Select manager...</SelectItem>
+                  {managerOptions.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.full_name} ({m.role})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1.5">
               <Label>Team WhatsApp Accounts</Label>
