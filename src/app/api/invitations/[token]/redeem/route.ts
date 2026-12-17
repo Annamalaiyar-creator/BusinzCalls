@@ -5,6 +5,7 @@ import { hashInviteToken } from '@/lib/auth/invitations';
 import { redeemInvitationForExistingUser } from '@/lib/auth/redeem-invitation';
 import { getActiveNativeSession } from '@/lib/auth/session';
 import { query } from '@/lib/db/pool';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import {
   checkRateLimit,
   getClientIp,
@@ -59,11 +60,15 @@ export async function POST(
       );
     }
 
-    await query(
-      `UPDATE public.user_sessions
-       SET account_id = $1, last_seen_at = now()
-       WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL`,
-      [result.accountId, session.sessionId, session.userId]
+    await runWithTenantScopeSafe(
+      { accountId: result.accountId, userId: session.userId },
+      () =>
+        query(
+          `UPDATE public.user_sessions
+           SET account_id = $1, last_seen_at = now()
+           WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL`,
+          [result.accountId, session.sessionId, session.userId]
+        )
     );
 
     return NextResponse.json({
