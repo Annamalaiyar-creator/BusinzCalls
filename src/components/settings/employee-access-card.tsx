@@ -429,51 +429,58 @@ export function EmployeeAccessCard() {
         ) : filteredEmployees.length === 0 ? (
           <p className="text-muted-foreground py-4 text-sm">No matching employees found.</p>
         ) : (
-          <div className="overflow-x-auto rounded-md border">
+          <div className="border-border/70 overflow-x-auto rounded-xl border">
             <table className="w-full text-left text-xs">
               <thead className="bg-muted/40 border-b text-muted-foreground">
                 <tr>
-                  <th className="px-3 py-2 font-medium">Employee</th>
-                  <th className="px-3 py-2 font-medium">Contact</th>
-                  <th className="px-3 py-2 font-medium">Role / Mode</th>
-                  <th className="px-3 py-2 font-medium">Manager / Team</th>
-                  <th className="px-3 py-2 font-medium">WhatsApp</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium text-right">Actions</th>
+                  <th className="px-4 py-2.5 font-medium">Employee</th>
+                  <th className="px-4 py-2.5 font-medium">Contact</th>
+                  <th className="px-4 py-2.5 font-medium">Role / Mode</th>
+                  <th className="px-4 py-2.5 font-medium">Manager / Team</th>
+                  <th className="px-4 py-2.5 font-medium">WhatsApp</th>
+                  <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {filteredEmployees.map((emp) => (
-                  <tr key={emp.id} className="hover:bg-muted/20">
-                    <td className="px-3 py-2">
-                      <div className="font-medium">{emp.full_name}</div>
-                      {emp.employee_code && (
-                        <div className="text-muted-foreground text-[11px]">ID: {emp.employee_code}</div>
-                      )}
+                  <tr key={emp.id} className="hover:bg-muted/20 transition-colors">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="bg-primary/10 text-primary flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold uppercase">
+                          {emp.full_name.slice(0, 2)}
+                        </div>
+                        <div>
+                          <div className="font-medium">{emp.full_name}</div>
+                          {emp.employee_code && (
+                            <div className="text-muted-foreground text-[11px]">ID: {emp.employee_code}</div>
+                          )}
+                        </div>
+                      </div>
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-4 py-3">
                       <div>{emp.email || '—'}</div>
                       <div className="text-muted-foreground">{emp.phone || '—'}</div>
                     </td>
-                    <td className="px-3 py-2">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant="secondary" className="capitalize">
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="secondary" className="rounded-full capitalize">
                           {emp.role}
                         </Badge>
-                        <Badge variant="outline">{MODE_LABELS[emp.access_mode]}</Badge>
+                        <Badge variant="outline" className="rounded-full">{MODE_LABELS[emp.access_mode]}</Badge>
                       </div>
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-4 py-3">
                       <div>{emp.reporting_manager_name ? `Mgr: ${emp.reporting_manager_name}` : '—'}</div>
                       <div className="text-muted-foreground">{emp.team_name ?? 'No team'}</div>
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-4 py-3">
                       {emp.assigned_whatsapp_config_ids.length === 0 ? (
                         <span className="text-muted-foreground">None</span>
                       ) : (
                         <div className="flex flex-wrap gap-1">
                           {emp.assigned_whatsapp_config_ids.map((cid) => (
-                            <Badge key={cid} variant="outline" className="text-[10px]">
+                            <Badge key={cid} variant="outline" className="rounded-full text-[10px]">
                               <Smartphone className="mr-1 h-2.5 w-2.5" />
                               {accountLabel(cid)}
                             </Badge>
@@ -481,12 +488,12 @@ export function EmployeeAccessCard() {
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2">
-                      <Badge variant={emp.is_active ? 'default' : 'destructive'}>
+                    <td className="px-4 py-3">
+                      <Badge variant={emp.is_active ? 'default' : 'destructive'} className="rounded-full">
                         {emp.is_active ? 'Active' : 'Inactive'}
                       </Badge>
                     </td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-4 py-3 text-right">
                       {emp.role !== 'owner' && (
                         <div className="flex justify-end gap-1">
                           <Button variant="outline" size="sm" onClick={() => openEdit(emp)}>
@@ -659,22 +666,22 @@ export function EmployeeAccessCard() {
       </Dialog>
 
       <Dialog open={teamModalOpen} onOpenChange={setTeamModalOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="w-full sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Create Team</DialogTitle>
             <DialogDescription>
               Group employees under a manager and assign shared WhatsApp numbers.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreateTeam} className="space-y-3">
-            <div>
+          <form onSubmit={handleCreateTeam} className="space-y-4">
+            <div className="space-y-1.5">
               <Label>Team Name</Label>
               <Input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Enterprise Sales" required />
             </div>
-            <div>
+            <div className="space-y-1.5">
               <Label>Team Manager</Label>
               <select
-                className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
                 value={teamManagerId}
                 onChange={(e) => setTeamManagerId(e.target.value)}
               >
@@ -686,11 +693,11 @@ export function EmployeeAccessCard() {
                 ))}
               </select>
             </div>
-            <div>
+            <div className="space-y-1.5">
               <Label>Team WhatsApp Accounts</Label>
-              <div className="mt-1.5 space-y-1.5">
+              <div className="space-y-1.5">
                 {accounts.map((acc) => (
-                  <label key={acc.id} className="flex cursor-pointer items-center gap-2 rounded border p-2 text-xs">
+                  <label key={acc.id} className="hover:bg-muted/40 flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors">
                     <Checkbox
                       checked={teamWaIds.includes(acc.id)}
                       onCheckedChange={(v) =>
@@ -699,7 +706,7 @@ export function EmployeeAccessCard() {
                         )
                       }
                     />
-                    <span>{acc.display_name || acc.display_phone_number || acc.id}</span>
+                    <span className="font-medium">{acc.display_name || acc.display_phone_number || acc.id}</span>
                   </label>
                 ))}
               </div>
