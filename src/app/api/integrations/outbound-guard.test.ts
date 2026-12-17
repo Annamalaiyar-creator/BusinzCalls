@@ -16,16 +16,23 @@ vi.mock('@/lib/db/pool', () => ({
   withTenantTransaction: h.withTenantTransaction,
 }));
 
-vi.mock('@/lib/auth/account', async (orig) => ({
-  ...(await orig<typeof import('@/lib/auth/account')>()),
-  requireRole: async (role: string) => {
+vi.mock('@/lib/auth/account', async (orig) => {
+  const requireRole = async (role: string) => {
     h.roles.push(role);
     return {
       accountId: 'acct',
       userId: 'user',
     };
-  },
-}));
+  };
+  return {
+    ...(await orig<typeof import('@/lib/auth/account')>()),
+    requireRole,
+    withRole: async (
+      role: string,
+      fn: (ctx: { accountId: string; userId: string }) => Promise<unknown>
+    ) => fn(await requireRole(role)),
+  };
+});
 vi.mock('@/lib/whatsapp/encryption', () => ({
   encrypt: (v: string) => v,
   decrypt: (v: string) => v,

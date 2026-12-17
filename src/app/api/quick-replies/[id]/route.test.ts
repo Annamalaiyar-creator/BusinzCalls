@@ -6,12 +6,21 @@ const h = vi.hoisted(() => ({
   query: vi.fn(),
 }));
 
-vi.mock('@/lib/auth/account', () => ({
-  requireRole: vi.fn(async () => ({ accountId: 'acc-1', userId: 'user-1' })),
-  toErrorResponse: vi.fn(() =>
-    Response.json({ error: 'auth' }, { status: 403 })
-  ),
-}));
+vi.mock('@/lib/auth/account', () => {
+  const requireRole = vi.fn(async () => ({ accountId: 'acc-1', userId: 'user-1' }));
+  return {
+    requireRole,
+    withRole: vi.fn(
+      async (
+        _role: string,
+        fn: (ctx: { accountId: string; userId: string }) => Promise<unknown>
+      ) => fn(await requireRole())
+    ),
+    toErrorResponse: vi.fn(() =>
+      Response.json({ error: 'auth' }, { status: 403 })
+    ),
+  };
+});
 
 vi.mock('@/lib/db/pool', () => ({
   query: h.query,

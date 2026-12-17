@@ -1,15 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/auth/api-context', () => ({
-  requireApiKey: vi.fn(async () => ({
+vi.mock('@/lib/auth/api-context', () => {
+  const requireApiKey = vi.fn(async () => ({
     supabase: {
       from() {
         throw new Error('must not query with a malformed id');
       },
     },
     accountId: 'account-1',
-  })),
-}));
+  }));
+  return {
+    requireApiKey,
+    withApiKey: vi.fn(
+      async (
+        request: Request,
+        scopeOrFn: string | undefined | ((ctx: unknown) => Promise<unknown>),
+        maybeFn?: (ctx: unknown) => Promise<unknown>
+      ) => {
+        const scope = typeof scopeOrFn === 'function' ? undefined : scopeOrFn;
+        const fn = typeof scopeOrFn === 'function' ? scopeOrFn : maybeFn!;
+        return fn(await requireApiKey(request, scope));
+      }
+    ),
+  };
+});
 
 import { GET as getConversation } from './conversations/[id]/route';
 import { GET as getBroadcast } from './broadcasts/[id]/route';
