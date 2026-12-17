@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import {
-  getCurrentAccount,
-  requireRole,
   toErrorResponse,
+  withAccountContext,
+  withRole,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
@@ -39,7 +39,7 @@ function bad(message: string) {
  */
 export async function GET(request: Request) {
   try {
-    const { accountId, userId, role } = await getCurrentAccount();
+    return await withAccountContext(async ({ accountId, userId, role }) => {
     const { searchParams } = new URL(request.url);
     const whatsappConfigId = searchParams.get('whatsapp_config_id')?.trim() || null;
 
@@ -97,6 +97,7 @@ export async function GET(request: Request) {
       has_embeddings_key: !!embeddings_api_key,
       ...safe,
     });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -113,8 +114,7 @@ export async function GET(request: Request) {
  */
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(
       `ai-config:${userId}`,
       RATE_LIMITS.adminAction
@@ -453,6 +453,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ success: true });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -466,7 +467,7 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { accountId } = await requireRole('admin');
+    return await withRole('admin', async ({ accountId }) => {
     try {
       await query(`DELETE FROM public.ai_configs WHERE account_id = $1`, [
         accountId,
@@ -479,6 +480,7 @@ export async function DELETE() {
       );
     }
     return NextResponse.json({ success: true });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

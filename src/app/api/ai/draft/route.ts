@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -30,7 +30,7 @@ const t = getT('Api');
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId, role } = await requireRole('agent');
+    return await withRole('agent', async ({ accountId, userId, role }) => {
     await assertFeatureEnabled(accountId, 'ai_agents');
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft);
@@ -213,6 +213,7 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({ draft: text });
+    });
   } catch (err) {
     if (err instanceof AiError) {
       return NextResponse.json(

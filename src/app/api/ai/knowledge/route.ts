@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import {
-  getCurrentAccount,
-  requireRole,
   toErrorResponse,
+  withAccountContext,
+  withRole,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
@@ -19,7 +19,7 @@ const t = getT('Api');
 
 export async function GET() {
   try {
-    const { accountId } = await getCurrentAccount();
+    return await withAccountContext(async ({ accountId }) => {
     try {
       const { rows } = await query(
         `SELECT id, title, updated_at
@@ -36,6 +36,7 @@ export async function GET() {
         { status: 500 }
       );
     }
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -43,7 +44,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('admin');
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(`ai-kb:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
@@ -116,6 +117,7 @@ export async function POST(request: Request) {
       { success: true, id: doc.id, ...(warning ? { warning } : {}) },
       { status: 201 }
     );
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

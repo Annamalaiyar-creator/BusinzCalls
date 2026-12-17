@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -23,80 +23,81 @@ const t = getT('Api');
  */
 export async function POST() {
   try {
-    const { accountId, userId } = await requireRole('admin');
-    const limit = checkRateLimit(
-      `ai-kb-reindex:${userId}`,
-      RATE_LIMITS.adminAction
-    );
-    if (!limit.success) return rateLimitResponse(limit);
-
-    let docs: Array<{ id: string; content: string }>;
-    try {
-      const res = await query<{ id: string; content: string }>(
-        `SELECT id, content FROM public.ai_knowledge_documents WHERE account_id = $1`,
-        [accountId]
+    return await withRole('admin', async ({ accountId, userId }) => {
+      const limit = checkRateLimit(
+        `ai-kb-reindex:${userId}`,
+        RATE_LIMITS.adminAction
       );
-      docs = res.rows;
-    } catch (error) {
-      console.error('[ai/knowledge/reindex] fetch error:', error);
-      return NextResponse.json(
-        { error: t('ai.knowledge.loadDocsFailed') },
-        { status: 500 }
-      );
-    }
+      if (!limit.success) return rateLimitResponse(limit);
 
-    const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      accountId
-    );
-    // The whole point of Reindex is usually to backfill embeddings — so
-    // if a key is configured but can't be decrypted, don't quietly do a
-    // lexical-only pass and report success. Stop and tell the admin.
-    if (corrupt) {
-      return NextResponse.json(
-        {
-          success: false,
-          reindexed: 0,
-          error: t('ai.knowledge.reindexKeyCorrupt'),
-        },
-        { status: 200 }
-      );
-    }
-
-    const total = (docs ?? []).length;
-    let reindexed = 0;
-    const failed: string[] = [];
-    const keywordOnly: string[] = [];
-    for (const doc of docs ?? []) {
+      let docs: Array<{ id: string; content: string }>;
       try {
-        const result = await ingestDocument(
-          accountId,
-          { embeddingsApiKey },
-          doc.id,
-          doc.content
+        const res = await query<{ id: string; content: string }>(
+          `SELECT id, content FROM public.ai_knowledge_documents WHERE account_id = $1`,
+          [accountId]
         );
-        reindexed += 1;
-        if (result.keywordOnly) {
-          keywordOnly.push(doc.id);
-          console.error(
-            `[ai/knowledge/reindex] doc ${doc.id} keyword-only:`,
-            describeError(result.embedError)
-          );
-        }
-      } catch (err) {
-        failed.push(doc.id);
-        console.error(
-          `[ai/knowledge/reindex] doc ${doc.id} failed:`,
-          describeError(err)
+        docs = res.rows;
+      } catch (error) {
+        console.error('[ai/knowledge/reindex] fetch error:', error);
+        return NextResponse.json(
+          { error: t('ai.knowledge.loadDocsFailed') },
+          { status: 500 }
         );
       }
-    }
 
-    return NextResponse.json({
-      success: failed.length === 0,
-      reindexed,
-      total,
-      failed,
-      keyword_only: keywordOnly,
+      const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
+        accountId
+      );
+      // The whole point of Reindex is usually to backfill embeddings — so
+      // if a key is configured but can't be decrypted, don't quietly do a
+      // lexical-only pass and report success. Stop and tell the admin.
+      if (corrupt) {
+        return NextResponse.json(
+          {
+            success: false,
+            reindexed: 0,
+            error: t('ai.knowledge.reindexKeyCorrupt'),
+          },
+          { status: 200 }
+        );
+      }
+
+      const total = (docs ?? []).length;
+      let reindexed = 0;
+      const failed: string[] = [];
+      const keywordOnly: string[] = [];
+      for (const doc of docs ?? []) {
+        try {
+          const result = await ingestDocument(
+            accountId,
+            { embeddingsApiKey },
+            doc.id,
+            doc.content
+          );
+          reindexed += 1;
+          if (result.keywordOnly) {
+            keywordOnly.push(doc.id);
+            console.error(
+              `[ai/knowledge/reindex] doc ${doc.id} keyword-only:`,
+              describeError(result.embedError)
+            );
+          }
+        } catch (err) {
+          failed.push(doc.id);
+          console.error(
+            `[ai/knowledge/reindex] doc ${doc.id} failed:`,
+            describeError(err)
+          );
+        }
+      }
+
+      return NextResponse.json({
+        success: failed.length === 0,
+        reindexed,
+        total,
+        failed,
+        keyword_only: keywordOnly,
+      });
     });
   } catch (err) {
     return toErrorResponse(err);

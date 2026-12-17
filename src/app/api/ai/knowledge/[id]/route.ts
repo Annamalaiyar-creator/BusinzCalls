@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import {
-  getCurrentAccount,
-  requireRole,
   toErrorResponse,
+  withAccountContext,
+  withRole,
 } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
@@ -21,7 +21,7 @@ type Params = { params: Promise<{ id: string }> };
 
 export async function GET(_request: Request, { params }: Params) {
   try {
-    const { accountId } = await getCurrentAccount();
+    return await withAccountContext(async ({ accountId }) => {
     const { id } = await params;
     let data: Record<string, unknown> | undefined;
     try {
@@ -46,6 +46,7 @@ export async function GET(_request: Request, { params }: Params) {
         { status: 404 }
       );
     return NextResponse.json(data);
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -53,7 +54,7 @@ export async function GET(_request: Request, { params }: Params) {
 
 export async function PATCH(request: Request, { params }: Params) {
   try {
-    const { accountId, userId } = await requireRole('admin');
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(`ai-kb:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
@@ -167,6 +168,7 @@ export async function PATCH(request: Request, { params }: Params) {
     }
 
     return NextResponse.json({ success: true });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -174,7 +176,7 @@ export async function PATCH(request: Request, { params }: Params) {
 
 export async function DELETE(_request: Request, { params }: Params) {
   try {
-    const { accountId } = await requireRole('admin');
+    return await withRole('admin', async ({ accountId }) => {
     const { id } = await params;
     try {
       await query(
@@ -189,6 +191,7 @@ export async function DELETE(_request: Request, { params }: Params) {
         { status: 500 }
       );
     }
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

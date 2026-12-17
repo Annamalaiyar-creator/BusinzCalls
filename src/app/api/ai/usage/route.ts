@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import {
   resolveTimeZone,
   zonedDayKey,
@@ -39,8 +39,7 @@ interface UsageRow {
  */
 export async function GET(request: Request) {
   try {
-    const { accountId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId }) => {
     const url = new URL(request.url);
     const rawDays = Number(url.searchParams.get('days'));
     // Guard `>= 1`, not just `isFinite`: a missing/blank param is
@@ -146,6 +145,7 @@ export async function GET(request: Request) {
       by_mode: byMode,
       by_model: byModel,
       daily: [...daily.values()],
+    });
     });
   } catch (err) {
     return toErrorResponse(err);

@@ -14,7 +14,7 @@
 
 import { NextResponse } from 'next/server';
 
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -30,42 +30,42 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const ctx = await requireRole('admin');
-
-    const limit = checkRateLimit(
-      `admin:apiKeyRevoke:${ctx.userId}`,
-      RATE_LIMITS.adminAction
-    );
-    if (!limit.success) return rateLimitResponse(limit);
-
-    const { id } = await params;
-
-    let data: { id: string } | undefined;
-    try {
-      const res = await query<{ id: string }>(
-        `UPDATE public.api_keys
-         SET revoked_at = now()
-         WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
-         RETURNING id`,
-        [id, ctx.accountId]
+    return await withRole('admin', async (ctx) => {
+      const limit = checkRateLimit(
+        `admin:apiKeyRevoke:${ctx.userId}`,
+        RATE_LIMITS.adminAction
       );
-      data = res.rows[0];
-    } catch (error) {
-      console.error('[DELETE /api/account/api-keys/[id]] error:', error);
-      return NextResponse.json(
-        { error: t('account.apiKeys.revokeFailed') },
-        { status: 500 }
-      );
-    }
-    if (!data) {
-      // Either no such key in this account, or it was already revoked.
-      return NextResponse.json(
-        { error: t('account.apiKeys.notFoundOrRevoked') },
-        { status: 404 }
-      );
-    }
+      if (!limit.success) return rateLimitResponse(limit);
 
-    return NextResponse.json({ success: true });
+      const { id } = await params;
+
+      let data: { id: string } | undefined;
+      try {
+        const res = await query<{ id: string }>(
+          `UPDATE public.api_keys
+           SET revoked_at = now()
+           WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
+           RETURNING id`,
+          [id, ctx.accountId]
+        );
+        data = res.rows[0];
+      } catch (error) {
+        console.error('[DELETE /api/account/api-keys/[id]] error:', error);
+        return NextResponse.json(
+          { error: t('account.apiKeys.revokeFailed') },
+          { status: 500 }
+        );
+      }
+      if (!data) {
+        // Either no such key in this account, or it was already revoked.
+        return NextResponse.json(
+          { error: t('account.apiKeys.notFoundOrRevoked') },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({ success: true });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

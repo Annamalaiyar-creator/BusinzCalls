@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { toErrorResponse, withRole } from '@/lib/auth/account';
 import { query } from '@/lib/db/pool';
 import {
   checkRateLimit,
@@ -26,8 +26,7 @@ const t = getT('Api');
  */
 export async function POST(request: Request) {
   try {
-    const { accountId, userId } = await requireRole('admin');
-
+    return await withRole('admin', async ({ accountId, userId }) => {
     const limit = checkRateLimit(`ai-test:${userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
@@ -157,6 +156,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ ok: true });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
