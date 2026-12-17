@@ -379,82 +379,115 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         )}
       >
-        <div className="border-sidebar-border flex h-14 items-center justify-between border-b px-4">
-          <Link href="/admin" className="flex items-center gap-2.5">
-            <BrandMark />
+        <div className="border-border/60 flex h-16 items-center justify-between border-b px-5">
+          <Link href="/admin" className="flex items-center gap-3">
+            <div className="bg-primary/10 ring-primary/20 flex h-9 w-9 items-center justify-center rounded-xl ring-1">
+              <BrandMark />
+            </div>
             <div className="leading-tight">
-              <span className="block text-sm font-semibold">BusinzCalls</span>
-              <span className="text-muted-foreground block text-[10px] font-medium tracking-wider uppercase">
-                Super Admin
+              <span className="block text-sm font-semibold tracking-tight">BusinzCalls</span>
+              <span className="text-muted-foreground block text-[10px] font-semibold tracking-widest uppercase">
+                Control Plane
               </span>
             </div>
           </Link>
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="text-muted-foreground hover:text-foreground lg:hidden"
+            className="text-muted-foreground hover:text-foreground rounded-lg p-1 lg:hidden"
             aria-label="Close sidebar"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {ADMIN_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            if (!item.href) {
-              return (
-                <div
-                  key={item.id}
-                  title="Pending implementation in a future phase"
-                  className="text-sidebar-foreground/45 flex cursor-not-allowed items-center justify-between rounded-lg px-3 py-2 text-sm"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0" />
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-5">
+          {[
+            {
+              title: 'Overview',
+              ids: ['dashboard'],
+            },
+            {
+              title: 'Tenants & Billing',
+              ids: ['companies', 'trials', 'plans', 'subscriptions'],
+            },
+            {
+              title: 'Operations',
+              ids: ['monitoring', 'admin-users', 'support'],
+            },
+            {
+              title: 'Governance',
+              ids: ['audit-logs', 'settings'],
+            },
+          ].map((group) => (
+            <div key={group.title} className="space-y-1">
+              <p className="text-muted-foreground/70 px-3 pb-1 text-[10px] font-semibold tracking-wider uppercase">
+                {group.title}
+              </p>
+              {ADMIN_NAV_ITEMS.filter((item) => group.ids.includes(item.id)).map((item) => {
+                const Icon = item.icon;
+                if (!item.href) {
+                  return (
+                    <div
+                      key={item.id}
+                      title="Pending implementation in a future phase"
+                      className="text-sidebar-foreground/40 flex cursor-not-allowed items-center justify-between rounded-xl px-3 py-2 text-sm"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </span>
+                      <Badge variant="outline" className="text-[10px] font-normal opacity-70">
+                        {item.pendingLabel}
+                      </Badge>
+                    </div>
+                  );
+                }
+
+                const active =
+                  item.href === '/admin'
+                    ? pathname === '/admin'
+                    : pathname.startsWith(item.href);
+
+                return (
+                  <Link
+                    key={item.id}
+                    href={item.href}
+                    className={cn(
+                      'group flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-all',
+                      active
+                        ? 'bg-primary/10 text-primary font-semibold shadow-2xs ring-1 ring-primary/15'
+                        : 'text-sidebar-foreground/75 hover:bg-muted/70 hover:text-foreground'
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        'h-4 w-4 shrink-0 transition-colors',
+                        active ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'
+                      )}
+                    />
                     <span>{item.label}</span>
-                  </span>
-                  <Badge variant="outline" className="text-[10px] opacity-70">
-                    {item.pendingLabel}
-                  </Badge>
-                </div>
-              );
-            }
-
-            const active =
-              item.href === '/admin'
-                ? pathname === '/admin'
-                : pathname.startsWith(item.href);
-
-            return (
-              <Link
-                key={item.id}
-                href={item.href}
-                className={cn(
-                  'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
-                  active
-                    ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
-                    : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="border-sidebar-border border-t p-3">
-          <div className="mb-2 flex items-center gap-2 px-2">
-            <ShieldCheck className="text-primary h-4 w-4 shrink-0" />
+        <div className="border-border/60 bg-muted/20 border-t p-3">
+          <div className="mb-2.5 flex items-center gap-2.5 rounded-xl bg-background/80 px-2.5 py-2 ring-1 ring-border/60">
+            <div className="bg-primary/15 text-primary flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold uppercase">
+              {(admin.fullName || admin.email).slice(0, 2)}
+            </div>
             <div className="min-w-0">
-              <p className="truncate text-xs font-medium">{admin.fullName}</p>
+              <p className="truncate text-xs font-semibold">{admin.fullName}</p>
               <p className="text-muted-foreground truncate text-[11px]">{admin.email}</p>
             </div>
           </div>
           <Button
             variant="ghost"
             size="sm"
-            className="w-full justify-start text-xs"
+            className="text-muted-foreground hover:text-foreground w-full justify-start rounded-xl text-xs"
             onClick={handleLogout}
           >
             <LogOut className="mr-2 h-3.5 w-3.5" />
@@ -464,32 +497,38 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="border-border bg-card flex h-14 shrink-0 items-center justify-between border-b px-4 sm:px-6">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-muted/25">
+        <header className="border-border/60 bg-background/95 flex h-16 shrink-0 items-center justify-between border-b px-4 backdrop-blur sm:px-6">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="text-muted-foreground hover:text-foreground lg:hidden"
+              className="text-muted-foreground hover:text-foreground rounded-lg p-1.5 lg:hidden"
               aria-label="Open sidebar"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <span className="text-muted-foreground text-xs font-medium tracking-wider uppercase">
-              Platform Control Plane
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
+                Platform Control Plane
+              </span>
+            </div>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="outline" className="capitalize">
+            <Badge variant="outline" className="rounded-full px-3 py-0.5 text-xs font-medium capitalize">
+              <ShieldCheck className="text-primary mr-1.5 h-3.5 w-3.5" />
               {admin.role.replace('_', ' ')}
             </Badge>
-            <Badge variant={admin.mfaEnabled ? 'default' : 'secondary'}>
-              {admin.mfaEnabled ? 'MFA Active' : 'MFA Off'}
-            </Badge>
+            {admin.mfaEnabled && (
+              <Badge variant="default" className="rounded-full px-2.5 py-0.5 text-xs">
+                MFA Active
+              </Badge>
+            )}
           </div>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           {children}
         </main>
       </div>
