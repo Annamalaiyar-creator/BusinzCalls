@@ -42,13 +42,14 @@ const SECURITY_HEADERS = [
       // Next.js App Router requires 'unsafe-inline' for hydration scripts unless nonce-based CSP is used;
       // 'unsafe-eval' is restricted strictly to development mode.
       process.env.NODE_ENV === 'production'
-        ? "script-src 'self' 'unsafe-inline'"
-        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+        ? "script-src 'self' 'unsafe-inline' https://connect.facebook.net"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
       "media-src 'self' blob:",
       "font-src 'self' data:",
-      "connect-src 'self'",
+      "connect-src 'self' https://graph.facebook.com https://www.facebook.com https://web.facebook.com https://connect.facebook.net",
+      "frame-src 'self' https://www.facebook.com https://web.facebook.com",
       "object-src 'none'",
       "frame-ancestors 'none'",
       "base-uri 'self'",
