@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { hashInviteToken } from '@/lib/auth/invitations';
-import { runServiceQuery } from '@/lib/db/tenant-query';
+import { withServiceTransaction } from '@/lib/db/pool';
 import {
   checkRateLimit,
   getClientIp,
@@ -26,27 +26,29 @@ export async function GET(
   }
 
   try {
-    const { rows } = await runServiceQuery<{
-      role: string;
-      expires_at: string;
-      accepted_at: string | null;
-      redeemed_at: string | null;
-      revoked_at?: string | null;
-      account_name: string;
-      invitee_email?: string | null;
-      invitee_name?: string | null;
-    }>(
-      'auth',
-      `SELECT role, expires_at::text AS expires_at,
-              accepted_at::text AS accepted_at,
-              redeemed_at::text AS redeemed_at,
-              revoked_at::text AS revoked_at,
-              account_name,
-              invitee_email,
-              invitee_name
-       FROM public.peek_account_invitation_v2($1)`,
-      [hashInviteToken(token)]
-    );
+    const { rows } = await withServiceTransaction('auth', async (client) => {
+      await client.query("SELECT set_config('app.auth_lookup_fn', '1', true)");
+      return client.query<{
+        role: string;
+        expires_at: string;
+        accepted_at: string | null;
+        redeemed_at: string | null;
+        revoked_at?: string | null;
+        account_name: string;
+        invitee_email?: string | null;
+        invitee_name?: string | null;
+      }>(
+        `SELECT role, expires_at::text AS expires_at,
+                accepted_at::text AS accepted_at,
+                redeemed_at::text AS redeemed_at,
+                revoked_at::text AS revoked_at,
+                account_name,
+                invitee_email,
+                invitee_name
+         FROM public.peek_account_invitation_v2($1)`,
+        [hashInviteToken(token)]
+      );
+    });
 
     const inv = rows[0];
     if (!inv) {
