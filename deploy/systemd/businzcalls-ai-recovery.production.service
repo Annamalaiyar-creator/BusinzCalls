@@ -1,0 +1,29 @@
+# Production BusinzCalls AI Accounting Recovery Worker
+# Build artifact first with: npm run build:worker
+# Copy to /etc/systemd/system/businzcalls-ai-recovery.service for production.
+
+[Unit]
+Description=BusinzCalls Production AI Accounting Recovery Worker
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=businzcalls-worker
+Group=businzcalls-worker
+WorkingDirectory=/opt/businzcalls
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/businzcalls/recovery-worker.env
+ExecStart=/usr/bin/node /opt/businzcalls/dist/worker/ai-recovery-worker.cjs
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/opt/businzcalls
+
+[Install]
+WantedBy=multi-user.target
