@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
-import { requirePermission, toErrorResponse } from '@/lib/auth/account';
+import { withPermission, toErrorResponse } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import { listWorkspaceTeams, upsertWorkspaceTeam } from '@/lib/auth/teams';
 
 export async function GET() {
   try {
-    const ctx = await requirePermission('members.manage');
-    const teams = await listWorkspaceTeams(ctx.accountId);
-    return NextResponse.json({ teams });
+    return await withPermission('members.manage', async (ctx) => {
+      const teams = await listWorkspaceTeams(ctx.accountId);
+      return NextResponse.json({ teams });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
     if (!verifyCsrfOrigin(request)) {
       return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
     }
-    const ctx = await requirePermission('members.manage');
+    return await withPermission('members.manage', async (ctx) => {
     const body = await request.json().catch(() => null);
     if (!body || typeof body.name !== 'string' || !body.name.trim()) {
       return NextResponse.json({ error: 'Team name is required' }, { status: 400 });
@@ -38,7 +39,8 @@ export async function POST(request: Request) {
         : undefined,
     });
 
-    return NextResponse.json({ success: true, teamId }, { status: 201 });
+      return NextResponse.json({ success: true, teamId }, { status: 201 });
+    });
   } catch (err) {
     if (
       err instanceof Error &&
@@ -57,7 +59,7 @@ export async function PATCH(request: Request) {
     if (!verifyCsrfOrigin(request)) {
       return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
     }
-    const ctx = await requirePermission('members.manage');
+    return await withPermission('members.manage', async (ctx) => {
     const body = await request.json().catch(() => null);
     if (!body || typeof body.team_id !== 'string' || typeof body.name !== 'string') {
       return NextResponse.json(
@@ -82,7 +84,8 @@ export async function PATCH(request: Request) {
         : undefined,
     });
 
-    return NextResponse.json({ success: true, teamId });
+      return NextResponse.json({ success: true, teamId });
+    });
   } catch (err) {
     if (
       err instanceof Error &&

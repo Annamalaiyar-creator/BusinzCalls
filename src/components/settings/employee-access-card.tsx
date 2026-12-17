@@ -353,8 +353,8 @@ export function EmployeeAccessCard() {
           </div>
         )}
 
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="relative lg:col-span-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1">
             <Search className="text-muted-foreground absolute left-2.5 top-2.5 h-3.5 w-3.5" />
             <Input
               value={search}

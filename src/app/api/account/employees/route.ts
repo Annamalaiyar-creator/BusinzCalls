@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requirePermission, toErrorResponse } from '@/lib/auth/account';
+import { withPermission, toErrorResponse } from '@/lib/auth/account';
 import { assertCompanyOperationalWrite } from '@/lib/entitlements/service';
 import {
   assertFeatureEnabled,
@@ -18,10 +18,11 @@ import {
 
 export async function GET() {
   try {
-    const ctx = await requirePermission('members.manage');
-    await assertCompanyOperationalWrite(ctx.accountId);
-    const employees = await listWorkspaceEmployees({ accountId: ctx.accountId });
-    return NextResponse.json({ employees });
+    return await withPermission('members.manage', async (ctx) => {
+      await assertCompanyOperationalWrite(ctx.accountId);
+      const employees = await listWorkspaceEmployees({ accountId: ctx.accountId });
+      return NextResponse.json({ employees });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -29,8 +30,8 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const ctx = await requirePermission('members.manage');
-    await assertCompanyOperationalWrite(ctx.accountId);
+    return await withPermission('members.manage', async (ctx) => {
+      await assertCompanyOperationalWrite(ctx.accountId);
     const body = await request.json().catch(() => null);
     if (!body || typeof body.full_name !== 'string' || !body.full_name.trim()) {
       return NextResponse.json(
@@ -144,7 +145,8 @@ export async function POST(request: Request) {
       throw err;
     }
 
-    return NextResponse.json({ employee }, { status: 201 });
+      return NextResponse.json({ employee }, { status: 201 });
+    });
   } catch (err) {
     return toErrorResponse(err);
   }
