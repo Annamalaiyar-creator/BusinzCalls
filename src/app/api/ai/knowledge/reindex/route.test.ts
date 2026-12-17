@@ -20,17 +20,32 @@ vi.mock('next/server', () => ({
   },
 }));
 
-vi.mock('@/lib/auth/account', () => ({
-  requireRole: async () => ({
+vi.mock('@/lib/auth/account', () => {
+  const getCurrentAccount = async () => ({
     accountId: 'acc-1',
     userId: 'user-1',
     role: 'admin',
-  }),
-  toErrorResponse: (err: unknown) => ({
-    body: { error: err instanceof Error ? err.message : 'error' },
-    status: 500,
-  }),
-}));
+  });
+  const requireRole = async () => ({
+    accountId: 'acc-1',
+    userId: 'user-1',
+    role: 'admin',
+  });
+  return {
+    getCurrentAccount,
+    requireRole,
+    withAccountContext: async <T>(fn: (ctx: unknown) => Promise<T>) =>
+      fn(await getCurrentAccount()),
+    withRole: async <T>(_min: string, fn: (ctx: unknown) => Promise<T>) =>
+      fn(await requireRole()),
+    withPermission: async <T>(_perm: string, fn: (ctx: unknown) => Promise<T>) =>
+      fn(await requireRole()),
+    toErrorResponse: (err: unknown) => ({
+      body: { error: err instanceof Error ? err.message : 'error' },
+      status: 500,
+    }),
+  };
+});
 
 vi.mock('@/lib/ai/config', () => ({
   loadEmbeddingsKey: async () => ({ key: 'sk-embed', corrupt: h.corrupt }),
