@@ -27,53 +27,118 @@ export interface GenerateArgs {
   parallelToolCalls?: boolean;
 }
 
+const GROQ_FREE_FALLBACK_MODELS = [
+  'openai/gpt-oss-20b',
+  'openai/gpt-oss-120b',
+  'llama-3.1-8b-instant',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3-32b',
+] as const;
+
+const FALLBACK_ELIGIBLE_ERROR_CODES = new Set([
+  'rate_limited',
+  'timeout',
+  'provider_error',
+]);
+
+/**
+ * Build the ordered list of models to try for a request.
+ * Supports comma-separated models in `config.model` and automatically appends
+ * Groq free-tier fallback models when using `api.groq.com`.
+ */
+export function resolveModelCandidates(config: AiConfig): string[] {
+  const configured = config.model
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const candidates = configured.length > 0 ? [...configured] : [config.model];
+
+  const isGroq =
+    config.provider === 'openai_compatible' &&
+    typeof config.baseUrl === 'string' &&
+    config.baseUrl.toLowerCase().includes('api.groq.com');
+
+  if (isGroq) {
+    for (const fallback of GROQ_FREE_FALLBACK_MODELS) {
+      if (!candidates.includes(fallback)) {
+        candidates.push(fallback);
+      }
+    }
+  }
+
+  return candidates;
+}
+
 /**
  * Generate the next reply from the account's configured provider.
- * Dispatches to the right adapter, then parses the handoff sentinel out
- * of the raw text. Throws `AiError` on any provider/network failure.
+ * Dispatches to the right adapter, automatically falls back across configured
+ * or Groq free-tier models on quota/rate-limit/provider errors, then parses
+ * the handoff sentinel out of the raw text.
  */
 export async function generateReply(
   args: GenerateArgs
 ): Promise<GenerateResult> {
   const { config, systemPrompt, messages, tools, toolChoice, parallelToolCalls } = args;
   const timeoutMs = aiRequestTimeoutMs();
-  const providerArgs = {
-    apiKey: config.apiKey,
-    model: config.model,
-    systemPrompt,
-    messages,
-    timeoutMs,
-    baseUrl: config.baseUrl,
-    tools,
-    toolChoice,
-    parallelToolCalls,
-  };
-
-  const runProvider = (): Promise<ProviderResult> => {
-    switch (config.provider) {
-      case 'openai':
-        return generateOpenAi(providerArgs);
-      case 'openai_compatible':
-        return generateOpenAiCompatible(providerArgs);
-      case 'anthropic':
-        return generateAnthropic(providerArgs);
-      default:
-        throw new AiError(`Unsupported AI provider: ${config.provider}`, {
-          code: 'unsupported_provider',
-          status: 400,
-        });
-    }
-  };
-
+  const candidates = resolveModelCandidates(config);
   const orgQuotaKey = deriveOrgQuotaKey(config.provider, config.baseUrl, config.apiKey);
-  const result = await executeManagedAiRequest({
-    accountId: args.accountId,
-    provider: config.provider,
-    orgQuotaKey,
-    fn: runProvider,
-  });
 
-  return parseGeneration(result.text, result.usage, result.toolCalls);
+  let lastError: unknown;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const providerArgs = {
+      apiKey: config.apiKey,
+      model,
+      systemPrompt,
+      messages,
+      timeoutMs,
+      baseUrl: config.baseUrl,
+      tools,
+      toolChoice,
+      parallelToolCalls,
+    };
+
+    const runProvider = (): Promise<ProviderResult> => {
+      switch (config.provider) {
+        case 'openai':
+          return generateOpenAi(providerArgs);
+        case 'openai_compatible':
+          return generateOpenAiCompatible(providerArgs);
+        case 'anthropic':
+          return generateAnthropic(providerArgs);
+        default:
+          throw new AiError(`Unsupported AI provider: ${config.provider}`, {
+            code: 'unsupported_provider',
+            status: 400,
+          });
+      }
+    };
+
+    try {
+      const result = await executeManagedAiRequest({
+        accountId: args.accountId,
+        provider: config.provider,
+        orgQuotaKey,
+        fn: runProvider,
+      });
+
+      return parseGeneration(result.text, result.usage, result.toolCalls);
+    } catch (err) {
+      lastError = err;
+      const hasNext = i < candidates.length - 1;
+      const canFallback =
+        err instanceof AiError && FALLBACK_ELIGIBLE_ERROR_CODES.has(err.code);
+      if (!hasNext || !canFallback) {
+        throw err;
+      }
+      console.warn(
+        `[AI Model Fallback] ${model} failed (${err.code}: ${err.message}); switching to ${candidates[i + 1]}`
+      );
+    }
+  }
+
+  throw lastError;
 }
 
 /**

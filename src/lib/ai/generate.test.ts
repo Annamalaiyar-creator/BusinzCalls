@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { generateReply, parseGeneration } from './generate';
+import { generateReply, parseGeneration, resolveModelCandidates } from './generate';
 import { AiError, type AiConfig } from './types';
 
 function config(overrides: Partial<AiConfig> = {}): AiConfig {
@@ -322,5 +322,70 @@ describe('generateReply — OpenAI-compatible', () => {
     ).rejects.toMatchObject({ code: 'provider_error' });
 
     expect(fetchMock.mock.calls[0][1].redirect).toBe('manual');
+  });
+});
+
+describe('automatic model fallback', () => {
+  it('resolves comma-separated models and appends Groq free-tier fallbacks', () => {
+    const candidates = resolveModelCandidates(
+      config({
+        provider: 'openai_compatible',
+        model: 'openai/gpt-oss-20b, custom-model',
+        baseUrl: 'https://api.groq.com/openai/v1',
+      })
+    );
+    expect(candidates[0]).toBe('openai/gpt-oss-20b');
+    expect(candidates[1]).toBe('custom-model');
+    expect(candidates).toContain('llama-3.1-8b-instant');
+    expect(candidates).toContain('qwen/qwen3-32b');
+  });
+
+  it('switches to the next model when the primary model fails with provider_error', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        errResponse(404, { error: { message: 'Model quota or availability error' } })
+      )
+      .mockResolvedValueOnce(
+        okResponse({
+          choices: [{ message: { content: 'Fallback worked!' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await generateReply({
+      config: config({
+        provider: 'openai',
+        model: 'gpt-primary, gpt-backup',
+      }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Hi' }],
+    });
+
+    expect(result.text).toBe('Fallback worked!');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe('gpt-primary');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).model).toBe('gpt-backup');
+  });
+
+  it('does not fall back on invalid_key (401)', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(errResponse(401, { error: { message: 'Bad key' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      generateReply({
+        config: config({
+          provider: 'openai',
+          model: 'gpt-primary, gpt-backup',
+        }),
+        systemPrompt: 'sys',
+        messages: [{ role: 'user', content: 'Hi' }],
+      })
+    ).rejects.toMatchObject({ code: 'invalid_key' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
