@@ -101,10 +101,22 @@ export async function POST(request: Request) {
     // Find-or-create the conversation for this phone, then send. Both
     // steps share `SendMessageError`, so one catch maps the whole
     // pipeline to the envelope.
+    const whatsappConfigId =
+      typeof body.whatsapp_config_id === 'string'
+        ? body.whatsapp_config_id.trim() || null
+        : null;
+    const fromPhone =
+      typeof body.from === 'string'
+        ? body.from.trim() || null
+        : typeof body.from_phone === 'string'
+          ? body.from_phone.trim() || null
+          : null;
+
     const resolved = await resolveConversationByPhone(
       ctx.accountId,
       to,
-      typeof body.name === 'string' ? body.name : null
+      typeof body.name === 'string' ? body.name : null,
+      { whatsappConfigId, fromPhone }
     );
 
     if (resolved.conversationCreated) {
@@ -124,6 +136,7 @@ export async function POST(request: Request) {
       ctx.accountId,
       {
         conversationId: resolved.conversationId,
+        whatsappConfigId: resolved.whatsappConfigId,
         messageType: type,
         contentText: typeof body.text === 'string' ? body.text : null,
         mediaUrl: typeof body.media_url === 'string' ? body.media_url : null,
