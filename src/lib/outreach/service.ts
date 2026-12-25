@@ -689,74 +689,132 @@ const IGNORED_DOMAINS = [
   'duckduckgo.com',
 ];
 
-function extractDdgUrl(rawHref: string): string | null {
-  try {
-    const decoded = rawHref.startsWith('//') ? `https:${rawHref}` : rawHref;
-    const u = new URL(decoded, 'https://html.duckduckgo.com');
-    const uddg = u.searchParams.get('uddg');
-    const target = uddg ? decodeURIComponent(uddg) : u.toString();
-    const safe = normalizeWebsiteUrl(target);
-    if (!safe) return null;
-    const host = new URL(safe).hostname.toLowerCase();
-    if (IGNORED_DOMAINS.some((d) => host.includes(d))) return null;
-    return safe;
-  } catch {
-    return null;
-  }
-}
-
 export async function discoverBusinesses(
   accountId: string,
   params: { query: string; location: string; maxResults?: number }
-): Promise<{ found: number; added: OutreachProspect[]; skipped: number }> {
+): Promise<{ found: number; added: OutreachProspect[]; skipped: number; source: string }> {
   const maxResults = Math.min(20, Math.max(1, params.maxResults ?? 10));
-  const searchQuery = `${params.query.trim()} ${params.location.trim()} contact`.trim();
+  const searchQuery = `${params.query.trim()} ${params.location.trim()}`.trim();
+  const candidates: Array<{
+    companyName: string;
+    website: string | null;
+    email: string | null;
+    phone: string | null;
+    location: string | null;
+  }> = [];
+  let discoverySource = 'openstreetmap';
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-  const candidates: Array<{ title: string; url: string }> = [];
-
-  try {
-    const res = await fetch('https://html.duckduckgo.com/html/', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'Mozilla/5.0 (compatible; BusinzCallsBot/1.0)',
-      },
-      body: new URLSearchParams({ q: searchQuery }).toString(),
-    });
-    if (res.ok) {
-      const html = await res.text();
-      const linkRegex = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-      const seenHosts = new Set<string>();
-      let m: RegExpExecArray | null;
-      while ((m = linkRegex.exec(html)) !== null && candidates.length < maxResults) {
-        const safeUrl = extractDdgUrl(m[1]);
-        if (!safeUrl) continue;
-        const host = new URL(safeUrl).hostname.toLowerCase().replace(/^www\./, '');
-        if (seenHosts.has(host)) continue;
-        seenHosts.add(host);
-        const title = m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-        const companyName = title.split(/[|\-–:]/)[0]?.trim() || host;
-        candidates.push({ title: companyName.slice(0, 120), url: safeUrl });
+  const serperKey = process.env.SERPER_API_KEY?.trim();
+  if (serperKey) {
+    // High-accuracy Google search via Serper.dev (optional SERPER_API_KEY)
+    discoverySource = 'google_serper';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'X-API-KEY': serperKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ q: `${searchQuery} contact`, num: Math.min(20, maxResults + 5) }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          organic?: Array<{ title?: string; link?: string }>;
+        };
+        const seenHosts = new Set<string>();
+        for (const item of json.organic ?? []) {
+          if (candidates.length >= maxResults) break;
+          const safeUrl = normalizeWebsiteUrl(item.link);
+          if (!safeUrl) continue;
+          const host = new URL(safeUrl).hostname.toLowerCase().replace(/^www\./, '');
+          if (seenHosts.has(host) || IGNORED_DOMAINS.some((d) => host.includes(d))) continue;
+          seenHosts.add(host);
+          const title = (item.title ?? host).split(/[|\-–:]/)[0]?.trim() || host;
+          candidates.push({
+            companyName: title.slice(0, 120),
+            website: safeUrl,
+            email: null,
+            phone: null,
+            location: params.location.trim() || null,
+          });
+        }
       }
+    } finally {
+      clearTimeout(timer);
     }
-  } finally {
-    clearTimeout(timer);
+  } else {
+    // Free official public API: OpenStreetMap Nominatim (zero bot-blocks, zero key needed)
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const url = new URL('https://nominatim.openstreetmap.org/search');
+      url.searchParams.set('format', 'jsonv2');
+      url.searchParams.set('addressdetails', '1');
+      url.searchParams.set('extratags', '1');
+      url.searchParams.set('limit', String(maxResults));
+      url.searchParams.set('q', searchQuery);
+      const res = await fetch(url.toString(), {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'BusinzCalls-Outreach/1.0 (https://calls.businz.com)' },
+      });
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{
+          name?: string;
+          display_name?: string;
+          address?: { city?: string; town?: string; state_district?: string; state?: string };
+          extratags?: Record<string, string | undefined>;
+        }>;
+        const seenNames = new Set<string>();
+        for (const row of rows) {
+          const name = (row.name || row.display_name?.split(',')[0] || '').trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          if (seenNames.has(key)) continue;
+          seenNames.add(key);
+          const tags = row.extratags ?? {};
+          const website = normalizeWebsiteUrl(tags.website || tags['contact:website'] || null);
+          const email = (tags.email || tags['contact:email'] || '').trim().toLowerCase() || null;
+          const phone = normalizePhone(tags.phone || tags['contact:phone'] || null);
+          const city =
+            row.address?.city ||
+            row.address?.town ||
+            row.address?.state_district ||
+            params.location.trim() ||
+            null;
+          candidates.push({
+            companyName: name.slice(0, 120),
+            website,
+            email,
+            phone,
+            location: city,
+          });
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const enriched: CreateProspectInput[] = [];
   for (const c of candidates) {
-    const signals = await scrapeWebsiteSignals(c.url);
+    let email = c.email;
+    let phone = c.phone;
+    if (c.website && (!email || !phone)) {
+      const signals = await scrapeWebsiteSignals(c.website);
+      email = email || signals?.emails[0] || null;
+      phone = phone || signals?.phones[0] || null;
+    }
     enriched.push({
-      companyName: c.title,
-      website: c.url,
-      email: signals?.emails[0] ?? null,
-      phone: signals?.phones[0] ?? null,
+      companyName: c.companyName,
+      website: c.website,
+      email,
+      phone,
       industry: params.query.trim(),
-      location: params.location.trim(),
-      source: 'discovery',
+      location: c.location || params.location.trim() || null,
+      source: discoverySource,
     });
   }
 
@@ -766,9 +824,9 @@ export async function discoverBusinesses(
     null,
     'discover',
     'ok',
-    `Query "${searchQuery}": found ${candidates.length}, added ${created.length}, skipped ${skipped}`
+    `[${discoverySource}] "${searchQuery}": found ${candidates.length}, added ${created.length}, skipped ${skipped}`
   );
-  return { found: candidates.length, added: created, skipped };
+  return { found: candidates.length, added: created, skipped, source: discoverySource };
 }
 
 function parseAiJsonDraft(raw: string): {
