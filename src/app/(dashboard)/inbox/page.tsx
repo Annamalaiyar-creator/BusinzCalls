@@ -12,7 +12,6 @@ import type {
 } from '@/types';
 import { useRealtime } from '@/hooks/use-realtime';
 import { ConversationList } from '@/components/inbox/conversation-list';
-import { InboxSubSidebar } from '@/components/inbox/inbox-subsidebar';
 import { parseInboxFilter, type InboxFilter } from '@/lib/inbox/inbox-filters';
 import { MessageThread } from '@/components/inbox/message-thread';
 import { ContactSidebar } from '@/components/inbox/contact-sidebar';
@@ -108,7 +107,7 @@ function InboxPageInner() {
    * `false` synchronously would produce a hydration mismatch. The effect
    * below reconciles to the stored value right after mount instead.
    */
-  const [contactPanelOpen, setContactPanelOpen] = useState(true);
+  const [contactPanelOpen, setContactPanelOpen] = useState(false);
   useEffect(() => {
     try {
       const stored = localStorage.getItem(CONTACT_PANEL_STORAGE_KEY);
@@ -591,15 +590,6 @@ function InboxPageInner() {
       )}
 
       <div className="flex flex-1 overflow-hidden">
-        <InboxSubSidebar
-          conversations={conversations}
-          activeFilter={inboxFilter}
-          onFilterChange={setInboxFilter}
-          whatsappAccounts={waAccounts}
-          selectedWaAccountId={selectedWaAccountId}
-          onWaAccountChange={setSelectedWaAccountId}
-        />
-
         {/* Left panel: Conversation list.
             Hidden on mobile when a conversation is selected so the
             thread can occupy the full width. Always visible on lg+. */}
