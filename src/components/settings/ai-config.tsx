@@ -13,6 +13,11 @@ import {
   ChevronUp,
   Plus,
   X,
+  Check,
+  Cloud,
+  KeyRound,
+  Server,
+  Zap,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
@@ -227,6 +232,17 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
 ];
 
+const FEATURED_PROVIDER_IDS = ['groq', 'ollama', 'lmstudio', 'openai', 'anthropic', 'gemini'];
+
+const PROVIDER_TILE_META: Record<string, { badge: 'Free' | 'Local' | 'Paid'; desc: string }> = {
+  groq: { badge: 'Free', desc: 'Fast free-tier cloud models' },
+  ollama: { badge: 'Local', desc: 'Run models on this machine' },
+  lmstudio: { badge: 'Local', desc: 'Local desktop model server' },
+  openai: { badge: 'Paid', desc: 'GPT models by OpenAI' },
+  anthropic: { badge: 'Paid', desc: 'Claude models' },
+  gemini: { badge: 'Free', desc: 'Google Gemini, free tier' },
+};
+
 function presetFor(provider: AiProvider, baseUrl: string | null): string {
   const found = PROVIDER_PRESETS.find(
     (p) =>
@@ -408,7 +424,7 @@ export function AiConfig() {
       model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
       model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
       model.trim() === '';
-    if (isDefaultModel && p.models.length) setModel(p.models[0]);
+    if (p.models.length && (isDefaultModel || !p.models.includes(model))) setModel(p.models[0]);
     setModels(p.models);
   };
 
@@ -652,228 +668,308 @@ export function AiConfig() {
         </Card>
       )}
 
-      {/* Provider picker */}
-      <Card className="border-border/80 shadow-xs">
-        <CardHeader className="pb-4">
-          <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Sparkles className="text-primary h-4 w-4" /> Provider &amp; Model
-          </CardTitle>
+      {/* Provider picker — redesigned */}
+      <Card className="border-border/80 overflow-hidden shadow-xs">
+        <CardHeader className="border-border/60 bg-muted/30 border-b pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle className="flex items-center gap-2 text-base font-semibold">
+              <Sparkles className="text-primary h-4 w-4" /> Provider &amp; Model
+            </CardTitle>
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                configured
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${configured ? 'bg-emerald-500' : 'bg-amber-500'}`}
+              />
+              {configured ? 'Configured' : 'Not configured'}
+            </div>
+          </div>
         </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Provider</Label>
+        <CardContent className="space-y-6 pt-5">
+          {/* Step 1 — Provider tiles */}
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <span className="bg-primary text-primary-foreground flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold">
+                1
+              </span>
+              <Label className="text-sm font-medium">Choose a provider</Label>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {FEATURED_PROVIDER_IDS.map((pid) => {
+                const p = PROVIDER_PRESETS.find((x) => x.id === pid);
+                if (!p) return null;
+                const meta = PROVIDER_TILE_META[pid];
+                const selected = presetId === pid;
+                const Icon = meta?.badge === 'Local' ? Server : meta?.badge === 'Free' ? Zap : Cloud;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => handlePresetChange(pid)}
+                    className={`relative flex items-start gap-3 rounded-lg border p-3 text-left transition-colors disabled:opacity-60 ${
+                      selected
+                        ? 'border-primary bg-primary/5 ring-primary/20 ring-2'
+                        : 'border-border hover:border-primary/40 hover:bg-muted/40'
+                    }`}
+                  >
+                    <div
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${
+                        selected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-medium">
+                          {p.label.replace(/\s*\((Free Tier|Local Free)\)/, '')}
+                        </span>
+                        {meta && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-semibold tracking-wide uppercase ${
+                              meta.badge === 'Free'
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                : meta.badge === 'Local'
+                                  ? 'bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                                  : 'bg-muted text-muted-foreground'
+                            }`}
+                          >
+                            {meta.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-muted-foreground mt-0.5 truncate text-xs">
+                        {meta?.desc ?? ''}
+                      </p>
+                    </div>
+                    {selected && (
+                      <Check className="text-primary absolute top-2.5 right-2.5 h-4 w-4" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <span className="text-muted-foreground text-xs">More providers:</span>
               <Select
-                value={presetId}
+                value={FEATURED_PROVIDER_IDS.includes(presetId) ? '' : presetId}
                 onValueChange={(v) => {
                   if (v) handlePresetChange(v);
                 }}
                 disabled={disabled}
               >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select provider">
-                    {PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ??
-                      presetId}
+                <SelectTrigger className="h-8 w-56 text-xs">
+                  <SelectValue placeholder="DeepSeek, Mistral, Custom API…">
+                    {FEATURED_PROVIDER_IDS.includes(presetId)
+                      ? 'DeepSeek, Mistral, Custom API…'
+                      : (PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ?? presetId)}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {PROVIDER_PRESETS.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-medium">Model</Label>
-                <button
-                  type="button"
-                  onClick={handleRefreshModels}
-                  disabled={disabled || refreshingModels}
-                  className="text-primary hover:underline inline-flex items-center gap-1 text-[11px] font-medium disabled:opacity-50"
-                >
-                  {refreshingModels && (
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                  {PROVIDER_PRESETS.filter((p) => !FEATURED_PROVIDER_IDS.includes(p.id)).map(
+                    (p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.label}
+                      </SelectItem>
+                    )
                   )}
-                  Refresh models
-                </button>
-              </div>
-              <Select
-                value={models.includes(model) ? model : '__custom__'}
-                onValueChange={(v) => {
-                  if (!v) return;
-                  if (v === '__custom__') {
-                    setModel('');
-                  } else {
-                    setModel(v);
-                  }
-                }}
-                disabled={disabled}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select a model">
-                    {models.includes(model) ? model : 'Custom…'}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {models.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {m}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="__custom__">Custom…</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
 
-          {(!models.includes(model) || model === '' || isCompatible) && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {(!models.includes(model) || model === '') && (
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">Custom Model ID</Label>
-                  <Input
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="e.g. gpt-4o-mini"
-                    disabled={disabled}
-                  />
-                </div>
-              )}
-              {isCompatible && (
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">Base URL</Label>
-                  <Input
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.example.com/v1"
-                    disabled={disabled}
-                    autoComplete="off"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="border-border/80 bg-card-2/50 space-y-2 rounded-lg border p-3.5">
+          {/* Step 2 — Model */}
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <Label className="text-xs font-medium">API key</Label>
-              <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px] font-medium">
-                Encrypted at rest
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="bg-primary text-primary-foreground flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold">
+                  2
+                </span>
+                <Label className="text-sm font-medium">Pick a model</Label>
+              </div>
+              <button
+                type="button"
+                onClick={handleRefreshModels}
+                disabled={disabled || refreshingModels}
+                className="text-primary inline-flex items-center gap-1 text-xs font-medium hover:underline disabled:opacity-50"
+              >
+                {refreshingModels && <Loader2 className="h-3 w-3 animate-spin" />}
+                Refresh list
+              </button>
             </div>
-            <div className="flex gap-2">
-              <div className="relative flex-1">
+            {models.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {models.map((m) => {
+                  const active = model === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setModel(m)}
+                      className={`rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${
+                        active
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-background hover:border-primary/40'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <Input
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder="Or type any model ID (comma-separate for fallbacks)"
+              disabled={disabled}
+              className="font-mono text-sm"
+            />
+            <p className="text-muted-foreground text-[11px]">
+              Tip: enter several models separated by commas — if one hits its limit, the next is used automatically.
+            </p>
+          </div>
+
+          {/* Step 3 — Connection */}
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <span className="bg-primary text-primary-foreground flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold">
+                3
+              </span>
+              <Label className="text-sm font-medium">Connect</Label>
+            </div>
+
+            {isCompatible && (
+              <div className="space-y-1.5">
+                <Label className="text-muted-foreground text-xs">Endpoint (Base URL)</Label>
                 <Input
-                  type={showKey ? 'text' : 'password'}
-                  value={apiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    setKeyEdited(true);
-                  }}
-                  onFocus={() => {
-                    if (!keyEdited && hasStoredKey) {
-                      setApiKey('');
-                      setKeyEdited(true);
-                    }
-                  }}
-                  placeholder="sk-..."
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://api.example.com/v1"
                   disabled={disabled}
                   autoComplete="off"
-                  className="bg-background pr-9"
+                  className="font-mono text-sm"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((s) => !s)}
-                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
-                  tabIndex={-1}
-                >
-                  {showKey ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
               </div>
-              <Button
-                variant="outline"
-                onClick={handleTest}
-                disabled={disabled || testing}
-                className="bg-background"
-              >
-                {testing ? (
-                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="mr-1.5 h-4 w-4" />
-                )}
-                Verify Key
-              </Button>
-            </div>
-          </div>
+            )}
 
-          <div className="border-border/80 bg-card-2/50 flex items-center justify-between gap-4 rounded-lg border px-3.5 py-3">
-            <div>
-              <p className="text-foreground text-sm font-medium">
-                Enable assistant
-              </p>
-              <p className="text-muted-foreground text-xs">
-                Turn on AI-drafted replies and auto-reply.
-              </p>
-            </div>
-            <Switch
-              checked={isActive}
-              onCheckedChange={setIsActive}
-              disabled={disabled}
-            />
-          </div>
-
-          <div className="space-y-2">
-            <Button
-              variant="outline"
-              onClick={handleTestConnection}
-              disabled={disabled || testingConn}
-              className="w-full"
-            >
-              {testingConn ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <CheckCircle2 className="mr-2 h-4 w-4" />
-              )}
-              Test Connection
-            </Button>
-            {connResult && (
-              <div
-                className={`rounded-md border p-3 text-xs ${connResult.ok ? 'border-green-500/30 bg-green-500/5' : 'border-red-500/30 bg-red-500/5'}`}
-              >
-                <div className="flex items-center gap-2 font-medium">
-                  {connResult.ok ? (
-                    <CheckCircle2 className="text-status-good h-3.5 w-3.5" />
-                  ) : (
-                    <span className="text-status-critical">✕</span>
-                  )}
-                  {connResult.ok ? 'Connected' : 'Failed'}
+            {isLocalEndpoint ? (
+              <div className="flex items-start gap-2.5 rounded-lg border border-blue-500/30 bg-blue-500/5 p-3 text-xs">
+                <Server className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                <div>
+                  <p className="font-medium text-blue-800 dark:text-blue-300">
+                    Local model — no API key needed
+                  </p>
+                  <p className="text-muted-foreground mt-0.5">
+                    Make sure the local server is running on this machine (e.g. <code>ollama serve</code>) and the model is pulled.
+                  </p>
                 </div>
-                {connResult.model && (
-                  <div className="text-muted-foreground mt-1">
-                    Model: {connResult.model}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                    <KeyRound className="h-3.5 w-3.5" /> API key
+                  </Label>
+                  <span className="text-muted-foreground text-[10px]">Encrypted at rest</span>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Input
+                      type={showKey ? 'text' : 'password'}
+                      value={apiKey}
+                      onChange={(e) => {
+                        setApiKey(e.target.value);
+                        setKeyEdited(true);
+                      }}
+                      onFocus={() => {
+                        if (!keyEdited && hasStoredKey) {
+                          setApiKey('');
+                          setKeyEdited(true);
+                        }
+                      }}
+                      placeholder={presetId === 'groq' ? 'gsk_...' : 'sk-...'}
+                      disabled={disabled}
+                      autoComplete="off"
+                      className="pr-9 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((s) => !s)}
+                      className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2.5 -translate-y-1/2"
+                      tabIndex={-1}
+                    >
+                      {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
                   </div>
-                )}
-                {connResult.responseTime !== undefined && (
-                  <div className="text-muted-foreground">
-                    Response time: {connResult.responseTime} ms
-                  </div>
-                )}
-                {connResult.error && (
-                  <div className="text-status-critical mt-1">
-                    {connResult.error}
-                  </div>
+                  <Button variant="outline" onClick={handleTest} disabled={disabled || testing}>
+                    {testing ? (
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="mr-1.5 h-4 w-4" />
+                    )}
+                    Verify
+                  </Button>
+                </div>
+                {presetId === 'groq' && (
+                  <p className="text-muted-foreground text-[11px]">
+                    Get a free key at console.groq.com → API Keys.
+                  </p>
                 )}
               </div>
             )}
           </div>
+
+          {/* Footer — enable + test */}
+          <div className="border-border/60 bg-muted/20 -mx-6 -mb-6 flex flex-col gap-3 border-t px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3">
+              <Switch checked={isActive} onCheckedChange={setIsActive} disabled={disabled} />
+              <div>
+                <p className="text-sm font-medium">Enable assistant</p>
+                <p className="text-muted-foreground text-xs">AI drafts and auto-replies in Inbox</p>
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              onClick={handleTestConnection}
+              disabled={disabled || testingConn}
+            >
+              {testingConn ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Zap className="mr-2 h-4 w-4" />
+              )}
+              Test connection
+            </Button>
+          </div>
+
+          {connResult && (
+            <div
+              className={`mt-6 flex items-start gap-2 rounded-md border p-3 text-xs ${
+                connResult.ok ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-red-500/30 bg-red-500/5'
+              }`}
+            >
+              {connResult.ok ? (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <X className="mt-0.5 h-3.5 w-3.5 text-red-600" />
+              )}
+              <div>
+                <p className="font-medium">
+                  {connResult.ok ? 'Connected' : 'Connection failed'}
+                  {connResult.model ? ` · ${connResult.model}` : ''}
+                  {connResult.responseTime !== undefined ? ` · ${connResult.responseTime} ms` : ''}
+                </p>
+                {connResult.error && <p className="mt-0.5 text-red-600">{connResult.error}</p>}
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
