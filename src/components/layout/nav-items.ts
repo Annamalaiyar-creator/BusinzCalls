@@ -1,6 +1,7 @@
 import {
   Bell,
   Bot,
+  FileText,
   GitBranch,
   LayoutDashboard,
   MessageSquare,
@@ -29,6 +30,7 @@ export const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
       { href: '/dashboard', labelKey: 'dashboard', icon: LayoutDashboard },
       { href: '/inbox', labelKey: 'inbox', icon: MessageSquare },
       { href: '/notifications', labelKey: 'notifications', icon: Bell },
+      { href: '/reports', labelKey: 'reports', icon: FileText },
     ],
   },
   {
