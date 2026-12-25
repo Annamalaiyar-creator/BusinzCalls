@@ -59,6 +59,7 @@
     "lucide-react": "^1.70.0",
     "next": "16.4.6",
     "next-intl": "^4.14.9",
+    "nodemailer": "^11.1.0",
     "opus-recorder": "^8.0.5",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
@@ -73,6 +74,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^26",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
