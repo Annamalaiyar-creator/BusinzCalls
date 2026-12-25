@@ -171,6 +171,12 @@ export async function upsertMdDispatchSettings(
        recipient_phones = EXCLUDED.recipient_phones,
        from_whatsapp_config_id = EXCLUDED.from_whatsapp_config_id,
        crm_endpoint_path = EXCLUDED.crm_endpoint_path,
+       last_sent_date_ist = CASE
+         WHEN public.md_dispatch_report_settings.send_time_ist IS DISTINCT FROM EXCLUDED.send_time_ist
+           OR (public.md_dispatch_report_settings.enabled = false AND EXCLUDED.enabled = true)
+         THEN NULL
+         ELSE public.md_dispatch_report_settings.last_sent_date_ist
+       END,
        updated_at = now()`,
     [accountId, input.enabled, timeMatch, phones, input.fromWhatsappConfigId, endpoint]
   );
