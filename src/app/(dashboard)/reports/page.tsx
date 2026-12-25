@@ -37,13 +37,6 @@ interface WaAccount {
   display_phone_number: string | null;
 }
 
-interface ContactOption {
-  id: string;
-  name: string | null;
-  phone: string | null;
-  company?: string | null;
-}
-
 interface ReportSettings {
   enabled: boolean;
   sendTimeIst: string;
@@ -63,13 +56,11 @@ export default function ReportsPage() {
   const [sending, setSending] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [waAccounts, setWaAccounts] = useState<WaAccount[]>([]);
-  const [contacts, setContacts] = useState<ContactOption[]>([]);
 
   const [enabled, setEnabled] = useState(false);
   const [sendTimeIst, setSendTimeIst] = useState('18:30');
   const [recipientPhones, setRecipientPhones] = useState<string[]>([]);
   const [customPhone, setCustomPhone] = useState('');
-  const [selectedContactPhone, setSelectedContactPhone] = useState('');
   const [fromWaId, setFromWaId] = useState<string>('default');
   const [crmEndpointPath, setCrmEndpointPath] = useState('/api/external/v1/dispatch/daily-report');
   const [lastStatus, setLastStatus] = useState<string | null>(null);
@@ -79,10 +70,9 @@ export default function ReportsPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfgRes, waRes, contactsRes] = await Promise.all([
+      const [cfgRes, waRes] = await Promise.all([
         fetch('/api/reports/md-dispatch/config'),
         fetch('/api/whatsapp/accounts'),
-        fetch('/api/contacts?limit=100'),
       ]);
       if (cfgRes.ok) {
         const cfgJson = (await cfgRes.json()) as { settings: ReportSettings };
@@ -99,10 +89,6 @@ export default function ReportsPage() {
       if (waRes.ok) {
         const waJson = (await waRes.json()) as { accounts?: WaAccount[] };
         setWaAccounts(waJson.accounts ?? []);
-      }
-      if (contactsRes.ok) {
-        const cJson = (await contactsRes.json()) as { contacts?: ContactOption[] };
-        setContacts((cJson.contacts ?? []).filter((c) => Boolean(c.phone)));
       }
     } catch {
       toast.error('Failed to load report settings.');
@@ -373,83 +359,51 @@ export default function ReportsPage() {
 
                 <div className="space-y-2.5">
                   <Label>CEO / MD Recipient WhatsApp Number(s)</Label>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <Select
-                      value={selectedContactPhone}
-                      onValueChange={(val) => {
-                        if (val) {
-                          addRecipientPhone(val);
-                          setSelectedContactPhone('');
-                        }
-                      }}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Select contact" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {contacts.length === 0 ? (
-                          <SelectItem value="__none" disabled>
-                            No contacts found
-                          </SelectItem>
-                        ) : (
-                          contacts.map((c) => (
-                            <SelectItem key={c.id} value={c.phone!}>
-                              {c.name || c.phone} ({c.phone})
-                            </SelectItem>
-                          ))
-                        )}
-                      </SelectContent>
-                    </Select>
-
-                    <div className="flex gap-2">
-                      <Input
-                        value={customPhone}
-                        onChange={(e) => setCustomPhone(e.target.value)}
-                        placeholder="Enter phone number"
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            addRecipientPhone(customPhone);
-                            setCustomPhone('');
-                          }
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
+                  <div className="flex gap-2">
+                    <Input
+                      value={customPhone}
+                      onChange={(e) => setCustomPhone(e.target.value)}
+                      placeholder="Enter phone number"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
                           addRecipientPhone(customPhone);
                           setCustomPhone('');
-                        }}
-                        disabled={!customPhone.trim()}
-                      >
-                        <Plus className="mr-1 h-4 w-4" />
-                        Add
-                      </Button>
-                    </div>
+                        }
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        addRecipientPhone(customPhone);
+                        setCustomPhone('');
+                      }}
+                      disabled={!customPhone.trim()}
+                    >
+                      <Plus className="mr-1 h-4 w-4" />
+                      Add
+                    </Button>
                   </div>
 
                   {recipientPhones.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {recipientPhones.map((phone) => {
-                        const contact = contacts.find((c) => c.phone === phone);
-                        return (
-                          <span
-                            key={phone}
-                            className="bg-muted text-foreground inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium"
+                      {recipientPhones.map((phone) => (
+                        <span
+                          key={phone}
+                          className="bg-muted text-foreground inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium"
+                        >
+                          <span>{phone}</span>
+                          <button
+                            type="button"
+                            onClick={() => removeRecipientPhone(phone)}
+                            aria-label={`Remove ${phone}`}
+                            className="text-muted-foreground hover:text-foreground"
                           >
-                            <span>{contact?.name ? `${contact.name} (${phone})` : phone}</span>
-                            <button
-                              type="button"
-                              onClick={() => removeRecipientPhone(phone)}
-                              aria-label={`Remove ${phone}`}
-                              className="text-muted-foreground hover:text-foreground"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </span>
-                        );
-                      })}
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>
