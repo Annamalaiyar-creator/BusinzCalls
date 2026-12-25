@@ -48,6 +48,18 @@ let schemaEnsured = false;
 
 export async function ensureMdDispatchSchema(): Promise<void> {
   if (schemaEnsured) return;
+  try {
+    const check = await runServiceQuery<{ tbl: string | null }>(
+      'worker',
+      `SELECT to_regclass('public.md_dispatch_report_settings')::text AS tbl`
+    );
+    if (check.rows[0]?.tbl) {
+      schemaEnsured = true;
+      return;
+    }
+  } catch {
+    // Fall through to CREATE TABLE attempt
+  }
   await runServiceQuery(
     'worker',
     `CREATE TABLE IF NOT EXISTS public.md_dispatch_report_settings (
