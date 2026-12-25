@@ -297,6 +297,26 @@ export async function sendMdDispatchReportNow(
     'https://calls.businz.com';
   const mediaUrl = `${origin}/api/reports/md-dispatch/public/${token}`;
 
+  // Check if an approved Meta Document-header template exists so daily delivery
+  // works 24/7 even outside Meta's 24-hour customer reply window (avoids 131047).
+  const tplRes = await query<{ name: string; language: string }>(
+    `SELECT name, language
+     FROM public.message_templates
+     WHERE account_id = $1
+       AND name = 'md_daily_dispatch_report'
+       AND UPPER(status) = 'APPROVED'
+     ORDER BY updated_at DESC
+     LIMIT 1`,
+    [accountId]
+  ).catch(() => null);
+  const approvedTemplate = tplRes?.rows[0] ?? null;
+  const displayDate = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date());
+
   let sentCount = 0;
   const errors: string[] = [];
 
@@ -305,14 +325,27 @@ export async function sendMdDispatchReportNow(
       const resolved = await resolveConversationByPhone(accountId, rawPhone, null, {
         whatsappConfigId: settings.fromWhatsappConfigId,
       });
-      await sendMessageToConversation(accountId, {
-        conversationId: resolved.conversationId,
-        whatsappConfigId: resolved.whatsappConfigId,
-        messageType: 'document',
-        mediaUrl,
-        filename,
-        contentText: `MD Daily Dispatch Control Report (${dateIst} IST)${data.isSample ? ' [Sample]' : ''}`,
-      });
+      if (approvedTemplate) {
+        await sendMessageToConversation(accountId, {
+          conversationId: resolved.conversationId,
+          whatsappConfigId: resolved.whatsappConfigId,
+          messageType: 'template',
+          templateName: approvedTemplate.name,
+          templateLanguage: approvedTemplate.language,
+          mediaUrl,
+          filename,
+          templateParams: [displayDate],
+        });
+      } else {
+        await sendMessageToConversation(accountId, {
+          conversationId: resolved.conversationId,
+          whatsappConfigId: resolved.whatsappConfigId,
+          messageType: 'document',
+          mediaUrl,
+          filename,
+          contentText: `MD Daily Dispatch Control Report (${dateIst} IST)${data.isSample ? ' [Sample]' : ''}`,
+        });
+      }
       sentCount++;
     } catch (err) {
       errors.push(`${rawPhone}: ${err instanceof Error ? err.message : String(err)}`);
