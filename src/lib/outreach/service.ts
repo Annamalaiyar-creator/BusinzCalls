@@ -914,6 +914,7 @@ ${siteContext}`;
   const aiRes = await generateReply({
     config: aiConfig,
     accountId,
+    task: 'outreach',
     systemPrompt,
     messages: [{ role: 'user', content: userPrompt }],
     toolChoice: 'none',

@@ -681,6 +681,8 @@ export async function dispatchInboundToAiReply(
           })
         : await generateReply({
             config,
+            accountId,
+            task: 'replies',
             systemPrompt,
             messages,
           });

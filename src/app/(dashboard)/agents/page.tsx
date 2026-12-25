@@ -8,6 +8,7 @@ import { AiPlayground } from '@/components/agents/ai-playground';
 import { VoiceTest } from '@/components/agents/voice-test';
 import { AiUsageCard } from '@/components/agents/ai-usage';
 import { AiConfig } from '@/components/settings/ai-config';
+import { AiKeyPoolCard } from '@/components/settings/ai-key-pool';
 import { MultiAgentManager } from '@/components/agents/multi-agent-manager';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
@@ -119,6 +120,7 @@ export default function AgentsPage() {
 
           <TabsContent value="setup" className="mt-4">
             <AiConfig />
+            {canViewUsage && <AiKeyPoolCard />}
           </TabsContent>
 
           {canViewUsage && (
