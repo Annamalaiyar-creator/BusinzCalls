@@ -18,6 +18,15 @@ import {
   KeyRound,
   Server,
   Zap,
+  Bot,
+  BookOpen,
+  FlaskConical,
+  MessageSquare,
+  Power,
+  Radio,
+  Save,
+  Timer,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
@@ -973,230 +982,344 @@ export function AiConfig() {
         </CardContent>
       </Card>
 
-      {/* Advanced (collapsible) */}
-      <Card>
-        <CardHeader
-          className="cursor-pointer pb-3 select-none"
-          onClick={() => setShowAdvanced((s) => !s)}
-        >
-          <CardTitle className="flex items-center justify-between text-base">
-            <span>Advanced</span>
-            {showAdvanced ? (
-              <ChevronUp className="h-4 w-4" />
-            ) : (
-              <ChevronDown className="h-4 w-4" />
-            )}
+      {/* Reply behaviour */}
+      <Card className="border-border/80 overflow-hidden shadow-xs">
+        <CardHeader className="border-border/60 bg-muted/30 border-b pb-4">
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <Bot className="text-primary h-4 w-4" /> Reply behaviour
           </CardTitle>
+          <p className="text-muted-foreground text-xs">
+            Control when the AI replies on its own and who takes over.
+          </p>
         </CardHeader>
-        {showAdvanced && (
-          <CardContent className="space-y-4">
-            <div className="space-y-1.5">
-              <Label>System prompt</Label>
-              <Textarea
-                value={systemPrompt}
-                onChange={(e) => setSystemPrompt(e.target.value)}
-                placeholder="Describe your business, tone, and rules…"
-                rows={4}
-                disabled={disabled}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Handoff to</Label>
-              <select
-                value={handoffAgentId || ''}
-                onChange={(e) => setHandoffAgentId(e.target.value)}
-                disabled={disabled || !autoReplyEnabled}
-                className="border-border bg-background w-full rounded-md border px-3 py-2 text-sm"
-              >
-                <option value="">Shared queue</option>
-                {members.map((m) => (
-                  <option key={m.user_id} value={m.user_id}>
-                    {memberLabel(m)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="border-border space-y-3 rounded-md border p-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-foreground text-sm font-medium">
-                    AI Reply Mode
-                  </p>
-                  <p className="text-muted-foreground text-xs">
-                    {replyMode === 'disabled'
-                      ? 'Manual AI-assisted drafts only.'
-                      : replyMode === 'test'
-                        ? 'Automatic replies only to approved test numbers.'
-                        : 'Automatic replies to eligible customer conversations.'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={replyMode}
-                    onValueChange={(v) => setReplyMode(v as AiReplyMode)}
-                    disabled={disabled || !isActive}
+        <CardContent className="space-y-6 pt-5">
+          {/* Reply mode segmented cards */}
+          <div className="space-y-2.5">
+            <Label className="text-sm font-medium">AI reply mode</Label>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    value: 'disabled' as AiReplyMode,
+                    title: 'Drafts only',
+                    desc: 'AI suggests, your team sends',
+                    Icon: Power,
+                  },
+                  {
+                    value: 'test' as AiReplyMode,
+                    title: 'Test mode',
+                    desc: 'Auto-reply to approved numbers',
+                    Icon: FlaskConical,
+                  },
+                  {
+                    value: 'live' as AiReplyMode,
+                    title: 'Live',
+                    desc: 'Auto-reply to all customers',
+                    Icon: Radio,
+                  },
+                ]
+              ).map(({ value, title, desc, Icon }) => {
+                const selected = replyMode === value;
+                const blocked = disabled || !isActive || (value === 'live' && !canEdit);
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={blocked}
+                    onClick={() => setReplyMode(value)}
+                    className={`relative flex items-start gap-3 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      selected
+                        ? value === 'live'
+                          ? 'border-emerald-500 bg-emerald-500/5 ring-2 ring-emerald-500/20'
+                          : value === 'test'
+                            ? 'border-amber-500 bg-amber-500/5 ring-2 ring-amber-500/20'
+                            : 'border-primary bg-primary/5 ring-primary/20 ring-2'
+                        : 'border-border hover:border-primary/40 hover:bg-muted/40'
+                    }`}
                   >
-                    <SelectTrigger className="w-40" aria-label="AI Reply Mode">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="disabled">Disabled</SelectItem>
-                      <SelectItem value="test">Test Mode</SelectItem>
-                      <SelectItem value="live" disabled={!canEdit}>
-                        Live Mode
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={maxPerConversation}
-                    onChange={(e) =>
-                      setMaxPerConversation(
-                        Math.min(20, Math.max(1, Number(e.target.value) || 1))
-                      )
-                    }
-                    disabled={disabled || !autoReplyEnabled}
-                    className="w-16"
-                    title="Max auto-replies per conversation"
-                  />
-                </div>
-              </div>
-
-              <div className="border-border flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-0.5">
-                  <Label className="text-xs font-medium">
-                    Automatic AI Resume After Human Takeover
-                  </Label>
-                  <p className="text-muted-foreground text-xs">
-                    Inactivity window after a human reply before AI resumes on new incoming messages.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={autoResumeMinutes}
-                    onValueChange={(v) => setAutoResumeMinutes(v ?? 'manual')}
-                    disabled={disabled}
-                  >
-                    <SelectTrigger className="w-44">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="15">15 minutes</SelectItem>
-                      <SelectItem value="30">30 minutes</SelectItem>
-                      <SelectItem value="60">1 hour</SelectItem>
-                      <SelectItem value="240">4 hours</SelectItem>
-                      <SelectItem value="1440">24 hours</SelectItem>
-                      <SelectItem value="manual">Manual resume only</SelectItem>
-                      <SelectItem value="custom">Custom duration</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {autoResumeMinutes === 'custom' && (
-                    <Input
-                      type="number"
-                      min={1}
-                      max={10080}
-                      value={customResumeMinutes}
-                      onChange={(e) =>
-                        setCustomResumeMinutes(
-                          Math.max(1, Number(e.target.value) || 1)
-                        )
-                      }
-                      disabled={disabled}
-                      className="w-20"
-                      title="Custom inactivity minutes"
-                    />
-                  )}
-                </div>
-              </div>
-
-              {replyMode === 'test' && (
-                <div className="border-border space-y-2 border-t pt-3">
-                  <Label className="text-xs">
-                    Approved Test Numbers (E.164)
-                  </Label>
-                  <div className="flex gap-2">
-                    <Input
-                      value={newTestNumber}
-                      onChange={(e) => setNewTestNumber(e.target.value)}
-                      placeholder="+91 70929 96057"
-                      disabled={disabled}
-                      className="h-8 text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={disabled || !newTestNumber.trim()}
-                      onClick={() => {
-                        const normalized = normalizeToE164(newTestNumber);
-                        if (!normalized) {
-                          toast.error('Enter a valid E.164 phone number (e.g. +91 70929 96057).');
-                          return;
-                        }
-                        if (!approvedTestNumbers.includes(normalized)) {
-                          setApprovedTestNumbers([...approvedTestNumbers, normalized]);
-                        }
-                        setNewTestNumber('');
-                      }}
+                    <div
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${
+                        selected
+                          ? value === 'live'
+                            ? 'bg-emerald-500 text-white'
+                            : value === 'test'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground'
+                      }`}
                     >
-                      <Plus className="mr-1 h-3.5 w-3.5" />
-                      Add
-                    </Button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {approvedTestNumbers.map((num) => (
-                      <span
-                        key={num}
-                        className="bg-muted text-foreground inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-xs"
-                      >
-                        {num}
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setApprovedTestNumbers(
-                                approvedTestNumbers.filter((n) => n !== num)
-                              )
-                            }
-                            aria-label={`Remove ${num}`}
-                            className="text-muted-foreground hover:text-foreground"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                      </span>
-                    ))}
-                  </div>
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">{title}</p>
+                      <p className="text-muted-foreground text-xs">{desc}</p>
+                    </div>
+                    {selected && <Check className="absolute top-2.5 right-2.5 h-4 w-4" />}
+                  </button>
+                );
+              })}
+            </div>
+            {!isActive && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                Turn on “Enable assistant” above to change the reply mode.
+              </p>
+            )}
+          </div>
+
+          {/* Test numbers */}
+          {replyMode === 'test' && (
+            <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5">
+              <Label className="text-xs font-medium">Approved test numbers</Label>
+              <div className="flex gap-2">
+                <Input
+                  value={newTestNumber}
+                  onChange={(e) => setNewTestNumber(e.target.value)}
+                  placeholder="+91 70929 96057"
+                  disabled={disabled}
+                  className="bg-background h-9 text-sm"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={disabled || !newTestNumber.trim()}
+                  onClick={() => {
+                    const normalized = normalizeToE164(newTestNumber);
+                    if (!normalized) {
+                      toast.error('Enter a valid E.164 phone number (e.g. +91 70929 96057).');
+                      return;
+                    }
+                    if (!approvedTestNumbers.includes(normalized)) {
+                      setApprovedTestNumbers([...approvedTestNumbers, normalized]);
+                    }
+                    setNewTestNumber('');
+                  }}
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  Add
+                </Button>
+              </div>
+              {approvedTestNumbers.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {approvedTestNumbers.map((num) => (
+                    <span
+                      key={num}
+                      className="bg-background border-border inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs"
+                    >
+                      {num}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setApprovedTestNumbers(approvedTestNumbers.filter((n) => n !== num))
+                          }
+                          aria-label={`Remove ${num}`}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>
-            <div className="space-y-1.5">
-              <Label>Embeddings key (optional)</Label>
+          )}
+
+          {/* Settings rows */}
+          <div className="divide-border border-border divide-y rounded-lg border">
+            <div className="flex flex-col gap-2 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <MessageSquare className="text-muted-foreground mt-0.5 h-4 w-4" />
+                <div>
+                  <p className="text-sm font-medium">Max AI replies per chat</p>
+                  <p className="text-muted-foreground text-xs">
+                    After this many replies the chat is handed to a human.
+                  </p>
+                </div>
+              </div>
               <Input
-                type="password"
-                value={embeddingsKey}
-                onChange={(e) => {
-                  setEmbeddingsKey(e.target.value);
-                  setEmbeddingsKeyEdited(true);
-                }}
-                onFocus={() => {
-                  if (!embeddingsKeyEdited && hasStoredEmbeddingsKey) {
-                    setEmbeddingsKey('');
-                    setEmbeddingsKeyEdited(true);
-                  }
-                }}
-                placeholder="sk-... (OpenAI)"
-                disabled={disabled}
-                autoComplete="off"
+                type="number"
+                min={1}
+                max={20}
+                value={maxPerConversation}
+                onChange={(e) =>
+                  setMaxPerConversation(Math.min(20, Math.max(1, Number(e.target.value) || 1)))
+                }
+                disabled={disabled || !autoReplyEnabled}
+                className="w-24 text-center"
               />
             </div>
+
+            <div className="flex flex-col gap-2 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <Users className="text-muted-foreground mt-0.5 h-4 w-4" />
+                <div>
+                  <p className="text-sm font-medium">Hand off to</p>
+                  <p className="text-muted-foreground text-xs">
+                    Who gets the chat when the AI can’t help.
+                  </p>
+                </div>
+              </div>
+              <Select
+                value={handoffAgentId || '__shared__'}
+                onValueChange={(v) => setHandoffAgentId(!v || v === '__shared__' ? '' : v)}
+                disabled={disabled || !autoReplyEnabled}
+              >
+                <SelectTrigger className="w-full sm:w-56">
+                  <SelectValue>
+                    {handoffAgentId
+                      ? (() => {
+                          const m = members.find((x) => x.user_id === handoffAgentId);
+                          return m ? memberLabel(m) : 'Team member';
+                        })()
+                      : 'Shared queue'}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__shared__">Shared queue</SelectItem>
+                  {members.map((m) => (
+                    <SelectItem key={m.user_id} value={m.user_id}>
+                      {memberLabel(m)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-2 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <Timer className="text-muted-foreground mt-0.5 h-4 w-4" />
+                <div>
+                  <p className="text-sm font-medium">Resume AI after human takeover</p>
+                  <p className="text-muted-foreground text-xs">
+                    How long after a human reply before the AI answers again.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={autoResumeMinutes}
+                  onValueChange={(v) => setAutoResumeMinutes(v ?? 'manual')}
+                  disabled={disabled}
+                >
+                  <SelectTrigger className="w-full sm:w-56">
+                    <SelectValue>
+                      {{
+                        '15': '15 minutes',
+                        '30': '30 minutes',
+                        '60': '1 hour',
+                        '240': '4 hours',
+                        '1440': '24 hours',
+                        manual: 'Manual resume only',
+                        custom: 'Custom duration',
+                      }[autoResumeMinutes] ?? autoResumeMinutes}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="15">15 minutes</SelectItem>
+                    <SelectItem value="30">30 minutes</SelectItem>
+                    <SelectItem value="60">1 hour</SelectItem>
+                    <SelectItem value="240">4 hours</SelectItem>
+                    <SelectItem value="1440">24 hours</SelectItem>
+                    <SelectItem value="manual">Manual resume only</SelectItem>
+                    <SelectItem value="custom">Custom duration</SelectItem>
+                  </SelectContent>
+                </Select>
+                {autoResumeMinutes === 'custom' && (
+                  <Input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    value={customResumeMinutes}
+                    onChange={(e) =>
+                      setCustomResumeMinutes(Math.max(1, Number(e.target.value) || 1))
+                    }
+                    disabled={disabled}
+                    className="w-20"
+                    title="Minutes"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Instructions */}
+      <Card className="border-border/80 overflow-hidden shadow-xs">
+        <CardHeader className="border-border/60 bg-muted/30 border-b pb-4">
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <BookOpen className="text-primary h-4 w-4" /> Instructions
+          </CardTitle>
+          <p className="text-muted-foreground text-xs">
+            Tell the AI about your business, tone, and rules. This is added to every reply.
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-2 pt-5">
+          <Textarea
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+            placeholder={
+              'Example:\nYou are the WhatsApp sales assistant for VRM Structures.\n- Be polite and concise.\n- Collect name, company, city, capacity and phone before a quote.\n- Never invent prices; use the CRM tools.'
+            }
+            rows={8}
+            disabled={disabled}
+            className="font-mono text-sm leading-relaxed"
+          />
+          <div className="text-muted-foreground flex justify-end text-[11px]">
+            {systemPrompt.length} characters
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Knowledge search */}
+      <Card className="border-border/80 overflow-hidden shadow-xs">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((s) => !s)}
+          className="hover:bg-muted/30 flex w-full items-center justify-between px-6 py-4 text-left"
+        >
+          <div className="flex items-center gap-2">
+            <KeyRound className="text-muted-foreground h-4 w-4" />
+            <div>
+              <p className="text-sm font-semibold">Knowledge search key (optional)</p>
+              <p className="text-muted-foreground text-xs">
+                OpenAI key for smarter document search. Leave empty to use keyword search.
+              </p>
+            </div>
+          </div>
+          {showAdvanced ? (
+            <ChevronUp className="text-muted-foreground h-4 w-4" />
+          ) : (
+            <ChevronDown className="text-muted-foreground h-4 w-4" />
+          )}
+        </button>
+        {showAdvanced && (
+          <CardContent className="border-border/60 border-t pt-4">
+            <Input
+              type="password"
+              value={embeddingsKey}
+              onChange={(e) => {
+                setEmbeddingsKey(e.target.value);
+                setEmbeddingsKeyEdited(true);
+              }}
+              onFocus={() => {
+                if (!embeddingsKeyEdited && hasStoredEmbeddingsKey) {
+                  setEmbeddingsKey('');
+                  setEmbeddingsKeyEdited(true);
+                }
+              }}
+              placeholder="sk-... (OpenAI)"
+              disabled={disabled}
+              autoComplete="off"
+              className="font-mono text-sm"
+            />
           </CardContent>
         )}
       </Card>
 
-      <div className="flex items-center justify-between">
+      {/* Sticky save bar */}
+      <div className="bg-background/95 border-border sticky bottom-0 z-10 -mx-1 flex items-center justify-between rounded-xl border px-4 py-3 shadow-sm backdrop-blur">
         {configured ? (
           <Button
             variant="ghost"
@@ -1209,14 +1332,18 @@ export function AiConfig() {
             ) : (
               <Trash2 className="mr-2 h-4 w-4" />
             )}
-            Remove
+            Remove configuration
           </Button>
         ) : (
-          <span />
+          <span className="text-muted-foreground text-xs">Not saved yet</span>
         )}
-        <Button onClick={handleSave} disabled={disabled}>
-          {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          Save
+        <Button onClick={handleSave} disabled={disabled} className="min-w-32">
+          {saving ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Save className="mr-2 h-4 w-4" />
+          )}
+          Save changes
         </Button>
       </div>
     </div>
