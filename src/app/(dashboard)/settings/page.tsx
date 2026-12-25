@@ -20,6 +20,7 @@ import { InboxSettings } from '@/components/settings/inbox-settings';
 import { MembersTab } from '@/components/settings/members-tab';
 import { ApiKeysSettings } from '@/components/settings/api-keys-settings';
 import { SubscriptionPanel } from '@/components/settings/subscription-panel';
+import IntegrationsPage from '@/app/(dashboard)/integrations/page';
 import { SettingsSectionContext } from '@/components/settings/settings-section-context';
 import {
   resolveSection,
@@ -87,6 +88,7 @@ function SettingsPageInner() {
     deals: <DealsSettings />,
     members: <MembersTab />,
     api: <ApiKeysSettings />,
+    integrations: <IntegrationsPage />,
     subscription: <SubscriptionPanel />,
   };
 

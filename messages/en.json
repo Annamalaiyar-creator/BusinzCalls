@@ -1989,6 +1989,7 @@
       "inbox": "Inbox",
       "members": "Team members",
       "api": "API keys",
+      "integrations": "Integrations",
       "subscription": "Subscription"
     },
     "groups": {

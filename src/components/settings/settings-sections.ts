@@ -6,6 +6,7 @@ import {
   KeyRound,
   LayoutGrid,
   Palette,
+  Plug,
   PlugZap,
   Shield,
   Tags,
@@ -36,6 +37,7 @@ export const SETTINGS_SECTIONS = [
   'deals',
   'members',
   'api',
+  'integrations',
   'subscription',
 ] as const;
 
@@ -114,6 +116,12 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
     group: 'workspace',
   },
   api: { id: 'api', label: 'API keys', icon: KeyRound, group: 'workspace' },
+  integrations: {
+    id: 'integrations',
+    label: 'Integrations',
+    icon: Plug,
+    group: 'workspace',
+  },
   subscription: {
     id: 'subscription',
     label: 'Subscription & trial',

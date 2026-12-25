@@ -73,11 +73,12 @@ const PROVIDER_PRESETS: Array<{
 }> = [
     { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: null, defaultModel: 'gpt-5.4-mini' },
     { id: 'anthropic', label: 'Anthropic', provider: 'anthropic', baseUrl: null, defaultModel: 'claude-haiku-4-5-20251001' },
-    { id: 'groq', label: 'Groq', provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'llama-3.3-70b-versatile' },
+    { id: 'groq', label: 'Groq (Free Tier)', provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'openai/gpt-oss-20b' },
     { id: 'gemini', label: 'Google Gemini', provider: 'openai_compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash' },
     { id: 'openrouter', label: 'OpenRouter', provider: 'openai_compatible', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openai/gpt-4o-mini' },
     { id: 'mistral', label: 'Mistral', provider: 'openai_compatible', baseUrl: 'https://api.mistral.ai/v1', defaultModel: 'mistral-small-latest' },
-    { id: 'ollama', label: 'Ollama', provider: 'openai_compatible', baseUrl: 'http://localhost:11434/v1', defaultModel: 'llama3.2' },
+    { id: 'ollama', label: 'Ollama (Local Free)', provider: 'openai_compatible', baseUrl: 'http://localhost:11434/v1', defaultModel: 'llama3.2' },
+    { id: 'lmstudio', label: 'LM Studio (Local Free)', provider: 'openai_compatible', baseUrl: 'http://localhost:1234/v1', defaultModel: 'local-model' },
     { id: 'custom', label: 'Custom OpenAI-Compatible', provider: 'openai_compatible', baseUrl: '', defaultModel: 'model-id' },
   ];
 
@@ -301,7 +302,10 @@ export function MultiAgentManager() {
       toast.error('Agent name and model are required.');
       return;
     }
-    if (!editingId && !apiKey.trim()) {
+    const isLocalUrl =
+      provider === 'openai_compatible' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl.trim());
+    if (!editingId && !apiKey.trim() && !isLocalUrl) {
       toast.error('API key is required for a new agent.');
       return;
     }
@@ -328,7 +332,7 @@ export function MultiAgentManager() {
         provider,
         model: model.trim(),
         base_url: provider === 'openai_compatible' ? baseUrl.trim() || null : null,
-        api_key: apiKey,
+        api_key: apiKey.trim() || (isLocalUrl && !editingId ? 'local-free' : ''),
         system_prompt: systemPrompt || null,
         language,
         temperature,
@@ -694,8 +698,25 @@ export function MultiAgentManager() {
                       <Input
                         value={model}
                         onChange={(e) => setModel(e.target.value)}
-                        placeholder="e.g. gpt-4o-mini"
+                        placeholder="e.g. openai/gpt-oss-20b or llama3.2"
                       />
+                      {(presetId === 'groq' || presetId === 'ollama') && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {(presetId === 'groq'
+                            ? ['openai/gpt-oss-20b', 'llama-3.1-8b-instant', 'qwen/qwen3-32b']
+                            : ['llama3.2', 'qwen2.5:7b', 'mistral', 'deepseek-r1:8b']
+                          ).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setModel(m)}
+                              className="bg-muted hover:bg-muted/80 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px]"
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 

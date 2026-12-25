@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Sparkles } from 'lucide-react';
+import { BarChart3, Bot, MessageSquare, Mic, Settings2, Sparkles } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { AiPlayground } from '@/components/agents/ai-playground';
 import { VoiceTest } from '@/components/agents/voice-test';
@@ -18,19 +18,19 @@ export default function AgentsPage() {
   const t = useTranslations('Agents');
   const { accountRole } = useAuth();
   const canViewUsage = accountRole ? canEditSettings(accountRole) : false;
-  const [tab, setTab] = useState<Tab>('playground');
+  const [tab, setTab] = useState<Tab>('agents');
   const [decided, setDecided] = useState(false);
 
-  // Land first-time users on Setup, returning users on the Playground.
+  // Land first-time users on Setup, returning users on AI Agents.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const res = await fetch('/api/ai/config');
         const data = await res.json().catch(() => ({}));
-        if (!cancelled) setTab(data?.configured ? 'playground' : 'setup');
+        if (!cancelled) setTab(data?.configured ? 'agents' : 'setup');
       } catch {
-        if (!cancelled) setTab('setup');
+        if (!cancelled) setTab('agents');
       } finally {
         if (!cancelled) setDecided(true);
       }
@@ -41,8 +41,8 @@ export default function AgentsPage() {
   }, []);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div className="bg-card border-border flex flex-col gap-3 rounded-xl border p-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-foreground text-2xl font-semibold tracking-tight">
             {t('title')}
@@ -51,9 +51,9 @@ export default function AgentsPage() {
             {t('description')}
           </p>
         </div>
-        <div className="text-muted-foreground flex items-center gap-1.5 text-xs">
-          <Sparkles className="text-primary h-3.5 w-3.5" />
-          <span>Bring your own key · no per-seat fees</span>
+        <div className="bg-primary/10 text-primary inline-flex items-center gap-1.5 self-start rounded-full px-3 py-1 text-xs font-medium sm:self-auto">
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>BYO Key · Free &amp; Local Models Supported</span>
         </div>
       </div>
 
@@ -64,36 +64,41 @@ export default function AgentsPage() {
           className="mt-2"
         >
           <div className="[scrollbar-width:none] overflow-x-auto">
-            <TabsList className="h-auto gap-2 bg-transparent p-0">
+            <TabsList className="bg-muted/60 border-border inline-flex h-auto gap-1 rounded-xl border p-1">
               <TabsTrigger
                 value="agents"
-                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
+                className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
               >
+                <Bot className="mr-1.5 h-3.5 w-3.5" />
                 AI Agents
               </TabsTrigger>
               <TabsTrigger
                 value="playground"
-                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
+                className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
               >
+                <MessageSquare className="mr-1.5 h-3.5 w-3.5" />
                 {t('tabPlayground')}
               </TabsTrigger>
               <TabsTrigger
                 value="voice"
-                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
+                className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
               >
+                <Mic className="mr-1.5 h-3.5 w-3.5" />
                 {t('tabVoice')}
               </TabsTrigger>
               <TabsTrigger
                 value="setup"
-                className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
+                className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
               >
+                <Settings2 className="mr-1.5 h-3.5 w-3.5" />
                 {t('tabSetup')}
               </TabsTrigger>
               {canViewUsage && (
                 <TabsTrigger
                   value="usage"
-                  className="border-border bg-background text-foreground hover:bg-muted hover:text-foreground data-active:border-primary data-active:bg-primary data-active:text-primary-foreground data-active:hover:bg-primary data-active:hover:text-primary-foreground rounded-full border px-4 py-1.5 text-sm font-medium shadow-none transition-none"
+                  className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
                 >
+                  <BarChart3 className="mr-1.5 h-3.5 w-3.5" />
                   {t('tabUsage')}
                 </TabsTrigger>
               )}

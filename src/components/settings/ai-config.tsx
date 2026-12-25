@@ -88,16 +88,36 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: 'groq',
-    label: 'Groq',
+    label: 'Groq (Free Tier)',
     provider: 'openai_compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
     models: [
       'openai/gpt-oss-20b',
       'openai/gpt-oss-120b',
-      'openai/gpt-oss-safeguard-20b',
-      'qwen/qwen3.8-27b',
-      'allam-2-7b',
+      'llama-3.1-8b-instant',
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'qwen/qwen3-32b',
     ],
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (Local Free)',
+    provider: 'openai_compatible',
+    baseUrl: 'http://localhost:11434/v1',
+    models: [
+      'llama3.2',
+      'qwen2.5:7b',
+      'mistral',
+      'gemma2',
+      'deepseek-r1:8b',
+    ],
+  },
+  {
+    id: 'lmstudio',
+    label: 'LM Studio (Local Free)',
+    provider: 'openai_compatible',
+    baseUrl: 'http://localhost:1234/v1',
+    models: ['local-model'],
   },
   {
     id: 'deepseek',
@@ -421,7 +441,15 @@ export function AiConfig() {
     }
   }, [presetId, baseUrl, keyEdited, apiKey, model]);
 
-  const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
+  const isLocalEndpoint =
+    provider === 'openai_compatible' &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl.trim());
+  const keyPayload = () =>
+    keyEdited
+      ? apiKey.trim() || (isLocalEndpoint ? 'local-free' : '')
+      : !configured && isLocalEndpoint
+        ? 'local-free'
+        : undefined;
   const handleTestConnection = useCallback(async () => {
     setTestingConn(true);
     setConnResult(null);
@@ -521,7 +549,7 @@ export function AiConfig() {
       toast.error(t('missingBaseUrl'));
       return;
     }
-    if (!configured && !keyEdited && selectedWaConfigId === 'default') {
+    if (!configured && !keyEdited && selectedWaConfigId === 'default' && !isLocalEndpoint) {
       toast.error(t('missingApiKey'));
       return;
     }

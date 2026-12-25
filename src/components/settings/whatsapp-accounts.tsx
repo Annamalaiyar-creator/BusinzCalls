@@ -197,6 +197,7 @@ export function WhatsAppAccountsManager() {
   const [bspToken, setBspToken] = useState('');
   const [bspSaving, setBspSaving] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [providerFlagsOpen, setProviderFlagsOpen] = useState(false);
   const [onboardingMode, setOnboardingMode] = useState<'coexistence' | 'embedded_signup' | null>(null);
   const [historySyncConsent, setHistorySyncConsent] = useState(false);
   const completingRef = useRef(false);
@@ -1420,46 +1421,71 @@ export function WhatsAppAccountsManager() {
 
       {isOwner && providerFlags.length > 0 && (
         <div className="border-border border-t px-6 py-4">
-          <div className="mb-2">
-            <h3 className="text-sm font-semibold">Owner Provider Management</h3>
-            <p className="text-muted-foreground text-xs">
-              Enable or disable messaging providers for this workspace without affecting other
-              active connections.
-            </p>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {providerFlags.map((pf) => (
-              <div
-                key={pf.provider_key}
-                className="border-border flex items-center justify-between rounded-md border px-3 py-2 text-xs"
-              >
-                <div>
-                  <div className="font-medium">{pf.provider_key}</div>
-                  <div className="text-muted-foreground text-[11px]">
-                    {pf.source === 'env_blocked'
-                      ? 'Disabled in production environment'
-                      : pf.is_enabled
-                        ? 'Enabled'
-                        : 'Disabled'}
+          <button
+            type="button"
+            onClick={() => setProviderFlagsOpen((v) => !v)}
+            className="flex w-full items-center justify-between text-left"
+          >
+            <div>
+              <h3 className="text-sm font-semibold">Advanced Provider Settings</h3>
+              <p className="text-muted-foreground text-xs">
+                Enable or disable messaging providers for this workspace.
+              </p>
+            </div>
+            {providerFlagsOpen ? (
+              <ChevronUp className="text-muted-foreground h-4 w-4" />
+            ) : (
+              <ChevronDown className="text-muted-foreground h-4 w-4" />
+            )}
+          </button>
+          {providerFlagsOpen && (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {providerFlags.map((pf) => {
+                const labelMap: Record<string, string> = {
+                  meta_cloud: 'Meta Cloud API',
+                  whatsapp_web_manual: 'WhatsApp Coexistence / Manual',
+                  assisted_onboarding: 'Assisted Onboarding',
+                  mock_qr: 'Mock QR (Dev)',
+                  bsp: 'BSP',
+                  bsp_360dialog: '360dialog',
+                  bsp_twilio: 'Twilio',
+                };
+                return (
+                  <div
+                    key={pf.provider_key}
+                    className="border-border flex items-center justify-between rounded-md border px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium">
+                        {labelMap[pf.provider_key] ?? pf.provider_key}
+                      </div>
+                      <div className="text-muted-foreground text-[11px]">
+                        {pf.source === 'env_blocked'
+                          ? 'Disabled in production environment'
+                          : pf.is_enabled
+                            ? 'Enabled'
+                            : 'Disabled'}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={pf.is_enabled ? 'outline' : 'default'}
+                      disabled={
+                        togglingProvider === pf.provider_key || pf.source === 'env_blocked'
+                      }
+                      onClick={() => handleToggleProviderFlag(pf.provider_key, !pf.is_enabled)}
+                    >
+                      {togglingProvider === pf.provider_key && (
+                        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                      )}
+                      {pf.is_enabled ? 'Disable' : 'Enable'}
+                    </Button>
                   </div>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={pf.is_enabled ? 'outline' : 'default'}
-                  disabled={
-                    togglingProvider === pf.provider_key || pf.source === 'env_blocked'
-                  }
-                  onClick={() => handleToggleProviderFlag(pf.provider_key, !pf.is_enabled)}
-                >
-                  {togglingProvider === pf.provider_key && (
-                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                  )}
-                  {pf.is_enabled ? 'Disable' : 'Enable'}
-                </Button>
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </Card>
