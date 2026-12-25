@@ -183,7 +183,7 @@ export default function MyAiPage() {
   const canEditSendDrafts = Boolean(access.permissions['ai.edit_send_drafts']);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="space-y-6">
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
           <Bot className="text-primary h-6 w-6" />

@@ -41,8 +41,8 @@ export default function AgentsPage() {
   }, []);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div className="bg-card border-border flex flex-col gap-3 rounded-xl border p-5 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-foreground text-2xl font-semibold tracking-tight">
             {t('title')}

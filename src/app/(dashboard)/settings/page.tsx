@@ -93,11 +93,11 @@ function SettingsPageInner() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl">
+    <div className="space-y-6">
       <h1 className="text-foreground text-2xl font-semibold tracking-tight">
         {t('pageTitle')}
       </h1>
-      <div className="mt-6 grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start lg:gap-8">
+      <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start lg:gap-8">
         <SettingsRail active={section} onSelect={go} hints={hints} />
         <SettingsSectionContext.Provider value={section}>
           <div className="min-w-0 pb-8">{panel[section]}</div>

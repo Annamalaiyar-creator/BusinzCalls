@@ -205,37 +205,34 @@ export default function ReportsPage() {
         : 'Workspace Default Number';
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
-      <div className="bg-card border-border overflow-hidden rounded-xl border">
-        <div className="h-1 bg-gradient-to-r from-amber-500 via-blue-900 to-blue-950" />
-        <div className="flex flex-wrap items-center justify-between gap-4 p-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-tight">
-                MD Daily Dispatch Control Report
-              </h1>
-              <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-[11px] font-medium">
-                Live CRM
-              </span>
-            </div>
-            <p className="text-muted-foreground mt-1 text-sm">
-              5-page VRMSTRUCTURES Executive Dispatch PDF powered by live Businz CRM BOMs, scheduled daily in IST.
-            </p>
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+              MD Daily Dispatch Control Report
+            </h1>
+            <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-[11px] font-medium">
+              Live CRM
+            </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" onClick={handleDownloadPdf}>
-              <Download className="mr-2 h-4 w-4" />
-              Download PDF
-            </Button>
-            <Button onClick={handleSendNow} disabled={sending || loading}>
-              {sending ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="mr-2 h-4 w-4" />
-              )}
-              Send Now on WhatsApp
-            </Button>
-          </div>
+          <p className="text-muted-foreground mt-1 text-sm">
+            5-page VRMSTRUCTURES Executive Dispatch PDF powered by live Businz CRM BOMs, scheduled daily in IST.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={handleDownloadPdf}>
+            <Download className="mr-2 h-4 w-4" />
+            Download PDF
+          </Button>
+          <Button onClick={handleSendNow} disabled={sending || loading}>
+            {sending ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <Send className="mr-2 h-4 w-4" />
+            )}
+            Send Now on WhatsApp
+          </Button>
         </div>
       </div>
 
