@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { query } from '@/lib/db/pool';
-import { runServiceQuery } from '@/lib/db/tenant-query';
+import { runServiceQuery, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { buildAuthHeaders } from '@/lib/integrations/auth-headers';
 import { resolveConversationByPhone } from '@/lib/whatsapp/resolve-conversation';
@@ -355,7 +355,10 @@ export async function runDueMdDispatchReports(): Promise<{
   const errors: string[] = [];
   for (const row of rows) {
     try {
-      const res = await sendMdDispatchReportNow(row.account_id, { markDailySent: true });
+      const res = await runWithTenantScopeSafe(
+        { accountId: row.account_id },
+        () => sendMdDispatchReportNow(row.account_id, { markDailySent: true })
+      );
       if (res.sentCount > 0) sent++;
       if (res.errors.length > 0) errors.push(...res.errors);
     } catch (err) {
