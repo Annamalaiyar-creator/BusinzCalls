@@ -256,11 +256,24 @@ export const SAMPLE_MD_DISPATCH_DATA: MdDispatchReportData = {
   ],
 };
 
+function fitText(doc: PDFKit.PDFDocument, text: string, maxWidth: number): string {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean || doc.widthOfString(clean) <= maxWidth) return clean;
+  let lo = 0;
+  let hi = clean.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (doc.widthOfString(clean.slice(0, mid) + '...') <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? `${clean.slice(0, lo).trimEnd()}...` : '';
+}
+
 function drawHeaderAndFooter(
   doc: PDFKit.PDFDocument,
   data: MdDispatchReportData,
-  pageIndex: number,
-  totalPages: number
+  pageIndex?: number,
+  totalPages?: number
 ) {
   const w = doc.page.width;
   const h = doc.page.height;
@@ -284,7 +297,9 @@ function drawHeaderAndFooter(
     ? 'Business CRM · Illustrative data only, not a live report'
     : 'Business CRM · Live dispatch & BOM control report';
   doc.fillColor(C.textMuted).font('Helvetica').fontSize(8).text(footerText, 34, h - 25, { lineBreak: false });
-  doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(`${pageIndex} / ${totalPages}`, w - 94, h - 25, { width: 60, align: 'right', lineBreak: false });
+  if (pageIndex !== undefined && totalPages !== undefined) {
+    doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(`${pageIndex} / ${totalPages}`, w - 94, h - 25, { width: 60, align: 'right', lineBreak: false });
+  }
 }
 
 function splitStatusAndReason(statusReason: string, tone: 'green' | 'amber' | 'blue'): { status: string; reason: string } {
@@ -307,7 +322,6 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
   for (let i = 0; i < Math.max(1, data.todayBoms.length); i += rowsPerPage) {
     bomChunks.push(data.todayBoms.slice(i, i + rowsPerPage));
   }
-  const totalPages = 3 + bomChunks.length;
 
   return new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
@@ -315,6 +329,7 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
       layout: 'landscape',
       margin: 0,
       autoFirstPage: false,
+      bufferPages: true,
     });
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -326,7 +341,7 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
 
     // ==================== PAGE 1: Executive dashboard ====================
     doc.addPage();
-    drawHeaderAndFooter(doc, data, 1, totalPages);
+    drawHeaderAndFooter(doc, data);
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(18).text('Executive dashboard', 34, 62, { lineBreak: false });
     doc.fillColor(C.textMuted).font('Helvetica').fontSize(9).text('Daily outcome, financial exposure and exceptions requiring action', 34, 85, { lineBreak: false });
 
@@ -428,14 +443,14 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(10.5).text('Overdue movement', r2RightX + 18, r2Y + 16, { lineBreak: false });
     doc.fillColor(C.textMuted).font('Helvetica').fontSize(8.5).text('End-of-day exceptions', r2RightX + halfW - 140, r2Y + 17, { width: 122, align: 'right', lineBreak: false });
 
-    const eqSymbols = ['−', '+', '='];
+    const eqSymbols = ['-', '+', '='];
     data.overdueCards.forEach((c, idx) => {
       const cx = r2RightX + 18 + idx * tColW;
       doc.fillColor(c.valueColor ?? C.navy).font('Helvetica-Bold').fontSize(20).text(c.value, cx, r2Y + 46, { lineBreak: false });
-      doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(8.5).text(c.label, cx, r2Y + 78, { lineBreak: false });
-      doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5).text(c.sublabel, cx, r2Y + 90, { lineBreak: false });
+      doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(7.5).text(fitText(doc, c.label, tColW - 8), cx, r2Y + 78, { lineBreak: false });
+      doc.fillColor(C.textMuted).font('Helvetica').fontSize(7).text(fitText(doc, c.sublabel, tColW - 8), cx, r2Y + 90, { lineBreak: false });
       if (idx < 3) {
-        doc.fillColor(C.textMuted).font('Helvetica').fontSize(15).text(eqSymbols[idx], cx + tColW - 22, r2Y + 49, { lineBreak: false });
+        doc.fillColor(C.textMuted).font('Helvetica-Bold').fontSize(14).text(eqSymbols[idx], cx + tColW - 22, r2Y + 50, { width: 16, align: 'center', lineBreak: false });
       }
     });
 
@@ -454,7 +469,7 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
 
     // ==================== PAGE 2: Management focus & next-day readiness ====================
     doc.addPage();
-    drawHeaderAndFooter(doc, data, 2, totalPages);
+    drawHeaderAndFooter(doc, data);
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(18).text('Management focus and next-day readiness', 34, 62, { lineBreak: false });
     doc.fillColor(C.textMuted).font('Helvetica').fontSize(9).text('Prioritize by delay, value and accountability; act on decisions before tomorrow', 34, 85, { lineBreak: false });
 
@@ -514,14 +529,17 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
     // Middle-left: MD decision center
     doc.roundedRect(leftX, 294, colW, 128, 8).fillAndStroke(C.cardBg, C.border);
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(10.5).text('MD decision center', leftX + 16, 308, { lineBreak: false });
-    let my = 332;
-    data.decisions.slice(0, 2).forEach((dec) => {
-      doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8.5).text(dec.bom, leftX + 16, my, { lineBreak: false });
-      doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(8.5).text(dec.action, leftX + 74, my, { width: colW - 160, lineBreak: false });
+    let my = 328;
+    data.decisions.slice(0, 2).forEach((dec, idx) => {
+      if (idx > 0) {
+        doc.moveTo(leftX + 16, my - 4).lineTo(leftX + colW - 16, my - 4).strokeColor(C.line).lineWidth(0.5).stroke();
+      }
+      doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8.5).text(fitText(doc, dec.bom, colW - 110), leftX + 16, my, { lineBreak: false });
       doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8.5).text(dec.valueL, leftX + colW - 86, my, { width: 70, align: 'right', lineBreak: false });
-      doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5).text(dec.meta, leftX + 74, my + 13, { width: colW - 160, lineBreak: false });
-      doc.fillColor(C.red).font('Helvetica').fontSize(7.5).text(dec.days, leftX + colW - 86, my + 13, { width: 70, align: 'right', lineBreak: false });
-      my += 44;
+      doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(8).text(fitText(doc, dec.action, colW - 108), leftX + 16, my + 13, { lineBreak: false });
+      doc.fillColor(C.red).font('Helvetica-Bold').fontSize(7.5).text(dec.days, leftX + colW - 86, my + 13, { width: 70, align: 'right', lineBreak: false });
+      doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5).text(fitText(doc, dec.meta, colW - 32), leftX + 16, my + 25, { lineBreak: false });
+      my += 45;
     });
 
     // Middle-right: Tomorrow's dispatch readiness
@@ -580,9 +598,8 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
 
     // ==================== PAGES 3+: Today's BOM ====================
     bomChunks.forEach((chunk, chunkIdx) => {
-      const pageNum = 3 + chunkIdx;
       doc.addPage();
-      drawHeaderAndFooter(doc, data, pageNum, totalPages);
+      drawHeaderAndFooter(doc, data);
       doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(18).text(
         chunkIdx === 0 ? "Today's BOM" : "Today's BOM, continued",
         34,
@@ -620,91 +637,135 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
       chunk.forEach((row) => {
         const parsed = splitStatusAndReason(row.statusReason, row.tone);
         const dotColor = row.tone === 'green' ? C.green : row.tone === 'amber' ? C.red : C.blue;
-        doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(row.bomNumber, 34, ry, { width: 135, lineBreak: false });
-        doc.fillColor(C.textDark).font('Helvetica').text(row.customerName, 175, ry, { width: 205, lineBreak: false });
-        doc.text(row.promisedDispatch, 390, ry, { width: 130, lineBreak: false });
+        doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(fitText(doc, row.bomNumber, 134), 34, ry, { lineBreak: false });
+        doc.fillColor(C.textDark).font('Helvetica').text(fitText(doc, row.customerName, 206), 175, ry, { lineBreak: false });
+        doc.text(fitText(doc, row.promisedDispatch, 128), 390, ry, { lineBreak: false });
         doc.circle(534, ry + 4, 2.5).fill(dotColor);
-        doc.fillColor(dotColor).font('Helvetica-Bold').text(parsed.status, 542, ry, { width: 95, lineBreak: false });
-        doc.fillColor(C.textDark).font('Helvetica').text(parsed.reason, 645, ry, { width: w - 679, lineBreak: false });
+        doc.fillColor(dotColor).font('Helvetica-Bold').text(fitText(doc, parsed.status, 94), 542, ry, { lineBreak: false });
+        doc.fillColor(C.textDark).font('Helvetica').text(fitText(doc, parsed.reason, w - 682), 645, ry, { lineBreak: false });
         doc.moveTo(34, ry + 15).lineTo(w - 34, ry + 15).strokeColor(C.line).lineWidth(0.5).stroke();
         ry += 20;
       });
     });
 
-    // ==================== FINAL PAGE: Open dispatch exceptions ====================
-    doc.addPage();
-    drawHeaderAndFooter(doc, data, totalPages, totalPages);
-    doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(18).text('Open dispatch exceptions', 34, 62, { lineBreak: false });
-    doc.fillColor(C.textMuted).font('Helvetica').fontSize(8.5).text(
-      `Grid 2 · ${data.exceptions.length} open BOMs = ${data.exceptionsPriorCount} prior overdue + ${data.exceptionsMissedTodayCount} missed today. Sorted by original delay.`,
-      34,
-      85,
-      { lineBreak: false }
-    );
-
-    const ey = 108;
+    // ==================== FINAL PAGES: Open dispatch exceptions ====================
     const cols = [
-      { label: 'BOM', x: 38, w: 68 },
-      { label: 'Customer', x: 108, w: 108 },
-      { label: 'Placed', x: 218, w: 48 },
-      { label: 'Promise', x: 268, w: 50 },
-      { label: 'Days', x: 320, w: 34 },
-      { label: 'Rs L', x: 358, w: 44 },
-      { label: 'Status / reason', x: 408, w: 126 },
-      { label: 'Owner', x: 538, w: 96 },
-      { label: 'Revised', x: 638, w: 50 },
-      { label: 'Fails', x: 692, w: 34 },
-      { label: 'MD', x: 734, w: 70 },
+      { label: 'BOM', x: 38, w: 96 },
+      { label: 'Customer', x: 138, w: 136 },
+      { label: 'Placed', x: 278, w: 40 },
+      { label: 'Promise', x: 322, w: 42 },
+      { label: 'Days', x: 368, w: 28 },
+      { label: 'Rs L', x: 400, w: 40 },
+      { label: 'Status / reason', x: 444, w: 138 },
+      { label: 'Owner', x: 586, w: 80 },
+      { label: 'Revised', x: 670, w: 42 },
+      { label: 'Fails', x: 716, w: 26 },
+      { label: 'MD', x: 746, w: 58 },
     ];
-    doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5);
-    cols.forEach((c) => doc.text(c.label, c.x, ey, { width: c.w, lineBreak: false }));
-    doc.moveTo(34, ey + 13).lineTo(w - 34, ey + 13).strokeColor(C.navy).lineWidth(1).stroke();
+
+    const startExceptionsPage = (continued: boolean) => {
+      doc.addPage();
+      drawHeaderAndFooter(doc, data);
+      doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(18).text(
+        continued ? 'Open dispatch exceptions, continued' : 'Open dispatch exceptions',
+        34,
+        62,
+        { lineBreak: false }
+      );
+      doc.fillColor(C.textMuted).font('Helvetica').fontSize(8.5).text(
+        `Grid 2 · ${data.exceptions.length} open BOMs = ${data.exceptionsPriorCount} prior overdue + ${data.exceptionsMissedTodayCount} missed today. Sorted by original delay.`,
+        34,
+        85,
+        { lineBreak: false }
+      );
+      const ey = 108;
+      doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5);
+      cols.forEach((c) => doc.text(c.label, c.x, ey, { lineBreak: false }));
+      doc.moveTo(34, ey + 13).lineTo(w - 34, ey + 13).strokeColor(C.navy).lineWidth(1).stroke();
+      return ey + 17;
+    };
 
     const groups = [
       { title: 'Critical: 7+ days', rows: data.exceptions.filter((r) => r.days >= 7), color: C.red },
-      { title: '4–6 days', rows: data.exceptions.filter((r) => r.days >= 4 && r.days <= 6), color: C.amber },
-      { title: '1–3 days', rows: data.exceptions.filter((r) => r.days >= 1 && r.days <= 3), color: C.amber },
+      { title: '4-6 days', rows: data.exceptions.filter((r) => r.days >= 4 && r.days <= 6), color: C.amber },
+      { title: '1-3 days', rows: data.exceptions.filter((r) => r.days >= 1 && r.days <= 3), color: C.amber },
       { title: 'Missed today', rows: data.exceptions.filter((r) => r.days === 0), color: C.navy },
     ].filter((g) => g.rows.length > 0);
 
-    let erY = ey + 17;
-    const maxY = doc.page.height - 54;
-    for (const grp of groups) {
-      if (erY + 18 > maxY) break;
+    let erY = startExceptionsPage(false);
+    const maxY = doc.page.height - 52;
+
+    const drawGroupBanner = (grp: { title: string; rows: MdDispatchExceptionRow[]; color: string }) => {
       const grpTotal = grp.rows.reduce((s, r) => s + parseNum(r.rsL), 0).toFixed(2);
       doc.rect(34, erY, contentW, 16).fill(C.groupBg);
       doc.fillColor(grp.color).font('Helvetica-Bold').fontSize(7.5).text(grp.title, 38, erY + 4, { lineBreak: false });
-      doc.fillColor(C.textMuted).font('Helvetica').text(`${grp.rows.length} BOMs`, 115, erY + 4, { lineBreak: false });
-      doc.fillColor(C.navy).font('Helvetica-Bold').text(grpTotal, cols[5].x, erY + 4, { width: cols[5].w, lineBreak: false });
+      doc.fillColor(C.textMuted).font('Helvetica').text(`${grp.rows.length} BOMs`, 138, erY + 4, { lineBreak: false });
+      doc.fillColor(C.navy).font('Helvetica-Bold').text(grpTotal, cols[5].x, erY + 4, { lineBreak: false });
       erY += 17;
+    };
+
+    for (const grp of groups) {
+      if (erY + 38 > maxY) {
+        erY = startExceptionsPage(true);
+      }
+      drawGroupBanner(grp);
 
       for (const row of grp.rows) {
-        if (erY + 18 > maxY) break;
-        doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(7.5).text(row.bom, cols[0].x, erY + 4, { width: cols[0].w, lineBreak: false });
-        doc.fillColor(C.textDark).font('Helvetica').text(row.customer, cols[1].x, erY + 4, { width: cols[1].w, lineBreak: false });
-        doc.text(row.placed, cols[2].x, erY + 4, { width: cols[2].w, lineBreak: false });
-        doc.text(row.promise, cols[3].x, erY + 4, { width: cols[3].w, lineBreak: false });
-        doc.fillColor(row.days >= 7 ? C.red : C.textDark).font('Helvetica-Bold').text(String(row.days), cols[4].x, erY + 4, { width: cols[4].w, lineBreak: false });
-        doc.fillColor(C.textDark).font('Helvetica').text(row.rsL, cols[5].x, erY + 4, { width: cols[5].w, lineBreak: false });
-        doc.text(row.statusReason, cols[6].x, erY + 4, { width: cols[6].w, lineBreak: false });
-        doc.text(row.owner, cols[7].x, erY + 4, { width: cols[7].w, lineBreak: false });
-        doc.text(row.revised, cols[8].x, erY + 4, { width: cols[8].w, lineBreak: false });
-        doc.fillColor(row.fails > 0 ? C.red : C.textMuted).font(row.fails > 0 ? 'Helvetica-Bold' : 'Helvetica').text(String(row.fails), cols[9].x, erY + 4, { width: cols[9].w, lineBreak: false });
-        if (row.md) {
-          doc.roundedRect(cols[10].x, erY + 2, 42, 12, 3).fill(C.navy);
-          doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(6.5).text('Decision', cols[10].x, erY + 4.5, { width: 42, align: 'center', lineBreak: false });
-        } else {
-          doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5).text('–', cols[10].x + 14, erY + 4, { lineBreak: false });
+        doc.font('Helvetica').fontSize(7);
+        const customerText = String(row.customer ?? '');
+        const reasonText = String(row.statusReason ?? '');
+        const ownerText = String(row.owner ?? '');
+        const custH = doc.heightOfString(customerText, { width: cols[1].w, lineGap: 1 });
+        const reasonH = doc.heightOfString(reasonText, { width: cols[6].w, lineGap: 1 });
+        const ownerH = doc.heightOfString(ownerText, { width: cols[7].w, lineGap: 1 });
+        const rowH = Math.max(17, Math.ceil(Math.max(custH, reasonH, ownerH)) + 7);
+
+        if (erY + rowH > maxY) {
+          erY = startExceptionsPage(true);
+          drawGroupBanner(grp);
         }
-        doc.moveTo(34, erY + 16).lineTo(w - 34, erY + 16).strokeColor(C.line).lineWidth(0.5).stroke();
-        erY += 17;
+
+        const textY = erY + 4;
+        doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(7).text(fitText(doc, row.bom, cols[0].w), cols[0].x, textY, { lineBreak: false });
+        doc.fillColor(C.textDark).font('Helvetica').fontSize(7).text(customerText, cols[1].x, textY, { width: cols[1].w, lineGap: 1 });
+        doc.text(fitText(doc, row.placed, cols[2].w), cols[2].x, textY, { lineBreak: false });
+        doc.text(fitText(doc, row.promise, cols[3].w), cols[3].x, textY, { lineBreak: false });
+        doc.fillColor(row.days >= 7 ? C.red : C.textDark).font('Helvetica-Bold').text(String(row.days), cols[4].x, textY, { lineBreak: false });
+        doc.fillColor(C.textDark).font('Helvetica').text(fitText(doc, row.rsL, cols[5].w), cols[5].x, textY, { lineBreak: false });
+        doc.text(reasonText, cols[6].x, textY, { width: cols[6].w, lineGap: 1 });
+        doc.text(ownerText, cols[7].x, textY, { width: cols[7].w, lineGap: 1 });
+        doc.text(fitText(doc, row.revised, cols[8].w), cols[8].x, textY, { lineBreak: false });
+        doc.fillColor(row.fails > 0 ? C.red : C.textMuted).font(row.fails > 0 ? 'Helvetica-Bold' : 'Helvetica').text(String(row.fails), cols[9].x, textY, { lineBreak: false });
+        if (row.md) {
+          doc.roundedRect(cols[10].x, erY + 2.5, 42, 12, 3).fill(C.navy);
+          doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(6.5).text('Decision', cols[10].x, erY + 5, { width: 42, align: 'center', lineBreak: false });
+        } else {
+          doc.fillColor(C.textMuted).font('Helvetica').fontSize(7).text('-', cols[10].x + 14, textY, { lineBreak: false });
+        }
+        doc.moveTo(34, erY + rowH - 0.5).lineTo(w - 34, erY + rowH - 0.5).strokeColor(C.line).lineWidth(0.5).stroke();
+        erY += rowH;
       }
     }
 
+    if (erY + 20 > maxY) {
+      erY = startExceptionsPage(true);
+    }
     doc.moveTo(34, erY + 1).lineTo(w - 34, erY + 1).strokeColor(C.navy).lineWidth(1).stroke();
     const totalAllL = data.exceptions.reduce((s, r) => s + parseNum(r.rsL), 0).toFixed(2);
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(`Total: ${data.exceptions.length} open BOMs`, 38, erY + 5, { lineBreak: false });
-    doc.text(totalAllL, cols[5].x, erY + 5, { width: cols[5].w, lineBreak: false });
+    doc.text(totalAllL, cols[5].x, erY + 5, { lineBreak: false });
+
+    // Stamp accurate page numbers (i / N) across all buffered pages
+    const range = doc.bufferedPageRange();
+    for (let i = range.start; i < range.start + range.count; i++) {
+      doc.switchToPage(i);
+      doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(
+        `${i + 1} / ${range.count}`,
+        w - 94,
+        doc.page.height - 25,
+        { width: 60, align: 'right', lineBreak: false }
+      );
+    }
 
     doc.end();
   });
