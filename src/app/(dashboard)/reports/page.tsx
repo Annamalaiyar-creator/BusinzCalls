@@ -292,7 +292,7 @@ export default function ReportsPage() {
                       const h24 = Number(rawH) || 0;
                       const period = h24 >= 12 ? 'PM' : 'AM';
                       const h12 = String(h24 % 12 === 0 ? 12 : h24 % 12).padStart(2, '0');
-                      const minute = String(Math.round((Number(rawM) || 0) / 5) * 5 % 60).padStart(2, '0');
+                      const minute = String(Math.max(0, Math.min(59, Number(rawM) || 0))).padStart(2, '0');
                       const updateTime = (nextH12: string, nextMin: string, nextPeriod: string) => {
                         let hh = Number(nextH12) % 12;
                         if (nextPeriod === 'PM') hh += 12;
@@ -316,8 +316,8 @@ export default function ReportsPage() {
                             <SelectTrigger className="w-full">
                               <SelectValue>{minute}</SelectValue>
                             </SelectTrigger>
-                            <SelectContent>
-                              {Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0')).map((m) => (
+                            <SelectContent className="max-h-60">
+                              {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map((m) => (
                                 <SelectItem key={m} value={m}>
                                   {m}
                                 </SelectItem>
