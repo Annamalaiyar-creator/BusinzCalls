@@ -12,6 +12,7 @@ import {
   Bot,
   Briefcase,
   Crown,
+  FileText,
   LogOut,
   MessageSquare,
   Settings,
@@ -357,24 +358,44 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                         accountRole === 'owner' ||
                         accountRole === 'admin' ||
                         accountRole === 'manager') && (
-                        <li>
-                          <Link
-                            href="/monitoring"
-                            title={collapsed ? 'Monitoring' : undefined}
-                            className={cn(
-                              'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
-                              collapsed && 'lg:justify-center lg:px-0',
-                              isActivePath(pathname, '/monitoring')
-                                ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
-                                : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-                            )}
-                          >
-                            <Activity className="h-4 w-4 shrink-0" />
-                            <span className={cn('truncate', collapsed && 'lg:hidden')}>
-                              Monitoring
-                            </span>
-                          </Link>
-                        </li>
+                        <>
+                          <li>
+                            <Link
+                              href="/monitoring"
+                              title={collapsed ? 'Monitoring' : undefined}
+                              className={cn(
+                                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                                collapsed && 'lg:justify-center lg:px-0',
+                                isActivePath(pathname, '/monitoring')
+                                  ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+                                  : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                              )}
+                            >
+                              <Activity className="h-4 w-4 shrink-0" />
+                              <span className={cn('truncate', collapsed && 'lg:hidden')}>
+                                Monitoring
+                              </span>
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              href="/reports"
+                              title={collapsed ? 'Reports' : undefined}
+                              className={cn(
+                                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                                collapsed && 'lg:justify-center lg:px-0',
+                                isActivePath(pathname, '/reports')
+                                  ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+                                  : 'text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                              )}
+                            >
+                              <FileText className="h-4 w-4 shrink-0" />
+                              <span className={cn('truncate', collapsed && 'lg:hidden')}>
+                                Reports
+                              </span>
+                            </Link>
+                          </li>
+                        </>
                       )}
                   </ul>
                 </div>

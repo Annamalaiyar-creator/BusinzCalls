@@ -96,6 +96,8 @@ const nextConfig: NextConfig = {
    * `ALLOWED_DEV_ORIGINS` (comma-separated). This key is dev-only and
    * has no effect on a production build.
    */
+  serverExternalPackages: ['pdfkit'],
+
   allowedDevOrigins: [
     '*.ngrok-free.app',
     '*.ngrok.app',

@@ -1,0 +1,354 @@
+import { randomBytes } from 'node:crypto';
+import { query } from '@/lib/db/pool';
+import { runServiceQuery } from '@/lib/db/tenant-query';
+import { decrypt } from '@/lib/whatsapp/encryption';
+import { buildAuthHeaders } from '@/lib/integrations/auth-headers';
+import { resolveConversationByPhone } from '@/lib/whatsapp/resolve-conversation';
+import { sendMessageToConversation } from '@/lib/whatsapp/send-message';
+import {
+  formatIstDateTimeLabel,
+  generateMdDispatchPdfBuffer,
+  SAMPLE_MD_DISPATCH_DATA,
+  type MdDispatchReportData,
+} from './md-dispatch-pdf';
+
+export interface MdDispatchReportSettings {
+  accountId: string;
+  enabled: boolean;
+  sendTimeIst: string; // "HH:MM" in 24h IST
+  recipientPhones: string[];
+  fromWhatsappConfigId: string | null;
+  crmEndpointPath: string;
+  lastSentDateIst: string | null;
+  lastSentAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+}
+
+const DEFAULT_CRM_ENDPOINT = '/api/external/v1/dispatch/daily-report';
+
+export function getIstDateAndTime(date = new Date()): { dateIst: string; timeIst: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+  return {
+    dateIst: `${get('year')}-${get('month')}-${get('day')}`,
+    timeIst: `${get('hour')}:${get('minute')}`,
+  };
+}
+
+let schemaEnsured = false;
+
+export async function ensureMdDispatchSchema(): Promise<void> {
+  if (schemaEnsured) return;
+  await runServiceQuery(
+    'worker',
+    `CREATE TABLE IF NOT EXISTS public.md_dispatch_report_settings (
+       account_id UUID PRIMARY KEY REFERENCES public.accounts(id) ON DELETE CASCADE,
+       enabled BOOLEAN NOT NULL DEFAULT false,
+       send_time_ist TEXT NOT NULL DEFAULT '18:30',
+       recipient_phones TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+       from_whatsapp_config_id UUID,
+       crm_endpoint_path TEXT NOT NULL DEFAULT '${DEFAULT_CRM_ENDPOINT}',
+       last_sent_date_ist TEXT,
+       last_sent_at TIMESTAMPTZ,
+       last_status TEXT,
+       last_error TEXT,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     );
+     CREATE TABLE IF NOT EXISTS public.md_dispatch_report_artifacts (
+       token TEXT PRIMARY KEY,
+       account_id UUID NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
+       filename TEXT NOT NULL,
+       pdf_bytes BYTEA NOT NULL,
+       expires_at TIMESTAMPTZ NOT NULL,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     );`
+  );
+  schemaEnsured = true;
+}
+
+export async function getMdDispatchSettings(
+  accountId: string
+): Promise<MdDispatchReportSettings> {
+  await ensureMdDispatchSchema();
+  const { rows } = await query<{
+    account_id: string;
+    enabled: boolean;
+    send_time_ist: string;
+    recipient_phones: string[] | null;
+    from_whatsapp_config_id: string | null;
+    crm_endpoint_path: string;
+    last_sent_date_ist: string | null;
+    last_sent_at: string | null;
+    last_status: string | null;
+    last_error: string | null;
+  }>(
+    `SELECT account_id, enabled, send_time_ist, recipient_phones,
+            from_whatsapp_config_id, crm_endpoint_path,
+            last_sent_date_ist, last_sent_at::text, last_status, last_error
+     FROM public.md_dispatch_report_settings
+     WHERE account_id = $1
+     LIMIT 1`,
+    [accountId]
+  );
+
+  const row = rows[0];
+  if (!row) {
+    return {
+      accountId,
+      enabled: false,
+      sendTimeIst: '18:30',
+      recipientPhones: [],
+      fromWhatsappConfigId: null,
+      crmEndpointPath: DEFAULT_CRM_ENDPOINT,
+      lastSentDateIst: null,
+      lastSentAt: null,
+      lastStatus: null,
+      lastError: null,
+    };
+  }
+  return {
+    accountId: row.account_id,
+    enabled: row.enabled,
+    sendTimeIst: row.send_time_ist,
+    recipientPhones: row.recipient_phones ?? [],
+    fromWhatsappConfigId: row.from_whatsapp_config_id,
+    crmEndpointPath: row.crm_endpoint_path || DEFAULT_CRM_ENDPOINT,
+    lastSentDateIst: row.last_sent_date_ist,
+    lastSentAt: row.last_sent_at,
+    lastStatus: row.last_status,
+    lastError: row.last_error,
+  };
+}
+
+export async function upsertMdDispatchSettings(
+  accountId: string,
+  input: {
+    enabled: boolean;
+    sendTimeIst: string;
+    recipientPhones: string[];
+    fromWhatsappConfigId: string | null;
+    crmEndpointPath?: string;
+  }
+): Promise<MdDispatchReportSettings> {
+  await ensureMdDispatchSchema();
+  const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.test(input.sendTimeIst)
+    ? input.sendTimeIst
+    : '18:30';
+  const phones = input.recipientPhones
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const endpoint = (input.crmEndpointPath || DEFAULT_CRM_ENDPOINT).trim() || DEFAULT_CRM_ENDPOINT;
+
+  await query(
+    `INSERT INTO public.md_dispatch_report_settings (
+       account_id, enabled, send_time_ist, recipient_phones,
+       from_whatsapp_config_id, crm_endpoint_path, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, now())
+     ON CONFLICT (account_id) DO UPDATE SET
+       enabled = EXCLUDED.enabled,
+       send_time_ist = EXCLUDED.send_time_ist,
+       recipient_phones = EXCLUDED.recipient_phones,
+       from_whatsapp_config_id = EXCLUDED.from_whatsapp_config_id,
+       crm_endpoint_path = EXCLUDED.crm_endpoint_path,
+       updated_at = now()`,
+    [accountId, input.enabled, timeMatch, phones, input.fromWhatsappConfigId, endpoint]
+  );
+
+  return getMdDispatchSettings(accountId);
+}
+
+export async function fetchMdDispatchReportData(
+  accountId: string,
+  crmEndpointPath?: string
+): Promise<MdDispatchReportData> {
+  const endpoint = crmEndpointPath || DEFAULT_CRM_ENDPOINT;
+  try {
+    const { rows } = await query<{
+      base_url: string | null;
+      auth_type: string;
+      encrypted_credentials: string | null;
+    }>(
+      `SELECT base_url, auth_type, encrypted_credentials
+       FROM public.integrations
+       WHERE account_id = $1 AND is_enabled = true
+       ORDER BY (name = 'Businz_CRM') DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const integration = rows[0];
+    if (integration?.base_url) {
+      let creds: Record<string, unknown> = {};
+      if (integration.encrypted_credentials) {
+        try {
+          creds = JSON.parse(decrypt(integration.encrypted_credentials)) as Record<string, unknown>;
+        } catch {
+          creds = {};
+        }
+      }
+      const headers = buildAuthHeaders(integration.auth_type, creds);
+      const url = `${integration.base_url.replace(/\/+$/, '')}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json', ...headers },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { data?: Partial<MdDispatchReportData> } | Partial<MdDispatchReportData>;
+        const payload = 'data' in json && json.data ? json.data : (json as Partial<MdDispatchReportData>);
+        if (payload && Array.isArray(payload.todayCards) && Array.isArray(payload.todayBoms)) {
+          return {
+            ...SAMPLE_MD_DISPATCH_DATA,
+            ...payload,
+            dateTimeLabel: payload.dateTimeLabel || formatIstDateTimeLabel(),
+            isSample: false,
+          } as MdDispatchReportData;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[MD Dispatch Report] CRM fetch failed, using sample:', err instanceof Error ? err.message : String(err));
+  }
+
+  return {
+    ...SAMPLE_MD_DISPATCH_DATA,
+    dateTimeLabel: `${formatIstDateTimeLabel()} | SAMPLE`,
+    isSample: true,
+  };
+}
+
+export async function storeMdDispatchArtifact(
+  accountId: string,
+  filename: string,
+  pdfBytes: Buffer
+): Promise<string> {
+  await ensureMdDispatchSchema();
+  const token = randomBytes(24).toString('hex');
+  await runServiceQuery(
+    'worker',
+    `INSERT INTO public.md_dispatch_report_artifacts (token, account_id, filename, pdf_bytes, expires_at)
+     VALUES ($1, $2, $3, $4, now() + interval '7 days')`,
+    [token, accountId, filename, pdfBytes]
+  );
+  return token;
+}
+
+export async function loadMdDispatchArtifact(
+  token: string
+): Promise<{ filename: string; pdfBytes: Buffer } | null> {
+  await ensureMdDispatchSchema();
+  const { rows } = await runServiceQuery<{ filename: string; pdf_bytes: Buffer }>(
+    'worker',
+    `SELECT filename, pdf_bytes
+     FROM public.md_dispatch_report_artifacts
+     WHERE token = $1 AND expires_at > now()
+     LIMIT 1`,
+    [token]
+  );
+  if (!rows[0]) return null;
+  return { filename: rows[0].filename, pdfBytes: rows[0].pdf_bytes };
+}
+
+export async function sendMdDispatchReportNow(
+  accountId: string,
+  options?: { baseUrl?: string; overridePhones?: string[]; markDailySent?: boolean }
+): Promise<{ sentCount: number; filename: string; isSample: boolean; errors: string[] }> {
+  const settings = await getMdDispatchSettings(accountId);
+  const phones = options?.overridePhones?.length ? options.overridePhones : settings.recipientPhones;
+  if (phones.length === 0) {
+    throw new Error('At least one recipient WhatsApp number is required.');
+  }
+
+  const data = await fetchMdDispatchReportData(accountId, settings.crmEndpointPath);
+  const pdfBuffer = await generateMdDispatchPdfBuffer(data);
+  const { dateIst } = getIstDateAndTime();
+  const filename = `VRMSTRUCTURES_MD_Daily_Dispatch_${dateIst}.pdf`;
+  const token = await storeMdDispatchArtifact(accountId, filename, pdfBuffer);
+
+  const origin =
+    options?.baseUrl?.replace(/\/+$/, '') ||
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/+$/, '') ||
+    'https://calls.businz.com';
+  const mediaUrl = `${origin}/api/reports/md-dispatch/public/${token}`;
+
+  let sentCount = 0;
+  const errors: string[] = [];
+
+  for (const rawPhone of phones) {
+    try {
+      const resolved = await resolveConversationByPhone(accountId, rawPhone, null, {
+        whatsappConfigId: settings.fromWhatsappConfigId,
+      });
+      await sendMessageToConversation(accountId, {
+        conversationId: resolved.conversationId,
+        whatsappConfigId: resolved.whatsappConfigId,
+        messageType: 'document',
+        mediaUrl,
+        filename,
+        contentText: `MD Daily Dispatch Control Report (${dateIst} IST)${data.isSample ? ' [Sample]' : ''}`,
+      });
+      sentCount++;
+    } catch (err) {
+      errors.push(`${rawPhone}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  await runServiceQuery(
+    'worker',
+    `UPDATE public.md_dispatch_report_settings
+     SET last_sent_at = now(),
+         last_sent_date_ist = CASE WHEN $2 THEN $3 ELSE last_sent_date_ist END,
+         last_status = $4,
+         last_error = $5,
+         updated_at = now()
+     WHERE account_id = $1`,
+    [
+      accountId,
+      Boolean(options?.markDailySent && sentCount > 0),
+      dateIst,
+      sentCount > 0 ? 'sent' : 'failed',
+      errors.length > 0 ? errors.join('; ') : null,
+    ]
+  );
+
+  return { sentCount, filename, isSample: data.isSample, errors };
+}
+
+export async function runDueMdDispatchReports(): Promise<{
+  checked: number;
+  sent: number;
+  errors: string[];
+}> {
+  await ensureMdDispatchSchema();
+  const { dateIst, timeIst } = getIstDateAndTime();
+  const { rows } = await runServiceQuery<{ account_id: string }>(
+    'worker',
+    `SELECT account_id
+     FROM public.md_dispatch_report_settings
+     WHERE enabled = true
+       AND send_time_ist <= $1
+       AND (last_sent_date_ist IS NULL OR last_sent_date_ist <> $2)`,
+    [timeIst, dateIst]
+  );
+
+  let sent = 0;
+  const errors: string[] = [];
+  for (const row of rows) {
+    try {
+      const res = await sendMdDispatchReportNow(row.account_id, { markDailySent: true });
+      if (res.sentCount > 0) sent++;
+      if (res.errors.length > 0) errors.push(...res.errors);
+    } catch (err) {
+      errors.push(`${row.account_id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { checked: rows.length, sent, errors };
+}
