@@ -83,12 +83,23 @@ export async function dispatchInboundToAiReply(
   let routingReason: RoutingReason | null = null;
 
   try {
+    // Peek the latest inbound message text so Multi-Mind routing can pick the best specialist agent
+    let peekInboundText: string | null = null;
+    if (inboundMessageId) {
+      const msgRes = await query<{ content_text: string | null }>(
+        `SELECT content_text FROM public.messages WHERE id = $1 AND account_id = $2 LIMIT 1`,
+        [inboundMessageId, accountId]
+      ).catch(() => null);
+      peekInboundText = msgRes?.rows[0]?.content_text ?? null;
+    }
+
     // Load conversation first only if multi-agent routing might apply;
     // gracefully fall back to loadAiConfig when 0012 is not present or no agent exists.
     const multiAgent = await resolveAiAgentForInbound({
       accountId,
       conversationId,
       whatsappConfigId: effectiveWhatsappConfigId,
+      inboundText: peekInboundText,
     }).catch(() => null);
 
     if (multiAgent) {

@@ -23,6 +23,10 @@ export interface HandoverRulesConfig {
   handoff_agent_id?: string | null;
   auto_pause_on_takeover?: boolean;
   max_unanswered_repeats?: number;
+  /** IDs of other AI agents linked under this primary agent as specialist "minds". */
+  mind_agent_ids?: string[];
+  /** Trigger keywords that route incoming messages to this agent when linked as a mind. */
+  mind_keywords?: string[];
 }
 
 export interface SafeAiAgent {
@@ -430,12 +434,76 @@ export type RoutingReason =
   | 'connection_assignment'
   | 'workspace_default';
 
+function scoreAgentMindMatch(agent: AgentDbRow, inboundText: string): number {
+  const hay = inboundText.toLowerCase();
+  if (!hay.trim()) return 0;
+  let score = 0;
+
+  const explicitKeywords = agent.handover_rules?.mind_keywords ?? [];
+  for (const kw of explicitKeywords) {
+    const clean = kw.trim().toLowerCase();
+    if (clean && hay.includes(clean)) score += 10;
+  }
+
+  const metaWords = [agent.name, agent.department ?? '', agent.description ?? '']
+    .join(' ')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4);
+
+  for (const w of new Set(metaWords)) {
+    if (hay.includes(w)) score += 2;
+  }
+
+  return score;
+}
+
+async function resolveLinkedMindIfBetter(
+  client: import('pg').PoolClient,
+  accountId: string,
+  primary: AgentDbRow,
+  inboundText?: string | null
+): Promise<AgentDbRow> {
+  const mindIds = (primary.handover_rules?.mind_agent_ids ?? []).filter(
+    (id) => typeof id === 'string' && id.trim() && id !== primary.id
+  );
+  if (mindIds.length === 0 || !inboundText?.trim()) return primary;
+
+  const { rows: mindRows } = await client.query<AgentDbRow>(
+    `SELECT id, account_id, name, description, department, provider, model, base_url,
+            api_key, embeddings_api_key, system_prompt, language, temperature,
+            max_tokens, context_window_messages, reply_mode, approved_test_numbers,
+            auto_reply_max_per_conversation, working_hours, handover_rules,
+            handoff_agent_id, crm_tools_enabled, is_active, is_default,
+            archived_at::text, created_at::text, updated_at::text
+     FROM public.ai_agents
+     WHERE account_id = $1
+       AND id = ANY($2::uuid[])
+       AND archived_at IS NULL
+       AND is_active = true`,
+    [accountId, mindIds]
+  );
+  if (mindRows.length === 0) return primary;
+
+  let bestRow = primary;
+  let bestScore = scoreAgentMindMatch(primary, inboundText);
+  for (const mind of mindRows) {
+    const sc = scoreAgentMindMatch(mind, inboundText);
+    if (sc > bestScore && sc >= 2) {
+      bestScore = sc;
+      bestRow = mind;
+    }
+  }
+  return bestRow;
+}
+
 export async function resolveAiAgentForInbound(params: {
   accountId: string;
   conversationId: string;
   whatsappConfigId?: string | null;
   assignedEmployeeId?: string | null;
   department?: string | null;
+  inboundText?: string | null;
 }): Promise<{ agent: DecryptedAiAgent; routingReason: RoutingReason } | null> {
   try {
     return await withTenantTransaction({ accountId: params.accountId }, async (client) => {
@@ -582,7 +650,12 @@ export async function resolveAiAgentForInbound(params: {
           [params.accountId, c.scopeType, c.scopeId]
         );
         if (rows[0]) {
-          const r = rows[0];
+          const r = await resolveLinkedMindIfBetter(
+            client,
+            params.accountId,
+            rows[0],
+            params.inboundText
+          );
           const safe = toSafeAgent(r);
           return {
             agent: {
@@ -611,7 +684,12 @@ export async function resolveAiAgentForInbound(params: {
         [params.accountId]
       );
       if (defRows[0]) {
-        const r = defRows[0];
+        const r = await resolveLinkedMindIfBetter(
+          client,
+          params.accountId,
+          defRows[0],
+          params.inboundText
+        );
         const safe = toSafeAgent(r);
         return {
           agent: {

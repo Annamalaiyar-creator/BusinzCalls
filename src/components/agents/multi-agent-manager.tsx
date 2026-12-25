@@ -150,6 +150,8 @@ export function MultiAgentManager() {
   const [handoverKeywordsRaw, setHandoverKeywordsRaw] = useState(
     'human, agent, complaint, dispute, refund'
   );
+  const [mindAgentIds, setMindAgentIds] = useState<string[]>([]);
+  const [mindKeywordsRaw, setMindKeywordsRaw] = useState('');
   const [handoffAgentId, setHandoffAgentId] = useState<string>('none');
   const [crmFlags, setCrmFlags] = useState<Record<string, boolean>>({});
 
@@ -234,6 +236,8 @@ export function MultiAgentManager() {
     setTestNumbersRaw('');
     setWorkingHoursEnabled(false);
     setHandoverKeywordsRaw('human, agent, complaint, dispute, refund');
+    setMindAgentIds([]);
+    setMindKeywordsRaw('');
     setHandoffAgentId('none');
     setCrmFlags({});
     setTestResult(null);
@@ -281,6 +285,8 @@ export function MultiAgentManager() {
     setHandoverKeywordsRaw(
       (ag.handover_rules?.keywords ?? ['human', 'agent', 'complaint']).join(', ')
     );
+    setMindAgentIds(ag.handover_rules?.mind_agent_ids ?? []);
+    setMindKeywordsRaw((ag.handover_rules?.mind_keywords ?? []).join(', '));
     setHandoffAgentId(ag.handoff_agent_id ?? 'none');
     setCrmFlags(ag.crm_tools_enabled ?? {});
     setTestResult(null);
@@ -350,6 +356,11 @@ export function MultiAgentManager() {
             .map((s) => s.trim())
             .filter(Boolean),
           auto_pause_on_takeover: true,
+          mind_agent_ids: mindAgentIds.filter((id) => id !== editingId),
+          mind_keywords: mindKeywordsRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
         },
         handoff_agent_id: handoffAgentId === 'none' ? null : handoffAgentId,
         crm_tools_enabled: crmFlags,
@@ -989,6 +1000,60 @@ export function MultiAgentManager() {
                         ))}
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div className="border-border space-y-3 rounded-lg border p-3">
+                    <div>
+                      <p className="text-xs font-semibold">Multi-Mind (Multiple AI Agents on 1 Number)</p>
+                      <p className="text-muted-foreground text-[11px]">
+                        Link specialist AI agents under this primary agent. Incoming messages automatically switch to the best-matching mind.
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Trigger Keywords for This Mind</Label>
+                      <Input
+                        value={mindKeywordsRaw}
+                        onChange={(e) => setMindKeywordsRaw(e.target.value)}
+                        placeholder="Enter keywords"
+                        className="placeholder:text-muted-foreground/50"
+                      />
+                      <p className="text-muted-foreground text-[11px]">
+                        Comma-separated words (e.g. dispatch, tracking, invoice, quotation) that activate this agent when linked as a sub-mind.
+                      </p>
+                    </div>
+                    {agents.filter((a) => a.id !== editingId).length > 0 && (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs">Linked Specialist Minds</Label>
+                        <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                          {agents
+                            .filter((a) => a.id !== editingId)
+                            .map((sub) => {
+                              const checked = mindAgentIds.includes(sub.id);
+                              return (
+                                <label
+                                  key={sub.id}
+                                  className="border-border flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setMindAgentIds((prev) =>
+                                        checked
+                                          ? prev.filter((id) => id !== sub.id)
+                                          : [...prev, sub.id]
+                                      )
+                                    }
+                                  />
+                                  <span className="font-medium">{sub.name}</span>
+                                  {sub.department && (
+                                    <span className="text-muted-foreground">({sub.department})</span>
+                                  )}
+                                </label>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
