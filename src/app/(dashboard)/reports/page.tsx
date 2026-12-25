@@ -301,11 +301,55 @@ export default function ReportsPage() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label>Daily Send Time (IST)</Label>
-                    <Input
-                      type="time"
-                      value={sendTimeIst}
-                      onChange={(e) => setSendTimeIst(e.target.value)}
-                    />
+                    {(() => {
+                      const [rawH, rawM] = (sendTimeIst || '18:30').split(':');
+                      const h24 = Number(rawH) || 0;
+                      const period = h24 >= 12 ? 'PM' : 'AM';
+                      const h12 = String(h24 % 12 === 0 ? 12 : h24 % 12).padStart(2, '0');
+                      const minute = String(Math.round((Number(rawM) || 0) / 5) * 5 % 60).padStart(2, '0');
+                      const updateTime = (nextH12: string, nextMin: string, nextPeriod: string) => {
+                        let hh = Number(nextH12) % 12;
+                        if (nextPeriod === 'PM') hh += 12;
+                        setSendTimeIst(`${String(hh).padStart(2, '0')}:${nextMin}`);
+                      };
+                      return (
+                        <div className="grid grid-cols-3 gap-2">
+                          <Select value={h12} onValueChange={(v) => v && updateTime(v, minute, period)}>
+                            <SelectTrigger className="w-full">
+                              <SelectValue>{h12}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map((h) => (
+                                <SelectItem key={h} value={h}>
+                                  {h}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <Select value={minute} onValueChange={(v) => v && updateTime(h12, v, period)}>
+                            <SelectTrigger className="w-full">
+                              <SelectValue>{minute}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0')).map((m) => (
+                                <SelectItem key={m} value={m}>
+                                  {m}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <Select value={period} onValueChange={(v) => v && updateTime(h12, minute, v)}>
+                            <SelectTrigger className="w-full">
+                              <SelectValue>{period}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="AM">AM</SelectItem>
+                              <SelectItem value="PM">PM</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="space-y-1.5">
