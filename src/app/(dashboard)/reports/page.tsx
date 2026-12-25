@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
+  Activity,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -16,6 +17,7 @@ import {
   X,
   AlertCircle,
 } from 'lucide-react';
+import MonitoringPage from '@/app/(dashboard)/monitoring/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -55,6 +57,7 @@ interface ReportSettings {
 }
 
 export default function ReportsPage() {
+  const [activeTab, setActiveTab] = useState<'reports' | 'monitoring'>('reports');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
@@ -208,34 +211,64 @@ export default function ReportsPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-foreground text-2xl font-semibold tracking-tight">
-              MD Daily Dispatch Control Report
-            </h1>
-            <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-[11px] font-medium">
-              Live CRM
-            </span>
-          </div>
+          <h1 className="text-foreground text-2xl font-semibold tracking-tight">
+            {activeTab === 'reports' ? 'Reports' : 'Monitoring'}
+          </h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            5-page VRMSTRUCTURES Executive Dispatch PDF powered by live Businz CRM BOMs, scheduled daily in IST.
+            {activeTab === 'reports'
+              ? 'MD Daily Dispatch Control PDF powered by live Businz CRM BOMs, scheduled daily in IST.'
+              : 'Live AI control modes, active human takeovers, and WhatsApp account status.'}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={handleDownloadPdf}>
-            <Download className="mr-2 h-4 w-4" />
-            Download PDF
-          </Button>
-          <Button onClick={handleSendNow} disabled={sending || loading}>
-            {sending ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="mr-2 h-4 w-4" />
-            )}
-            Send Now on WhatsApp
-          </Button>
-        </div>
+        {activeTab === 'reports' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={handleDownloadPdf}>
+              <Download className="mr-2 h-4 w-4" />
+              Download PDF
+            </Button>
+            <Button onClick={handleSendNow} disabled={sending || loading}>
+              {sending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="mr-2 h-4 w-4" />
+              )}
+              Send Now on WhatsApp
+            </Button>
+          </div>
+        )}
       </div>
 
+      {/* Pill filter */}
+      <div className="bg-muted/60 border-border inline-flex h-auto gap-1 rounded-xl border p-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab('reports')}
+          className={`inline-flex items-center rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${
+            activeTab === 'reports'
+              ? 'bg-background text-foreground shadow-xs'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <FileText className="mr-1.5 h-3.5 w-3.5" />
+          Reports
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('monitoring')}
+          className={`inline-flex items-center rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${
+            activeTab === 'monitoring'
+              ? 'bg-background text-foreground shadow-xs'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <Activity className="mr-1.5 h-3.5 w-3.5" />
+          Monitoring
+        </button>
+      </div>
+
+      {activeTab === 'monitoring' ? (
+        <MonitoringPage />
+      ) : (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
@@ -473,6 +506,7 @@ export default function ReportsPage() {
           </Card>
         </div>
       </div>
+      )}
     </div>
   );
 }
