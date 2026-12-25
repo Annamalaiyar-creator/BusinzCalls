@@ -20,7 +20,8 @@ export async function GET(
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="${artifact.filename}"`,
-      'Cache-Control': 'public, max-age=3600',
+      'Cache-Control': 'private, no-store, max-age=0',
+      'X-Robots-Tag': 'noindex, nofollow',
     },
   });
 }

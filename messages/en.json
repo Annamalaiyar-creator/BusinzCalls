@@ -1640,7 +1640,9 @@
         "fields": "Contact tags and custom fields",
         "deals": "Currency for deals and reports",
         "members": "Invite people and set their roles",
-        "api": "Access for your own integrations"
+        "api": "Access for your own integrations",
+        "integrations": "Connect CRMs, webhooks and external tools",
+        "subscription": "Plan limits, usage and billing status"
       }
     },
     "members": {

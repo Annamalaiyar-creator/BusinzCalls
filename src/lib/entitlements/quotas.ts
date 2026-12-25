@@ -273,7 +273,7 @@ export async function getResourceUsageSnapshot(
         WHERE account_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now())::text AS invitations_pending,
        (SELECT count(*) FROM public.workspace_employees WHERE account_id = $1 AND role = 'admin')::text AS admins_active,
        (SELECT count(*) FROM public.workspace_employees WHERE account_id = $1 AND role = 'manager')::text AS managers_active,
-       (SELECT count(*) FROM public.whatsapp_config WHERE account_id = $1 AND status = 'connected')::text AS whatsapp_accounts,
+       (SELECT count(*) FROM public.whatsapp_config WHERE account_id = $1 AND (status = 'connected' OR COALESCE(is_active, false) = true))::text AS whatsapp_accounts,
        (SELECT count(*) FROM public.ai_agents WHERE account_id = $1 AND is_active = true)::text AS ai_agents,
        (SELECT count(*) FROM public.integrations WHERE account_id = $1)::text AS crm_integrations,
        (SELECT count(*) FROM public.integrations WHERE account_id = $1 AND connection_method IN ('mcp', 'mcp_server'))::text AS mcp_connections,

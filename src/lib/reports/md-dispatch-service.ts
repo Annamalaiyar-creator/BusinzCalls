@@ -127,6 +127,50 @@ export async function getMdDispatchSettings(
       lastError: null,
     };
   }
+  let lastStatus = row.last_status;
+  let lastError = row.last_error;
+
+  // Reconcile with real Meta webhook delivery statuses so Reports never shows
+  // "SENT" when WhatsApp later rejected a recipient (e.g. error 131047).
+  if (row.last_sent_at) {
+    try {
+      const msgRes = await runServiceQuery<{
+        status: string;
+        error_code: string | null;
+        error_title: string | null;
+      }>(
+        'worker',
+        `SELECT status, error_code::text, error_title
+         FROM public.messages
+         WHERE account_id = $1
+           AND content_type IN ('document', 'template')
+           AND media_url LIKE '%/api/reports/md-dispatch/public/%'
+           AND created_at >= ($2::timestamptz - interval '2 minutes')
+         ORDER BY created_at DESC
+         LIMIT 20`,
+        [accountId, row.last_sent_at]
+      );
+      if (msgRes.rows.length > 0) {
+        const failed = msgRes.rows.filter((m) => m.status === 'failed');
+        const delivered = msgRes.rows.filter(
+          (m) => m.status === 'delivered' || m.status === 'read'
+        );
+        if (failed.length > 0) {
+          lastStatus = delivered.length > 0 ? 'partial' : 'failed';
+          const sampleErr = failed[0].error_code
+            ? `${failed[0].error_code}${failed[0].error_title ? ` (${failed[0].error_title})` : ''}`
+            : failed[0].error_title || 'Delivery failed';
+          lastError = `${delivered.length} delivered, ${failed.length} failed — ${sampleErr}`;
+        } else if (delivered.length > 0) {
+          lastStatus = 'delivered';
+          lastError = null;
+        }
+      }
+    } catch {
+      // Keep stored status if message reconciliation query is unavailable
+    }
+  }
+
   return {
     accountId: row.account_id,
     enabled: row.enabled,
@@ -136,8 +180,8 @@ export async function getMdDispatchSettings(
     crmEndpointPath: row.crm_endpoint_path || DEFAULT_CRM_ENDPOINT,
     lastSentDateIst: row.last_sent_date_ist,
     lastSentAt: row.last_sent_at,
-    lastStatus: row.last_status,
-    lastError: row.last_error,
+    lastStatus,
+    lastError,
   };
 }
 
@@ -250,10 +294,15 @@ export async function storeMdDispatchArtifact(
 ): Promise<string> {
   await ensureMdDispatchSchema();
   const token = randomBytes(24).toString('hex');
+  // Lazily purge expired PDF links and expire new links after 24 hours.
+  await runServiceQuery(
+    'worker',
+    `DELETE FROM public.md_dispatch_report_artifacts WHERE expires_at <= now()`
+  ).catch(() => {});
   await runServiceQuery(
     'worker',
     `INSERT INTO public.md_dispatch_report_artifacts (token, account_id, filename, pdf_bytes, expires_at)
-     VALUES ($1, $2, $3, $4, now() + interval '7 days')`,
+     VALUES ($1, $2, $3, $4, now() + interval '24 hours')`,
     [token, accountId, filename, pdfBytes]
   );
   return token;
