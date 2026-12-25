@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   Smartphone,
   Sparkles,
+  Trash2,
   Unplug,
   Users,
   Zap,
@@ -462,6 +463,25 @@ export function WhatsAppAccountsManager() {
     await load();
   };
 
+  const handleDelete = async (item: WhatsAppAccountItem) => {
+    const label = item.display_phone_number || item.display_name || item.phone_number_id;
+    const confirmed = window.confirm(
+      `Delete WhatsApp connection "${label}" from BusinzCalls?\n\nExisting chats are kept safely, and you can re-add this same number later anytime.`
+    );
+    if (!confirmed) return;
+
+    const res = await fetch(`/api/whatsapp/accounts/${item.id}?force=true`, {
+      method: 'DELETE',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast.error(json.error || 'Failed to delete WhatsApp connection');
+      return;
+    }
+    toast.success(`Deleted ${label}. You can re-add this number anytime.`);
+    await load();
+  };
+
   const launchOfficialOnboarding = async (
     mode: 'coexistence' | 'embedded_signup',
     reconnectConfigId?: string
@@ -845,6 +865,16 @@ export function WhatsAppAccountsManager() {
                             Enable
                           </Button>
                         )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                          onClick={() => handleDelete(acc)}
+                        >
+                          <Trash2 className="mr-1 h-3.5 w-3.5" />
+                          Delete
+                        </Button>
                       </>
                     )}
                   </div>

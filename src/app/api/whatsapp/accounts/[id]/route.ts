@@ -205,32 +205,49 @@ export async function POST(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await context.params;
     const { accountId, userId } = await requireRole('admin');
+    const force = new URL(request.url).searchParams.get('force') === 'true';
 
     const { rows: history } = await query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt FROM public.conversations
        WHERE account_id = $1 AND whatsapp_config_id = $2`,
       [accountId, id]
     );
-    if (Number(history[0]?.cnt ?? 0) > 0) {
+    if (Number(history[0]?.cnt ?? 0) > 0 && !force) {
       return NextResponse.json(
         {
           error:
-            'Cannot permanently delete a WhatsApp account with existing conversation history. Disable the connection instead.',
+            'This WhatsApp account has existing conversation history. Confirm force delete to remove the connection (chats will be kept unlinked).',
+          hasHistory: true,
         },
         { status: 409 }
       );
     }
 
-    await query(
-      `DELETE FROM public.whatsapp_config WHERE id = $1 AND account_id = $2`,
-      [id, accountId]
-    );
+    await withTenantTransaction({ accountId }, async (client) => {
+      if (force) {
+        await client.query(
+          `UPDATE public.conversations
+           SET whatsapp_config_id = NULL
+           WHERE account_id = $1 AND whatsapp_config_id = $2`,
+          [accountId, id]
+        );
+      }
+      await client.query(
+        `DELETE FROM public.whatsapp_account_assignments
+         WHERE account_id = $1 AND whatsapp_config_id = $2`,
+        [accountId, id]
+      );
+      await client.query(
+        `DELETE FROM public.whatsapp_config WHERE id = $1 AND account_id = $2`,
+        [id, accountId]
+      );
+    });
     await recordConnectionAudit({
       accountId,
       whatsappConfigId: id,
