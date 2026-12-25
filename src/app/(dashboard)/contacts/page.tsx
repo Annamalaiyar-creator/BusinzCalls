@@ -370,7 +370,7 @@ export default function ContactsPage() {
                 setPage(0);
               }}
               placeholder={t('searchPlaceholder')}
-              className="bg-card border-border text-foreground placeholder:text-muted-foreground pl-8"
+              className="bg-card border-border text-foreground placeholder:text-muted-foreground/50 pl-8"
             />
           </div>
 

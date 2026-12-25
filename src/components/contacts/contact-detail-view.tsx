@@ -600,7 +600,7 @@ export function ContactDetailView({
                       value={newNote}
                       onChange={(e) => setNewNote(e.target.value)}
                       placeholder={t('notesTab.placeholder')}
-                      className="bg-muted border-border text-foreground placeholder:text-muted-foreground min-h-[60px] resize-none text-sm"
+                      className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 min-h-[60px] resize-none text-sm"
                     />
                     <Button
                       onClick={addNote}
@@ -692,7 +692,7 @@ export function ContactDetailView({
                             placeholder={t('enterCustomField', {
                               name: field.field_name,
                             })}
-                            className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-sm"
+                            className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 h-8 text-sm"
                           />
                         </div>
                       ))}

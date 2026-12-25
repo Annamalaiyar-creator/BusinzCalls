@@ -357,7 +357,7 @@ export default function AdminPlansPage() {
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
                     disabled={modalMode === 'edit'}
-                    placeholder="pro_monthly"
+                    placeholder="Enter plan code"
                     required
                   />
                 </div>
@@ -367,7 +367,7 @@ export default function AdminPlansPage() {
                     id="planName"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Professional"
+                    placeholder="Enter plan name"
                     required
                   />
                 </div>

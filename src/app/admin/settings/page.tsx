@@ -196,7 +196,7 @@ export default function AdminSettingsPage() {
                   <Input
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    placeholder="123456"
+                    placeholder="Enter code"
                     maxLength={6}
                   />
                 </div>

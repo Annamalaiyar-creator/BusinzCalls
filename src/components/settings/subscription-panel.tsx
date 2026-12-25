@@ -348,7 +348,7 @@ export function SubscriptionPanel() {
                   id="requestedPlan"
                   value={requestedPlan}
                   onChange={(e) => setRequestedPlan(e.target.value)}
-                  placeholder="paid_monthly / paid_annual"
+                  placeholder="Enter plan code"
                 />
               </div>
               <div>
@@ -358,7 +358,7 @@ export function SubscriptionPanel() {
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Optional billing contact or payment details..."
+                  placeholder="Enter billing details"
                 />
               </div>
             </div>

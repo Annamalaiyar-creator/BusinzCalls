@@ -773,7 +773,7 @@ export function AiConfig() {
                 disabled={disabled}
               >
                 <SelectTrigger className="h-8 w-56 text-xs">
-                  <SelectValue placeholder="DeepSeek, Mistral, Custom API…">
+                  <SelectValue placeholder="Select provider">
                     {FEATURED_PROVIDER_IDS.includes(presetId)
                       ? 'DeepSeek, Mistral, Custom API…'
                       : (PROVIDER_PRESETS.find((p) => p.id === presetId)?.label ?? presetId)}
@@ -836,7 +836,7 @@ export function AiConfig() {
             <Input
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              placeholder="Or type any model ID (comma-separate for fallbacks)"
+              placeholder="Enter model ID"
               disabled={disabled}
               className="font-mono text-sm"
             />
@@ -860,7 +860,7 @@ export function AiConfig() {
                 <Input
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="https://api.example.com/v1"
+                  placeholder="Enter base URL"
                   disabled={disabled}
                   autoComplete="off"
                   className="font-mono text-sm"
@@ -903,7 +903,7 @@ export function AiConfig() {
                           setKeyEdited(true);
                         }
                       }}
-                      placeholder={presetId === 'groq' ? 'gsk_...' : 'sk-...'}
+                      placeholder="Enter API key"
                       disabled={disabled}
                       autoComplete="off"
                       className="pr-9 font-mono text-sm"
@@ -1074,7 +1074,7 @@ export function AiConfig() {
                 <Input
                   value={newTestNumber}
                   onChange={(e) => setNewTestNumber(e.target.value)}
-                  placeholder="+91 70929 96057"
+                  placeholder="Enter phone number"
                   disabled={disabled}
                   className="bg-background h-9 text-sm"
                 />
@@ -1259,9 +1259,7 @@ export function AiConfig() {
           <Textarea
             value={systemPrompt}
             onChange={(e) => setSystemPrompt(e.target.value)}
-            placeholder={
-              'Example:\nYou are the WhatsApp sales assistant for VRM Structures.\n- Be polite and concise.\n- Collect name, company, city, capacity and phone before a quote.\n- Never invent prices; use the CRM tools.'
-            }
+            placeholder="Enter instructions"
             rows={8}
             disabled={disabled}
             className="font-mono text-sm leading-relaxed"
@@ -1309,7 +1307,7 @@ export function AiConfig() {
                   setEmbeddingsKeyEdited(true);
                 }
               }}
-              placeholder="sk-... (OpenAI)"
+              placeholder="Enter API key"
               disabled={disabled}
               autoComplete="off"
               className="font-mono text-sm"

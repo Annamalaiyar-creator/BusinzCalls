@@ -149,7 +149,7 @@ export default function AdminLoginPage() {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@businz.com"
+                  placeholder="Enter email"
                   required
                 />
               </div>
@@ -219,7 +219,7 @@ export default function AdminLoginPage() {
                         id="mfa-enroll-code"
                         value={mfaCode}
                         onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="123456"
+                        placeholder="Enter code"
                         inputMode="numeric"
                         maxLength={6}
                         autoFocus
@@ -297,7 +297,7 @@ export default function AdminLoginPage() {
                   id="mfa-code"
                   value={mfaCode}
                   onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="123456"
+                  placeholder="Enter code"
                   inputMode="numeric"
                   maxLength={6}
                   autoFocus

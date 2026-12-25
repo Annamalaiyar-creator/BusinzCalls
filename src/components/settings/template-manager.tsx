@@ -742,7 +742,7 @@ export function TemplateManager() {
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 disabled={editingId !== null}
-                className="bg-muted border-border text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
+                className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-60"
               />
               <p className="text-muted-foreground text-[11px]">
                 {editingId ? t('nameFixed') : t('nameHint')}
@@ -788,13 +788,13 @@ export function TemplateManager() {
                 <Label className="text-muted-foreground">{t('language')}</Label>
                 <Input
                   list="template-language-codes"
-                  placeholder="en_US"
+                  placeholder="Enter language code"
                   value={form.language}
                   onChange={(e) =>
                     setForm({ ...form, language: e.target.value })
                   }
                   disabled={editingId !== null}
-                  className="bg-muted border-border text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
+                  className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <datalist id="template-language-codes">
                   {COMMON_LANGUAGE_CODES.map((code) => (
@@ -867,7 +867,7 @@ export function TemplateManager() {
                       setForm({ ...form, header_content: e.target.value })
                     }
                     maxLength={TEMPLATE_LIMITS.headerTextMaxLength}
-                    className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                    className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50"
                   />
                   {headerVarCount > 0 && (
                     <Input
@@ -878,7 +878,7 @@ export function TemplateManager() {
                       onChange={(e) =>
                         setForm({ ...form, header_sample: e.target.value })
                       }
-                      className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                      className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50"
                     />
                   )}
                 </div>
@@ -928,7 +928,7 @@ export function TemplateManager() {
                     onChange={(e) =>
                       setForm({ ...form, header_media_url: e.target.value })
                     }
-                    className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                    className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50"
                   />
                   {form.header_format === 'image' && form.header_media_url && (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -959,7 +959,7 @@ export function TemplateManager() {
                 }
                 rows={4}
                 maxLength={TEMPLATE_LIMITS.bodyMaxLength}
-                className="bg-muted border-border text-foreground placeholder:text-muted-foreground resize-none"
+                className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 resize-none"
               />
               <p className="text-muted-foreground text-[11px]">
                 {t.raw('bodyHint')}
@@ -986,7 +986,7 @@ export function TemplateManager() {
                           next[i] = e.target.value;
                           setForm({ ...form, body_samples: next });
                         }}
-                        className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                        className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50"
                       />
                     );
                   })}
@@ -1003,7 +1003,7 @@ export function TemplateManager() {
                   setForm({ ...form, footer_text: e.target.value })
                 }
                 maxLength={TEMPLATE_LIMITS.footerMaxLength}
-                className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50"
               />
             </div>
 
@@ -1083,7 +1083,7 @@ export function TemplateManager() {
                           onChange={(e) =>
                             updateButton(i, { text: e.target.value })
                           }
-                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 flex-1 text-xs"
+                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 h-8 flex-1 text-xs"
                         />
                         <Button
                           type="button"
@@ -1103,7 +1103,7 @@ export function TemplateManager() {
                             onChange={(e) =>
                               updateButton(i, { url: e.target.value })
                             }
-                            className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-xs"
+                            className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 h-8 text-xs"
                           />
                           {extractVariableIndices(btn.url).length > 0 && (
                             <Input
@@ -1112,7 +1112,7 @@ export function TemplateManager() {
                               onChange={(e) =>
                                 updateButton(i, { example: e.target.value })
                               }
-                              className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-xs"
+                              className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 h-8 text-xs"
                             />
                           )}
                         </div>
@@ -1124,7 +1124,7 @@ export function TemplateManager() {
                           onChange={(e) =>
                             updateButton(i, { phone_number: e.target.value })
                           }
-                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-xs"
+                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 h-8 text-xs"
                         />
                       )}
                       {btn.type === 'COPY_CODE' && (
@@ -1134,7 +1134,7 @@ export function TemplateManager() {
                           onChange={(e) =>
                             updateButton(i, { example: e.target.value })
                           }
-                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-xs"
+                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50 h-8 text-xs"
                         />
                       )}
                     </div>

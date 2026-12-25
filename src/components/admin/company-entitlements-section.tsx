@@ -267,7 +267,7 @@ export function CompanyEntitlementsSection({ companyId }: { companyId: string })
 
           <div className="sm:col-span-2">
             <Input
-              placeholder="Administrative reason (required for plan assignment or override changes)..."
+              placeholder="Enter reason"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />

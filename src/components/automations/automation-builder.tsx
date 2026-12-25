@@ -816,8 +816,8 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
         <input
           value={state.name}
           onChange={(e) => patchTop('name', e.target.value)}
-          placeholder={t('untitled')}
-          className="text-foreground placeholder:text-muted-foreground focus:bg-muted min-w-0 flex-1 rounded-md bg-transparent px-2 py-1 text-sm font-semibold focus:outline-none sm:text-[15px]"
+          placeholder="Enter automation name"
+          className="text-foreground placeholder:text-muted-foreground/50 focus:bg-muted min-w-0 flex-1 rounded-md bg-transparent px-2 py-1 text-sm font-semibold focus:outline-none sm:text-[15px]"
         />
         <span
           className={cn(

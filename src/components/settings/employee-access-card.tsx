@@ -359,7 +359,7 @@ export function EmployeeAccessCard() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, email, ID..."
+              placeholder="Search"
               className="h-8 pl-8 text-xs"
             />
           </div>
@@ -530,22 +530,22 @@ export function EmployeeAccessCard() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>Full Name</Label>
-                <Input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Sales Rep Name" />
+                <Input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Enter name" />
               </div>
               <div className="space-y-1.5">
                 <Label>Email</Label>
-                <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" />
+                <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Enter email" />
               </div>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>Employee ID</Label>
-                <Input value={employeeCode} onChange={(e) => setEmployeeCode(e.target.value)} placeholder="EMP-001" />
+                <Input value={employeeCode} onChange={(e) => setEmployeeCode(e.target.value)} placeholder="Enter employee ID" />
               </div>
               <div className="space-y-1.5">
                 <Label>Mobile Number</Label>
-                <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98..." />
+                <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Enter phone number" />
               </div>
             </div>
 
@@ -680,7 +680,7 @@ export function EmployeeAccessCard() {
           <form onSubmit={handleCreateTeam} className="space-y-4">
             <div className="space-y-1.5">
               <Label>Team Name</Label>
-              <Input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Enterprise Sales" required />
+              <Input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="Enter name" required />
             </div>
             <div className="space-y-1.5">
               <Label>Team Manager</Label>

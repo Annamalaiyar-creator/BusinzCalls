@@ -317,7 +317,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                   <Input
                     value={mfaCode}
                     onChange={(e) => setMfaCode(e.target.value)}
-                    placeholder="123456"
+                    placeholder="Enter code"
                     maxLength={6}
                     autoFocus
                   />
@@ -325,7 +325,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                   <Input
                     value={recoveryInput}
                     onChange={(e) => setRecoveryInput(e.target.value)}
-                    placeholder="XXXX-XXXX"
+                    placeholder="Enter recovery code"
                     autoFocus
                   />
                 )}

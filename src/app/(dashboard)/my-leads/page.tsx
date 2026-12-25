@@ -69,7 +69,7 @@ export default function MyLeadsPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, phone, lead..."
+            placeholder="Search"
             className="pl-9"
           />
         </div>

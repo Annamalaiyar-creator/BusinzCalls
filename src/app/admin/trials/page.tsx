@@ -221,7 +221,7 @@ export default function AdminTrialsPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search company or owner..."
+            placeholder="Search"
             className="pl-8"
           />
         </div>
@@ -409,7 +409,7 @@ export default function AdminTrialsPage() {
                   rows={2}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Recorded in platform audit log..."
+                  placeholder="Enter reason"
                   required
                 />
               </div>

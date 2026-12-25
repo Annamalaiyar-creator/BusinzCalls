@@ -350,7 +350,7 @@ export function DealForm({
                     type="number"
                     value={value}
                     onChange={(e) => setValue(e.target.value)}
-                    placeholder="0"
+                    placeholder="Enter value"
                     className="border-border bg-muted text-foreground pl-7"
                   />
                 </div>

@@ -109,7 +109,7 @@ export function CommandMenu() {
                 setSelected(0);
               }}
               onKeyDown={onInputKey}
-              className="placeholder:text-muted-foreground h-12 flex-1 bg-transparent text-base outline-none sm:text-sm"
+              className="placeholder:text-muted-foreground/50 h-12 flex-1 bg-transparent text-base outline-none sm:text-sm"
             />
           </div>
           <ul

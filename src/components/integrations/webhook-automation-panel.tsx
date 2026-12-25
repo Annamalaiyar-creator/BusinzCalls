@@ -116,7 +116,7 @@ export function WebhookAutomationPanel({
         <div className="grid gap-2.5 sm:grid-cols-2">
           <input
             type="text"
-            placeholder="Rule name (e.g. Send Approved Quotation PDF)"
+            placeholder="Enter rule name"
             className="border-border bg-background rounded-md border px-2.5 py-1.5 text-xs"
             value={name}
             onChange={(e) => setName(e.target.value)}

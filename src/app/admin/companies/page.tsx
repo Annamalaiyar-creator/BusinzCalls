@@ -243,7 +243,7 @@ export default function AdminCompaniesPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search company, ID, or owner..."
+            placeholder="Search"
             className="pl-9"
           />
         </div>

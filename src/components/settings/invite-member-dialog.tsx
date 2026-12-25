@@ -327,7 +327,7 @@ export function InviteMemberDialog({
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                   maxLength={MAX_LABEL_LEN}
-                  className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                  className="bg-muted border-border text-foreground placeholder:text-muted-foreground/50"
                 />
                 <p className="text-muted-foreground text-xs">
                   {t('labelHint')}

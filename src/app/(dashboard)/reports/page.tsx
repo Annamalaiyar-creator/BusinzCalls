@@ -310,7 +310,7 @@ export default function ReportsPage() {
                       }}
                     >
                       <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Select from Contacts..." />
+                        <SelectValue placeholder="Select contact" />
                       </SelectTrigger>
                       <SelectContent>
                         {contacts.length === 0 ? (
@@ -331,7 +331,7 @@ export default function ReportsPage() {
                       <Input
                         value={customPhone}
                         onChange={(e) => setCustomPhone(e.target.value)}
-                        placeholder="Or type +919876543210"
+                        placeholder="Enter phone number"
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
@@ -399,7 +399,7 @@ export default function ReportsPage() {
                       <Input
                         value={crmEndpointPath}
                         onChange={(e) => setCrmEndpointPath(e.target.value)}
-                        placeholder="/api/external/v1/dispatch/daily-report"
+                        placeholder="Enter endpoint path"
                       />
                     </div>
                   )}

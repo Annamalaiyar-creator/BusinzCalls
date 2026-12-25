@@ -935,7 +935,7 @@ export function WhatsAppConfig() {
                   placeholder={t('phoneNumberIdPlaceholder')}
                   value={phoneNumberId}
                   onChange={(e) => setPhoneNumberId(e.target.value)}
-                  className="text-foreground placeholder:text-muted-foreground"
+                  className="text-foreground placeholder:text-muted-foreground/50"
                 />
               </div>
 
@@ -945,7 +945,7 @@ export function WhatsAppConfig() {
                   placeholder={t('wabaIdPlaceholder')}
                   value={wabaId}
                   onChange={(e) => setWabaId(e.target.value)}
-                  className="text-foreground placeholder:text-muted-foreground"
+                  className="text-foreground placeholder:text-muted-foreground/50"
                 />
               </div>
 
@@ -979,7 +979,7 @@ export function WhatsAppConfig() {
                         setTokenEdited(false);
                       }
                     }}
-                    className="text-foreground placeholder:text-muted-foreground pr-10"
+                    className="text-foreground placeholder:text-muted-foreground/50 pr-10"
                   />
                   <button
                     type="button"
@@ -1032,7 +1032,7 @@ export function WhatsAppConfig() {
                         setVerifyEdited(false);
                       }
                     }}
-                    className="text-foreground placeholder:text-muted-foreground pr-10"
+                    className="text-foreground placeholder:text-muted-foreground/50 pr-10"
                   />
                   <button
                     type="button"

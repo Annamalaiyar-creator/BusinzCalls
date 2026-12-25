@@ -621,7 +621,7 @@ export default function IntegrationsPage() {
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Businz CRM Production"
+                placeholder="Enter integration name"
               />
             </div>
             <div className="space-y-1.5">
@@ -631,7 +631,7 @@ export default function IntegrationsPage() {
               <Input
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.yourcrm.com"
+                placeholder="Enter base URL"
               />
             </div>
           </div>
@@ -710,7 +710,7 @@ export default function IntegrationsPage() {
                     <Input
                       value={customHeaderName}
                       onChange={(e) => setCustomHeaderName(e.target.value)}
-                      placeholder="X-Custom-Token"
+                      placeholder="Enter header name"
                     />
                   </div>
                   <div className="space-y-1">
@@ -731,7 +731,7 @@ export default function IntegrationsPage() {
                     type="password"
                     value={credValue}
                     onChange={(e) => setCredValue(e.target.value)}
-                    placeholder="Paste API key or token..."
+                    placeholder="Enter API key"
                   />
                 </div>
               )}
@@ -864,7 +864,7 @@ export default function IntegrationsPage() {
                 <Input
                   value={newToolName}
                   onChange={(e) => setNewToolName(e.target.value)}
-                  placeholder="tool_name (e.g. search_customer)"
+                  placeholder="Enter tool name"
                 />
                 <select
                   value={newToolMethod}
@@ -879,18 +879,18 @@ export default function IntegrationsPage() {
               <Input
                 value={newToolPath}
                 onChange={(e) => setNewToolPath(e.target.value)}
-                placeholder="/api/customers/search"
+                placeholder="Enter endpoint path"
               />
               <Input
                 value={newToolDesc}
                 onChange={(e) => setNewToolDesc(e.target.value)}
-                placeholder="Description for AI agent..."
+                placeholder="Enter description"
               />
               <div className="grid grid-cols-2 gap-2">
                 <Input
                   value={newToolReq}
                   onChange={(e) => setNewToolReq(e.target.value)}
-                  placeholder="Required fields: query, id"
+                  placeholder="Enter required fields"
                 />
                 <select
                   value={newToolRisk}

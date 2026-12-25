@@ -295,7 +295,7 @@ function SendButtonsForm({
                       reply_id: slugify(e.target.value, `btn_${i + 1}`),
                     })
                   }
-                  placeholder="reply_id"
+                  placeholder="Enter reply ID"
                   className="bg-muted font-mono text-xs"
                 />
               )}
@@ -511,7 +511,7 @@ function SendListForm({
                         reply_id: slugify(e.target.value, `row_${rIdx + 1}`),
                       })
                     }
-                    placeholder="reply_id"
+                    placeholder="Enter reply ID"
                     className="bg-muted font-mono text-xs"
                   />
                 )}

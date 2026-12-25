@@ -971,7 +971,7 @@ export function WhatsAppAccountsManager() {
               <Input
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="e.g. Sales Line 2"
+                placeholder="Enter name"
                 required
               />
             </div>
@@ -980,7 +980,7 @@ export function WhatsAppAccountsManager() {
               <Input
                 value={phoneNumberId}
                 onChange={(e) => setPhoneNumberId(e.target.value)}
-                placeholder="e.g. 102938475610293"
+                placeholder="Enter ID"
                 required
               />
             </div>
@@ -989,7 +989,7 @@ export function WhatsAppAccountsManager() {
               <Input
                 value={wabaId}
                 onChange={(e) => setWabaId(e.target.value)}
-                placeholder="WhatsApp Business Account ID"
+                placeholder="Enter WABA ID"
               />
             </div>
             <div className="space-y-1">
@@ -998,7 +998,7 @@ export function WhatsAppAccountsManager() {
                 type="password"
                 value={accessToken}
                 onChange={(e) => setAccessToken(e.target.value)}
-                placeholder="EAA..."
+                placeholder="Enter access token"
                 autoComplete="off"
                 required
               />
@@ -1188,7 +1188,7 @@ export function WhatsAppAccountsManager() {
               <Input
                 value={bspDisplayName}
                 onChange={(e) => setBspDisplayName(e.target.value)}
-                placeholder="e.g. Support Line"
+                placeholder="Enter name"
                 required
               />
             </div>
@@ -1201,7 +1201,7 @@ export function WhatsAppAccountsManager() {
               <Input
                 value={bspPhoneId}
                 onChange={(e) => setBspPhoneId(e.target.value)}
-                placeholder={bspOpen === 'bsp_twilio' ? '+14155238886' : '+919876543210'}
+                placeholder="Enter phone number"
                 required
               />
             </div>
@@ -1211,7 +1211,7 @@ export function WhatsAppAccountsManager() {
                 <Input
                   value={bspAccountSid}
                   onChange={(e) => setBspAccountSid(e.target.value)}
-                  placeholder="AC..."
+                  placeholder="Enter Account SID"
                   required
                 />
               </div>

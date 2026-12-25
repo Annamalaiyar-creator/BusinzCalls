@@ -566,7 +566,7 @@ export default function AdminCompanyDetailPage() {
                     <Input
                       value={pendingOwnerReason}
                       onChange={(e) => setPendingOwnerReason(e.target.value)}
-                      placeholder="Reason for updating pending owner..."
+                      placeholder="Enter reason"
                       required
                     />
                   </div>
@@ -630,7 +630,7 @@ export default function AdminCompanyDetailPage() {
                 <Input
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Enter reason for audit log..."
+                  placeholder="Enter reason"
                   className="rounded-xl"
                 />
               </div>

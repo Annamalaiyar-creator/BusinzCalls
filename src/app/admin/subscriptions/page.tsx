@@ -284,7 +284,7 @@ export default function AdminSubscriptionsPage() {
                     step="0.01"
                     value={amountReceived}
                     onChange={(e) => setAmountReceived(e.target.value)}
-                    placeholder="4999"
+                    placeholder="Enter amount"
                   />
                 </div>
                 <div>
@@ -313,7 +313,7 @@ export default function AdminSubscriptionsPage() {
                     id="subRef"
                     value={subscriptionReference}
                     onChange={(e) => setSubscriptionReference(e.target.value)}
-                    placeholder="SUB-2026-001"
+                    placeholder="Enter subscription ID"
                   />
                 </div>
                 <div>
@@ -322,7 +322,7 @@ export default function AdminSubscriptionsPage() {
                     id="payRef"
                     value={paymentReference}
                     onChange={(e) => setPaymentReference(e.target.value)}
-                    placeholder="UTR / Invoice #"
+                    placeholder="Enter reference number"
                   />
                 </div>
               </div>
@@ -356,7 +356,7 @@ export default function AdminSubscriptionsPage() {
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Offline invoice / UPI transfer / renewal approval..."
+                  placeholder="Enter notes"
                   required
                 />
               </div>

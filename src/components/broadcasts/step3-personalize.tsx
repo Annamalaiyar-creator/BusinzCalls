@@ -270,7 +270,7 @@ export function Step3Personalize({
             value={headerMediaUrl}
             onChange={(e) => onHeaderMediaUrlChange(e.target.value)}
             placeholder={t('personalize.imageUrlPlaceholder')}
-            className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
+            className="border-border bg-muted text-foreground placeholder:text-muted-foreground/50"
           />
           <p className="text-muted-foreground mt-1.5 text-xs">
             {t('personalize.headerImageDesc')}
@@ -362,7 +362,7 @@ export function Step3Personalize({
                           updateVariable(key, { value: e.target.value })
                         }
                         placeholder={t('personalize.enterValue')}
-                        className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
+                        className="border-border bg-muted text-foreground placeholder:text-muted-foreground/50"
                       />
                     ) : mapping.type === 'field' ? (
                       <Select

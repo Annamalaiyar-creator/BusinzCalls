@@ -624,7 +624,7 @@ export function MultiAgentManager() {
                       <Input
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Sales Assistant"
+                        placeholder="Enter agent name"
                       />
                     </div>
                     <div className="space-y-1.5">
@@ -632,7 +632,7 @@ export function MultiAgentManager() {
                       <Input
                         value={department}
                         onChange={(e) => setDepartment(e.target.value)}
-                        placeholder="Sales / Support"
+                        placeholder="Enter department"
                       />
                     </div>
                   </div>
@@ -641,7 +641,7 @@ export function MultiAgentManager() {
                     <Input
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Handles product inquiries and quotations"
+                      placeholder="Enter description"
                     />
                   </div>
                   <div className="border-border/80 bg-card-2/50 divide-border/70 divide-y rounded-lg border">
@@ -698,7 +698,7 @@ export function MultiAgentManager() {
                       <Input
                         value={model}
                         onChange={(e) => setModel(e.target.value)}
-                        placeholder="e.g. openai/gpt-oss-20b or llama3.2"
+                        placeholder="Enter model"
                       />
                       {(presetId === 'groq' || presetId === 'ollama') && (
                         <div className="flex flex-wrap gap-1 pt-1">
@@ -726,7 +726,7 @@ export function MultiAgentManager() {
                       <Input
                         value={baseUrl}
                         onChange={(e) => setBaseUrl(e.target.value)}
-                        placeholder="https://api.example.com/v1"
+                        placeholder="Enter base URL"
                       />
                     </div>
                   )}
@@ -742,7 +742,7 @@ export function MultiAgentManager() {
                       type="password"
                       value={apiKey}
                       onChange={(e) => setApiKey(e.target.value)}
-                      placeholder="sk-..."
+                      placeholder="Enter API key"
                       autoComplete="off"
                       className="bg-background"
                     />
@@ -804,7 +804,7 @@ export function MultiAgentManager() {
                     <Input
                       value={language}
                       onChange={(e) => setLanguage(e.target.value)}
-                      placeholder="auto, English, Tamil"
+                      placeholder="Enter language"
                     />
                   </div>
                   <div className="space-y-1">
@@ -813,7 +813,7 @@ export function MultiAgentManager() {
                       rows={6}
                       value={systemPrompt}
                       onChange={(e) => setSystemPrompt(e.target.value)}
-                      placeholder="Describe tone, company rules, and when to hand off..."
+                      placeholder="Enter instructions"
                     />
                   </div>
                 </>
@@ -910,7 +910,7 @@ export function MultiAgentManager() {
                     <Input
                       value={assignedDept}
                       onChange={(e) => setAssignedDept(e.target.value)}
-                      placeholder="e.g. sales"
+                      placeholder="Enter department"
                     />
                   </div>
                 </div>
@@ -949,7 +949,7 @@ export function MultiAgentManager() {
                       <Input
                         value={testNumbersRaw}
                         onChange={(e) => setTestNumbersRaw(e.target.value)}
-                        placeholder="+919876543210"
+                        placeholder="Enter phone number"
                       />
                     </div>
                   )}
@@ -1044,7 +1044,7 @@ export function MultiAgentManager() {
                         <Input
                           value={testMsg}
                           onChange={(e) => setTestMsg(e.target.value)}
-                          placeholder="Enter a sample customer message..."
+                          placeholder="Enter a message"
                         />
                         <Button type="button" disabled={testing} onClick={handleRunTest}>
                           {testing && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
