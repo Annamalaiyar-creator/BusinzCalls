@@ -8,6 +8,12 @@ import { loadConversationSalesContext } from './sales-context';
 import { processLeadAutomationForConversation } from '@/lib/leads/automation-service';
 import { buildSystemPrompt } from './defaults';
 import { buildHandoffSummary } from './handoff';
+import {
+  applyAiAutoAssignment,
+  buildAutoAssignSystemAddon,
+  listAssignableSalespeople,
+  parseAssignDirective,
+} from './auto-assign';
 import { logAiUsage } from './usage';
 import type { AiUsage } from './types';
 import { latestUserMessage } from './query';
@@ -606,12 +612,20 @@ export async function dispatchInboundToAiReply(
       resolvedAgent ? { agentId: resolvedAgent.id } : undefined
     );
 
-    const systemPrompt = buildSystemPrompt({
+    const assignableTeam = conv.assigned_agent_id
+      ? []
+      : await listAssignableSalespeople(accountId);
+    const assignAddon = buildAutoAssignSystemAddon(assignableTeam);
+
+    const baseSystemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',
       knowledge,
       language: resolvedAgent?.language ?? null,
     });
+    const systemPrompt = assignAddon
+      ? `${baseSystemPrompt}\n\n${assignAddon}`
+      : baseSystemPrompt;
 
     const usageIdemKey = inboundMessageId
       ? `ai_req:${inboundMessageId}`
@@ -659,9 +673,18 @@ export async function dispatchInboundToAiReply(
             systemPrompt,
             messages,
           });
-      text = generated.text;
+      const parsedAssign = parseAssignDirective(generated.text);
+      text = parsedAssign.cleanText;
       handoff = generated.handoff;
       usage = generated.usage;
+      if (parsedAssign.assignTarget && assignableTeam.length > 0 && !conv.assigned_agent_id) {
+        void applyAiAutoAssignment({
+          accountId,
+          conversationId,
+          target: parsedAssign.assignTarget,
+          team: assignableTeam,
+        }).catch(() => {});
+      }
       await reconcileMeteredUsage({
         accountId,
         idempotencyKey: usageIdemKey,
