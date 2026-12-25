@@ -715,26 +715,29 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
         const customerText = String(row.customer ?? '');
         const reasonText = String(row.statusReason ?? '');
         const ownerText = String(row.owner ?? '');
-        const custH = doc.heightOfString(customerText, { width: cols[1].w, lineGap: 1 });
-        const reasonH = doc.heightOfString(reasonText, { width: cols[6].w, lineGap: 1 });
-        const ownerH = doc.heightOfString(ownerText, { width: cols[7].w, lineGap: 1 });
-        const rowH = Math.max(17, Math.ceil(Math.max(custH, reasonH, ownerH)) + 7);
+        const custW = cols[1].w - 8;
+        const reasonW = cols[6].w - 6;
+        const ownerW = cols[7].w - 6;
+        const custH = doc.heightOfString(customerText, { width: custW, lineGap: 0.5 });
+        const reasonH = doc.heightOfString(reasonText, { width: reasonW, lineGap: 0.5 });
+        const ownerH = doc.heightOfString(ownerText, { width: ownerW, lineGap: 0.5 });
+        const rowH = Math.max(16, Math.ceil(Math.max(custH, reasonH, ownerH)) + 5);
 
         if (erY + rowH > maxY) {
           erY = startExceptionsPage(true);
           drawGroupBanner(grp);
         }
 
-        const textY = erY + 4;
-        doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(7).text(fitText(doc, row.bom, cols[0].w), cols[0].x, textY, { lineBreak: false });
-        doc.fillColor(C.textDark).font('Helvetica').fontSize(7).text(customerText, cols[1].x, textY, { width: cols[1].w, lineGap: 1 });
-        doc.text(fitText(doc, row.placed, cols[2].w), cols[2].x, textY, { lineBreak: false });
-        doc.text(fitText(doc, row.promise, cols[3].w), cols[3].x, textY, { lineBreak: false });
+        const textY = erY + 3.5;
+        doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(7).text(fitText(doc, row.bom, cols[0].w - 4), cols[0].x, textY, { lineBreak: false });
+        doc.fillColor(C.textDark).font('Helvetica').fontSize(7).text(customerText, cols[1].x, textY, { width: custW, lineGap: 0.5 });
+        doc.text(fitText(doc, row.placed, cols[2].w - 4), cols[2].x, textY, { lineBreak: false });
+        doc.text(fitText(doc, row.promise, cols[3].w - 4), cols[3].x, textY, { lineBreak: false });
         doc.fillColor(row.days >= 7 ? C.red : C.textDark).font('Helvetica-Bold').text(String(row.days), cols[4].x, textY, { lineBreak: false });
-        doc.fillColor(C.textDark).font('Helvetica').text(fitText(doc, row.rsL, cols[5].w), cols[5].x, textY, { lineBreak: false });
-        doc.text(reasonText, cols[6].x, textY, { width: cols[6].w, lineGap: 1 });
-        doc.text(ownerText, cols[7].x, textY, { width: cols[7].w, lineGap: 1 });
-        doc.text(fitText(doc, row.revised, cols[8].w), cols[8].x, textY, { lineBreak: false });
+        doc.fillColor(C.textDark).font('Helvetica').text(fitText(doc, row.rsL, cols[5].w - 4), cols[5].x, textY, { lineBreak: false });
+        doc.text(reasonText, cols[6].x, textY, { width: reasonW, lineGap: 0.5 });
+        doc.text(ownerText, cols[7].x, textY, { width: ownerW, lineGap: 0.5 });
+        doc.text(fitText(doc, row.revised, cols[8].w - 4), cols[8].x, textY, { lineBreak: false });
         doc.fillColor(row.fails > 0 ? C.red : C.textMuted).font(row.fails > 0 ? 'Helvetica-Bold' : 'Helvetica').text(String(row.fails), cols[9].x, textY, { lineBreak: false });
         if (row.md) {
           doc.roundedRect(cols[10].x, erY + 2.5, 42, 12, 3).fill(C.navy);
