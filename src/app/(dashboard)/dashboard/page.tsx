@@ -691,45 +691,80 @@ function DashboardPageInner() {
               </div>
             </div>
 
-            {/* BOTTOM-RIGHT: Pipeline Composition (pastel striped bars + latest alert) */}
+            {/* BOTTOM-RIGHT: Workspace Breakdown (distinct operational bars + latest alert) */}
             <div className="border-border/80 bg-card flex flex-col justify-between rounded-2xl border p-5 shadow-2xs">
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h2 className="text-foreground text-[15px] font-semibold">
-                      Pipeline Composition
+                      Workspace Breakdown
                     </h2>
                     <p className="text-muted-foreground mt-0.5 text-xs">
-                      Breakdown of deal value across stages
+                      Conversations, AI activity, and team load
                     </p>
                   </div>
                   <Link
-                    href="/pipelines"
+                    href="/reports"
                     className="text-foreground/80 hover:text-foreground inline-flex items-center gap-0.5 text-xs font-medium"
                   >
-                    View all
+                    View reports
                     <ChevronRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
 
                 <div className="mt-5 space-y-3.5">
-                  {stages.length === 0 ? (
-                    <p className="text-muted-foreground py-8 text-center text-xs">
-                      Add deals in Pipelines to see composition.
-                    </p>
-                  ) : (
-                    stages.slice(0, 6).map((st, idx) => {
-                      const pct =
-                        totalPipelineValue > 0
-                          ? Math.round((Number(st.totalValue || 0) / totalPipelineValue) * 100)
-                          : 0;
-                      const barColor = STAGE_BAR_COLORS[idx % STAGE_BAR_COLORS.length];
-                      const dotColor = STAGE_DOT_COLORS[idx % STAGE_DOT_COLORS.length];
+                  {(() => {
+                    const totalIncoming = series.reduce((s, pt) => s + pt.incoming, 0);
+                    const totalOutgoing = series.reduce((s, pt) => s + pt.outgoing, 0);
+                    const rows = [
+                      {
+                        label: 'Incoming Messages',
+                        value: totalIncoming,
+                        bar: 'bg-sky-400',
+                        dot: 'bg-sky-400',
+                      },
+                      {
+                        label: 'Outgoing Replies',
+                        value: totalOutgoing,
+                        bar: 'bg-emerald-400',
+                        dot: 'bg-emerald-400',
+                      },
+                      {
+                        label: 'AI Auto-Replies',
+                        value: data?.replies.ai.replies ?? 0,
+                        bar: 'bg-violet-400',
+                        dot: 'bg-violet-400',
+                      },
+                      {
+                        label: 'New Conversations',
+                        value: data?.kpis.newConversations ?? 0,
+                        bar: 'bg-amber-400',
+                        dot: 'bg-amber-400',
+                      },
+                      {
+                        label: 'Unassigned Chats',
+                        value: data?.attention.unassigned ?? 0,
+                        bar: 'bg-pink-400',
+                        dot: 'bg-pink-400',
+                      },
+                      {
+                        label: 'Templates Approved',
+                        value: data?.campaigns.templatesApproved ?? 0,
+                        bar: 'bg-cyan-400',
+                        dot: 'bg-cyan-400',
+                      },
+                    ];
+                    const maxRowVal = Math.max(1, ...rows.map((r) => r.value));
+                    return rows.map((row) => {
+                      const pct = Math.round((row.value / maxRowVal) * 100);
                       return (
-                        <div key={st.id} className="grid grid-cols-[130px_1fr_40px] items-center gap-3 text-xs">
+                        <div
+                          key={row.label}
+                          className="grid grid-cols-[140px_1fr_44px] items-center gap-3 text-xs"
+                        >
                           <span className="text-foreground flex items-center gap-2 truncate font-medium">
-                            <span className={`h-2 w-2 shrink-0 rounded-xs ${dotColor}`} />
-                            <span className="truncate">{st.name}</span>
+                            <span className={`h-2 w-2 shrink-0 rounded-xs ${row.dot}`} />
+                            <span className="truncate">{row.label}</span>
                           </span>
                           <div
                             className="bg-muted/50 h-3 w-full overflow-hidden rounded-full"
@@ -739,17 +774,17 @@ function DashboardPageInner() {
                             }}
                           >
                             <div
-                              className={`h-full rounded-full transition-all ${barColor}`}
-                              style={{ width: `${Math.max(pct, pct > 0 ? 4 : 0)}%` }}
+                              className={`h-full rounded-full transition-all ${row.bar}`}
+                              style={{ width: `${row.value > 0 ? Math.max(pct, 6) : 0}%` }}
                             />
                           </div>
-                          <span className="text-foreground text-right font-medium tabular-nums">
-                            {pct}%
+                          <span className="text-foreground text-right font-semibold tabular-nums">
+                            {row.value}
                           </span>
                         </div>
                       );
-                    })
-                  )}
+                    });
+                  })()}
                 </div>
               </div>
 
