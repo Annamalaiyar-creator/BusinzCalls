@@ -672,7 +672,7 @@ export async function processMetaChannelsWebhook(payload: Record<string, unknown
               await runWithTenantScopeSafe({ accountId: conn.account_id }, () =>
                 query(
                   `INSERT INTO public.messages (conversation_id, message_id, sender_type, content_type, content_text, status)
-                   VALUES ($1, $2, 'ai', 'text', $3, 'sent')`,
+                   VALUES ($1, $2, 'agent', 'text', $3, 'sent')`,
                   [conversationId, outId || `ai_${Date.now()}`, aiRes.text.trim()]
                 )
               );
