@@ -577,7 +577,7 @@ function InboxPageInner() {
   const hasActiveConv = !!activeConversation;
 
   return (
-    <div className="-m-4 flex h-[calc(100%+2rem)] flex-col overflow-hidden sm:-m-6 sm:h-[calc(100%+3rem)]">
+    <div className="bg-muted/25 -m-4 flex h-[calc(100%+2rem)] flex-col overflow-hidden sm:-m-6 sm:h-[calc(100%+3rem)]">
       {/* WhatsApp connection banner — in the flex column, not absolute,
           so it pushes the panels down instead of overlapping them. */}
       {whatsappConnected === false && (
@@ -589,13 +589,11 @@ function InboxPageInner() {
         </div>
       )}
 
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left panel: Conversation list.
-            Hidden on mobile when a conversation is selected so the
-            thread can occupy the full width. Always visible on lg+. */}
+      <div className="flex flex-1 gap-3 overflow-hidden p-2 sm:p-3">
+        {/* Left panel: Conversation list card */}
         <div
           className={cn(
-            'flex h-full min-w-0 flex-1 lg:flex-none',
+            'border-border/75 bg-card flex h-full min-w-0 flex-1 overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:flex-none',
             hasActiveConv ? 'hidden lg:flex' : 'flex'
           )}
         >
@@ -614,19 +612,10 @@ function InboxPageInner() {
           />
         </div>
 
-        {/* Center panel: Message thread.
-            Hidden on mobile when no conversation is selected so the
-            list can occupy the full width. Always visible on lg+
-            (shows its own empty-state if no thread is picked yet).
-
-            `min-w-0` is load-bearing: without it, a single wide piece
-            of content inside the thread (long quote preview, very
-            long URL in a message body) forces the flex child past
-            its share and pushes the contact-sidebar panel off-screen
-            on the right. Issue #165. */}
+        {/* Center panel: Message thread card */}
         <div
           className={cn(
-            'flex h-full min-w-0 flex-1 lg:flex',
+            'border-border/75 bg-card flex h-full min-w-0 flex-1 overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:flex',
             hasActiveConv ? 'flex' : 'hidden lg:flex'
           )}
         >
@@ -648,12 +637,9 @@ function InboxPageInner() {
           />
         </div>
 
-        {/* Right panel: Contact sidebar — desktop only, and only when the
-            agent hasn't collapsed it via the thread-header toggle (#258).
-            Below `lg` it isn't rendered at all (`panelFits`), so the
-            toggle — which is itself desktop-only — never affects it. */}
+        {/* Right panel: Contact sidebar card */}
         {contactPanelOpen && panelFits && (
-          <div className="hidden lg:block">
+          <div className="border-border/75 bg-card hidden overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:block">
             <ContactSidebar contact={activeContact} conversationId={activeConversation?.id ?? null} />
           </div>
         )}
