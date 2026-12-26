@@ -137,6 +137,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/') &&
     !pathname.startsWith('/api/v1/') &&
     !pathname.startsWith('/api/whatsapp/webhook') &&
+    pathname !== '/api/meta-channels/webhook' &&
     !pathname.startsWith('/api/integrations/webhooks/') &&
     !pathname.startsWith('/api/meta/') &&
     !(pathname.startsWith('/api/whatsapp/providers/') && pathname.endsWith('/webhook')) &&

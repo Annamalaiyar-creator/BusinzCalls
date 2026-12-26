@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import nodemailer from 'nodemailer';
-import { query } from '@/lib/db/pool';
 import { runServiceQuery, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption';
 import { loadAiConfig } from '@/lib/ai/config';
@@ -404,6 +403,54 @@ export interface CreateProspectInput {
   source?: string;
 }
 
+function isBlockedIpv4(ip: string): boolean {
+  return (
+    ip === '0.0.0.0' ||
+    ip.startsWith('127.') ||
+    ip.startsWith('10.') ||
+    ip.startsWith('192.168.') ||
+    ip.startsWith('169.254.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+  );
+}
+
+function isBlockedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost') ||
+    isBlockedIpv4(host)
+  ) {
+    return true;
+  }
+  // IPv6 unspecified, loopback, unique-local (fc00::/7), link-local (fe80::/10)
+  if (
+    host === '::' ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:0' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    /^f[cd][0-9a-f]{0,2}:/.test(host) ||
+    /^fe[89ab][0-9a-f]:/.test(host)
+  ) {
+    return true;
+  }
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or URL-normalized ::ffff:7f00:1)
+  if (host.startsWith('::ffff:')) {
+    const mapped = host.slice('::ffff:'.length);
+    if (isBlockedIpv4(mapped)) return true;
+    const hexPair = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexPair) {
+      const hi = parseInt(hexPair[1], 16);
+      const lo = parseInt(hexPair[2], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      if (isBlockedIpv4(ipv4)) return true;
+    }
+  }
+  return false;
+}
+
 export function normalizeWebsiteUrl(raw?: string | null): string | null {
   if (!raw || !raw.trim()) return null;
   const trimmed = raw.trim();
@@ -411,19 +458,8 @@ export function normalizeWebsiteUrl(raw?: string | null): string | null {
   try {
     const u = new URL(withProto);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    const host = u.hostname.toLowerCase();
     // Block localhost and private IP ranges (SSRF protection)
-    if (
-      host === 'localhost' ||
-      host.endsWith('.local') ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host === '::1'
-    ) {
+    if (isBlockedHost(u.hostname)) {
       return null;
     }
     return u.toString();
@@ -603,15 +639,30 @@ export async function scrapeWebsiteSignals(rawUrl: string): Promise<ScrapedSigna
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(safeUrl, {
-      signal: controller.signal,
-      redirect: 'follow',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; BusinzCallsBot/1.0)',
-        Accept: 'text/html,application/xhtml+xml',
-      },
-    });
-    if (!res.ok) return null;
+    let currentUrl = safeUrl;
+    let res: Response | null = null;
+    const maxRedirects = 3;
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      res = await fetch(currentUrl, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; BusinzCallsBot/1.0)',
+          Accept: 'text/html,application/xhtml+xml',
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        if (hop === maxRedirects) return null;
+        const location = res.headers.get('location');
+        if (!location) return null;
+        const nextUrl = normalizeWebsiteUrl(new URL(location, currentUrl).toString());
+        if (!nextUrl) return null;
+        currentUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) return null;
     const html = (await res.text()).slice(0, 180_000);
 
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -971,31 +1022,54 @@ ${siteContext}`;
   return mapProspect(updatedRows[0]);
 }
 
-async function incrementDailyCounter(accountId: string, channel: 'whatsapp' | 'email') {
+async function tryClaimDailySlot(accountId: string, channel: 'whatsapp' | 'email'): Promise<boolean> {
   const { dateIst } = getIstDateAndTime();
-  if (channel === 'whatsapp') {
-    await runServiceQuery(
-      'worker',
-      `UPDATE public.outreach_settings SET
-         whatsapp_sent_today = CASE WHEN sent_today_date_ist = $2 THEN whatsapp_sent_today + 1 ELSE 1 END,
-         email_sent_today = CASE WHEN sent_today_date_ist = $2 THEN email_sent_today ELSE 0 END,
-         sent_today_date_ist = $2,
-         updated_at = now()
-       WHERE account_id = $1`,
-      [accountId, dateIst]
-    );
-  } else {
-    await runServiceQuery(
-      'worker',
-      `UPDATE public.outreach_settings SET
-         email_sent_today = CASE WHEN sent_today_date_ist = $2 THEN email_sent_today + 1 ELSE 1 END,
-         whatsapp_sent_today = CASE WHEN sent_today_date_ist = $2 THEN whatsapp_sent_today ELSE 0 END,
-         sent_today_date_ist = $2,
-         updated_at = now()
-       WHERE account_id = $1`,
-      [accountId, dateIst]
-    );
-  }
+  const res =
+    channel === 'whatsapp'
+      ? await runServiceQuery<{ account_id: string }>(
+          'worker',
+          `UPDATE public.outreach_settings SET
+             whatsapp_sent_today = CASE WHEN sent_today_date_ist = $2 THEN whatsapp_sent_today + 1 ELSE 1 END,
+             email_sent_today = CASE WHEN sent_today_date_ist = $2 THEN email_sent_today ELSE 0 END,
+             sent_today_date_ist = $2,
+             updated_at = now()
+           WHERE account_id = $1
+             AND (
+               (sent_today_date_ist IS DISTINCT FROM $2 AND daily_whatsapp_limit > 0)
+               OR (sent_today_date_ist = $2 AND whatsapp_sent_today < daily_whatsapp_limit)
+             )
+           RETURNING account_id`,
+          [accountId, dateIst]
+        )
+      : await runServiceQuery<{ account_id: string }>(
+          'worker',
+          `UPDATE public.outreach_settings SET
+             email_sent_today = CASE WHEN sent_today_date_ist = $2 THEN email_sent_today + 1 ELSE 1 END,
+             whatsapp_sent_today = CASE WHEN sent_today_date_ist = $2 THEN whatsapp_sent_today ELSE 0 END,
+             sent_today_date_ist = $2,
+             updated_at = now()
+           WHERE account_id = $1
+             AND (
+               (sent_today_date_ist IS DISTINCT FROM $2 AND daily_email_limit > 0)
+               OR (sent_today_date_ist = $2 AND email_sent_today < daily_email_limit)
+             )
+           RETURNING account_id`,
+          [accountId, dateIst]
+        );
+  return res.rows.length > 0;
+}
+
+async function releaseDailySlot(accountId: string, channel: 'whatsapp' | 'email'): Promise<void> {
+  const { dateIst } = getIstDateAndTime();
+  const col = channel === 'whatsapp' ? 'whatsapp_sent_today' : 'email_sent_today';
+  await runServiceQuery(
+    'worker',
+    `UPDATE public.outreach_settings SET
+       ${col} = GREATEST(0, ${col} - 1),
+       updated_at = now()
+     WHERE account_id = $1 AND sent_today_date_ist = $2`,
+    [accountId, dateIst]
+  );
 }
 
 export async function sendProspectEmail(
@@ -1113,15 +1187,16 @@ export async function sendProspectOutreach(
   const errors: string[] = [];
 
   if ((channel === 'email' || channel === 'both') && prospect.email) {
-    if (settings.emailSentToday >= settings.dailyEmailLimit) {
+    const claimed = await tryClaimDailySlot(accountId, 'email');
+    if (!claimed) {
       errors.push(`Daily email limit (${settings.dailyEmailLimit}) reached.`);
     } else {
       try {
         await sendProspectEmail(accountId, prospect, rawSettings);
-        await incrementDailyCounter(accountId, 'email');
         sentChannels.push('email');
         await logOutreachAction(accountId, prospectId, 'send', 'ok', `Sent email to ${prospect.email}`, 'email');
       } catch (err) {
+        await releaseDailySlot(accountId, 'email');
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`Email: ${msg}`);
         await logOutreachAction(accountId, prospectId, 'send', 'failed', msg, 'email');
@@ -1130,21 +1205,32 @@ export async function sendProspectOutreach(
   }
 
   if ((channel === 'whatsapp' || channel === 'both') && prospect.phone) {
-    if (settings.whatsappSentToday >= settings.dailyWhatsappLimit) {
+    const claimed = await tryClaimDailySlot(accountId, 'whatsapp');
+    if (!claimed) {
       errors.push(`Daily WhatsApp limit (${settings.dailyWhatsappLimit}) reached.`);
     } else {
       try {
         await runWithTenantScopeSafe({ accountId }, () =>
           sendProspectWhatsApp(accountId, prospect, rawSettings)
         );
-        await incrementDailyCounter(accountId, 'whatsapp');
         sentChannels.push('whatsapp');
         await logOutreachAction(accountId, prospectId, 'send', 'ok', `Sent WhatsApp to ${prospect.phone}`, 'whatsapp');
       } catch (err) {
+        await releaseDailySlot(accountId, 'whatsapp');
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`WhatsApp: ${msg}`);
         await logOutreachAction(accountId, prospectId, 'send', 'failed', msg, 'whatsapp');
       }
+    }
+  }
+
+  if (sentChannels.length === 0 && errors.length === 0) {
+    if (!prospect.email && !prospect.phone) {
+      errors.push('Prospect has no email or phone number.');
+    } else if (channel === 'email' && !prospect.email) {
+      errors.push('Prospect has no email address.');
+    } else if (channel === 'whatsapp' && !prospect.phone) {
+      errors.push('Prospect has no phone number.');
     }
   }
 
@@ -1275,5 +1361,3 @@ export async function runDueOutreachCycles(): Promise<{
 
   return { checked: rows.length, researched, sent, errors };
 }
-
-export { query };

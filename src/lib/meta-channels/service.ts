@@ -85,6 +85,17 @@ interface LeadEventRow {
 
 let schemaEnsured = false;
 
+const MAX_PROCESSED_COMMENT_IDS = 5000;
+const processedCommentIds = new Set<string>();
+
+function rememberCommentId(key: string): void {
+  if (processedCommentIds.size >= MAX_PROCESSED_COMMENT_IDS) {
+    const oldest = processedCommentIds.values().next().value;
+    if (oldest !== undefined) processedCommentIds.delete(oldest);
+  }
+  processedCommentIds.add(key);
+}
+
 export async function ensureMetaChannelsSchema(): Promise<void> {
   if (schemaEnsured) return;
   try {
@@ -511,25 +522,24 @@ async function handleMetaLeadGen(
       'Meta Ad Lead';
     const email = fields.email || null;
     const phone = fields.phone_number || fields.phone || null;
+    const contactPhone = phone || `lead:${leadgenId}`;
 
     let dealId: string | null = null;
     await runWithTenantScopeSafe({ accountId }, async () => {
       const ownerId = await findOwnerUserId(accountId);
       // Upsert contact
       let contactId: string | null = null;
-      if (phone) {
-        const existing = await query<{ id: string }>(
-          `SELECT id FROM public.contacts WHERE account_id = $1 AND phone = $2 LIMIT 1`,
-          [accountId, phone]
-        );
-        contactId = existing.rows[0]?.id ?? null;
-      }
+      const existing = await query<{ id: string }>(
+        `SELECT id FROM public.contacts WHERE account_id = $1 AND phone = $2 LIMIT 1`,
+        [accountId, contactPhone]
+      );
+      contactId = existing.rows[0]?.id ?? null;
       if (!contactId) {
         const cIns = await query<{ id: string }>(
           `INSERT INTO public.contacts (account_id, user_id, name, phone, email)
            VALUES ($1, $2, $3, $4, $5)
            RETURNING id`,
-          [accountId, ownerId, fullName, phone, email]
+          [accountId, ownerId, fullName, contactPhone, email]
         );
         contactId = cIns.rows[0].id;
       }
@@ -561,13 +571,10 @@ async function handleMetaLeadGen(
         dealId = dIns.rows[0]?.id ?? null;
       }
 
-      if (ownerId) {
-        await query(
-          `INSERT INTO public.notifications (account_id, user_id, type, title, body)
-           VALUES ($1, $2, 'lead', 'New Meta Ad Lead captured', $3)`,
-          [accountId, ownerId, `${fullName}${phone ? ` (${phone})` : ''} submitted a lead form.`]
-        ).catch(() => {});
-      }
+      // Note: notifications_type_check does not allow 'lead' (only
+      // conversation_assigned, trial_expiry_warning, trial_expired,
+      // grace_period_warning, subscription_activated, quota_alert), so skip
+      // inserting a lead notification row rather than failing silently.
     });
 
     await runServiceQuery(
@@ -723,6 +730,11 @@ export async function processMetaChannelsWebhook(payload: Record<string, unknown
         if (keyword && !keyword.split(',').some((k) => k.trim() && commentText.includes(k.trim()))) {
           continue;
         }
+        const commentDedupeKey = `${conn.id}:${commentId}`;
+        if (processedCommentIds.has(commentDedupeKey)) {
+          continue;
+        }
+        rememberCommentId(commentDedupeKey);
         try {
           await sendMetaGraphMessage(token, { comment_id: commentId }, conn.comment_dm_reply);
           processed++;
@@ -732,7 +744,14 @@ export async function processMetaChannelsWebhook(payload: Record<string, unknown
             [conn.id]
           );
         } catch (err) {
-          errors.push(`Comment ${commentId}: ${err instanceof Error ? err.message : String(err)}`);
+          processedCommentIds.delete(commentDedupeKey);
+          const m = err instanceof Error ? err.message : String(err);
+          errors.push(`Comment ${commentId}: ${m}`);
+          await runServiceQuery(
+            'worker',
+            `UPDATE public.meta_channel_connections SET last_error = $2, updated_at = now() WHERE id = $1`,
+            [conn.id, m.slice(0, 300)]
+          );
         }
       }
     }

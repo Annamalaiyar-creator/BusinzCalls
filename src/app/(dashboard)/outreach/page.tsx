@@ -107,6 +107,36 @@ const STATUS_BADGES: Record<OutreachProspect['status'], string> = {
   failed: 'bg-red-50 text-red-700',
 };
 
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
 function parseCsvLines(text: string): Array<{
   companyName: string;
   website?: string;
@@ -121,7 +151,7 @@ function parseCsvLines(text: string): Array<{
     .map((l) => l.trim())
     .filter(Boolean);
   if (lines.length === 0) return [];
-  const rows = lines.map((line) => line.split(',').map((cell) => cell.trim().replace(/^"|"$/g, '')));
+  const rows = lines.map(parseCsvLine);
   const firstLower = rows[0].map((c) => c.toLowerCase());
   const hasHeader = firstLower.some((c) => c.includes('company') || c.includes('name') || c.includes('email') || c.includes('website'));
   const dataRows = hasHeader ? rows.slice(1) : rows;
@@ -610,6 +640,7 @@ export default function OutreachPage() {
                 <SelectContent>
                   <SelectItem value="all">All statuses</SelectItem>
                   <SelectItem value="new">New</SelectItem>
+                  <SelectItem value="researched">Researched</SelectItem>
                   <SelectItem value="drafted">Drafted</SelectItem>
                   <SelectItem value="sent">Sent</SelectItem>
                   <SelectItem value="replied">Replied</SelectItem>
