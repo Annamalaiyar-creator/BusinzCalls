@@ -219,7 +219,14 @@ function DashboardPageInner() {
               onValueChange={(v) => setSelectedWaAccountId(v || 'all')}
             >
               <SelectTrigger className="w-[220px] bg-card">
-                <SelectValue placeholder="All WhatsApp Accounts" />
+                <SelectValue placeholder="All WhatsApp Accounts">
+                  {selectedWaAccountId === 'all'
+                    ? 'All WhatsApp Accounts'
+                    : (() => {
+                        const acc = waAccounts.find((a) => a.id === selectedWaAccountId);
+                        return acc ? formatWhatsAppConnectionLabel(acc) : 'All WhatsApp Accounts';
+                      })()}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All WhatsApp Accounts</SelectItem>
