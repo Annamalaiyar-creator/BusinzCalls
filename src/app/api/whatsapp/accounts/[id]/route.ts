@@ -250,10 +250,11 @@ export async function DELETE(
     });
     await recordConnectionAudit({
       accountId,
-      whatsappConfigId: id,
+      whatsappConfigId: null,
       actorUserId: userId,
       action: 'connection_deleted',
-    });
+      details: { deleted_whatsapp_config_id: id },
+    }).catch(() => {});
 
     return NextResponse.json({ ok: true });
   } catch (err) {

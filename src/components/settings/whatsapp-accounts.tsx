@@ -212,6 +212,9 @@ export function WhatsAppAccountsManager() {
 
   const [assignAccount, setAssignAccount] =
     useState<WhatsAppAccountItem | null>(null);
+  const [deleteAccount, setDeleteAccount] =
+    useState<WhatsAppAccountItem | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [savingAssign, setSavingAssign] = useState(false);
 
@@ -465,21 +468,22 @@ export function WhatsAppAccountsManager() {
 
   const handleDelete = async (item: WhatsAppAccountItem) => {
     const label = item.display_phone_number || item.display_name || item.phone_number_id;
-    const confirmed = window.confirm(
-      `Delete WhatsApp connection "${label}" from BusinzCalls?\n\nExisting chats are kept safely, and you can re-add this same number later anytime.`
-    );
-    if (!confirmed) return;
-
-    const res = await fetch(`/api/whatsapp/accounts/${item.id}?force=true`, {
-      method: 'DELETE',
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      toast.error(json.error || 'Failed to delete WhatsApp connection');
-      return;
+    setDeletingAccount(true);
+    try {
+      const res = await fetch(`/api/whatsapp/accounts/${item.id}?force=true`, {
+        method: 'DELETE',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json.error || 'Failed to delete WhatsApp connection');
+        return;
+      }
+      setDeleteAccount(null);
+      toast.success(`Deleted ${label}. You can re-add this number anytime.`);
+      await load();
+    } finally {
+      setDeletingAccount(false);
     }
-    toast.success(`Deleted ${label}. You can re-add this number anytime.`);
-    await load();
   };
 
   const launchOfficialOnboarding = async (
@@ -870,7 +874,7 @@ export function WhatsAppAccountsManager() {
                           variant="ghost"
                           size="sm"
                           className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                          onClick={() => handleDelete(acc)}
+                          onClick={() => setDeleteAccount(acc)}
                         >
                           <Trash2 className="mr-1 h-3.5 w-3.5" />
                           Delete
@@ -1444,6 +1448,44 @@ export function WhatsAppAccountsManager() {
             <Button onClick={handleSaveAssign} disabled={savingAssign}>
               {savingAssign && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
               Save Assignments
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete WhatsApp Connection Dialog (in-app BusinzCalls design) */}
+      <Dialog
+        open={!!deleteAccount}
+        onOpenChange={(o) => !o && !deletingAccount && setDeleteAccount(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete WhatsApp connection?</DialogTitle>
+            <DialogDescription>
+              Remove{' '}
+              <span className="text-foreground font-medium">
+                {deleteAccount?.display_phone_number ||
+                  deleteAccount?.display_name ||
+                  deleteAccount?.phone_number_id}
+              </span>{' '}
+              from BusinzCalls. Existing chats are kept safely, and you can re-add this same number anytime.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={deletingAccount}
+              onClick={() => setDeleteAccount(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deletingAccount}
+              onClick={() => deleteAccount && void handleDelete(deleteAccount)}
+            >
+              {deletingAccount && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              Delete
             </Button>
           </DialogFooter>
         </DialogContent>
