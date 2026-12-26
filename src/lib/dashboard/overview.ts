@@ -323,35 +323,47 @@ export async function loadOverview(
         )
         .catch(() => ({ rows: [] }));
 
-      // Real pipelines, stages & open deal totals
+      // Real pipelines, stages & open deal totals.
+      // Scope stages to the single primary pipeline (the one with the most
+      // deals, tie-broken by oldest created_at) so duplicate empty pipelines
+      // never flood the dashboard with repeated "New Lead" rows.
       const pipelinesR = await client
-        .query<{ id: string; name: string }>(
-          `SELECT id, name FROM public.pipelines WHERE account_id = $1 ORDER BY created_at ASC`,
+        .query<{ id: string; name: string; deal_count: string }>(
+          `SELECT p.id, p.name, COUNT(d.id)::text AS deal_count
+           FROM public.pipelines p
+           LEFT JOIN public.pipeline_stages ps ON ps.pipeline_id = p.id
+           LEFT JOIN public.deals d ON d.stage_id = ps.id AND d.account_id = $1
+           WHERE p.account_id = $1
+           GROUP BY p.id, p.name, p.created_at
+           ORDER BY COUNT(d.id) DESC, p.created_at ASC`,
           [accountId]
         )
         .catch(() => ({ rows: [] }));
 
-      const stagesR = await client
-        .query<{
-          id: string;
-          pipeline_id: string;
-          name: string;
-          color: string | null;
-          deal_count: string;
-          total_value: string;
-        }>(
-          `SELECT ps.id, ps.pipeline_id, ps.name, ps.color,
-                  COUNT(d.id)::text AS deal_count,
-                  COALESCE(SUM(d.value), 0)::text AS total_value
-           FROM public.pipeline_stages ps
-           INNER JOIN public.pipelines p ON p.id = ps.pipeline_id
-           LEFT JOIN public.deals d ON d.stage_id = ps.id AND d.account_id = $1
-           WHERE p.account_id = $1
-           GROUP BY ps.id, ps.pipeline_id, ps.name, ps.color, ps.position
-           ORDER BY ps.position ASC`,
-          [accountId]
-        )
-        .catch(() => ({ rows: [] }));
+      const primaryPipelineId = pipelinesR.rows[0]?.id ?? null;
+
+      const stagesR = primaryPipelineId
+        ? await client
+            .query<{
+              id: string;
+              pipeline_id: string;
+              name: string;
+              color: string | null;
+              deal_count: string;
+              total_value: string;
+            }>(
+              `SELECT ps.id, ps.pipeline_id, ps.name, ps.color,
+                      COUNT(d.id)::text AS deal_count,
+                      COALESCE(SUM(d.value), 0)::text AS total_value
+               FROM public.pipeline_stages ps
+               LEFT JOIN public.deals d ON d.stage_id = ps.id AND d.account_id = $1
+               WHERE ps.pipeline_id = $2
+               GROUP BY ps.id, ps.pipeline_id, ps.name, ps.color, ps.position
+               ORDER BY ps.position ASC`,
+              [accountId, primaryPipelineId]
+            )
+            .catch(() => ({ rows: [] }))
+        : { rows: [] };
 
       const wonR = await client
         .query<{ won_cnt: string; won_val: string }>(
