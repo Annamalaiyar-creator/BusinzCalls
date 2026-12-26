@@ -228,9 +228,34 @@ export async function upsertMdDispatchSettings(
   return getMdDispatchSettings(accountId);
 }
 
+export function resolveReportDateIst(sendTimeIst?: string, now = new Date()): {
+  reportDateIst: string;
+  displayReportDate: string;
+  isPreviousDay: boolean;
+} {
+  const { dateIst, timeIst } = getIstDateAndTime(now);
+  const checkTime = sendTimeIst || timeIst;
+  const hour = Number(checkTime.split(':')[0] ?? 12);
+  // Morning schedules (before 12:00 PM IST) automatically report the previous day's closed data.
+  const isPreviousDay = Number.isFinite(hour) && hour < 12;
+  const d = new Date(`${dateIst}T12:00:00Z`);
+  if (isPreviousDay) {
+    d.setUTCDate(d.getUTCDate() - 1);
+  }
+  const reportDateIst = d.toISOString().slice(0, 10);
+  const displayReportDate = new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(d);
+  return { reportDateIst, displayReportDate, isPreviousDay };
+}
+
 export async function fetchMdDispatchReportData(
   accountId: string,
-  crmEndpointPath?: string
+  crmEndpointPath?: string,
+  reportDateIst?: string
 ): Promise<MdDispatchReportData> {
   const endpoint = crmEndpointPath || DEFAULT_CRM_ENDPOINT;
   try {
@@ -257,7 +282,10 @@ export async function fetchMdDispatchReportData(
         }
       }
       const headers = buildAuthHeaders(integration.auth_type, creds);
-      const url = `${integration.base_url.replace(/\/+$/, '')}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+      const baseEndpoint = `${integration.base_url.replace(/\/+$/, '')}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+      const url = reportDateIst
+        ? `${baseEndpoint}${baseEndpoint.includes('?') ? '&' : '?'}reportDate=${encodeURIComponent(reportDateIst)}`
+        : baseEndpoint;
       const res = await fetch(url, {
         method: 'GET',
         headers: { Accept: 'application/json', ...headers },
@@ -334,10 +362,23 @@ export async function sendMdDispatchReportNow(
     throw new Error('At least one recipient WhatsApp number is required.');
   }
 
-  const data = await fetchMdDispatchReportData(accountId, settings.crmEndpointPath);
-  const pdfBuffer = await generateMdDispatchPdfBuffer(data);
   const { dateIst } = getIstDateAndTime();
-  const filename = `VRMSTRUCTURES_MD_Daily_Dispatch_${dateIst}.pdf`;
+  const { reportDateIst, displayReportDate, isPreviousDay } = resolveReportDateIst(
+    settings.sendTimeIst
+  );
+  const data = await fetchMdDispatchReportData(
+    accountId,
+    settings.crmEndpointPath,
+    reportDateIst
+  );
+  const pdfData: MdDispatchReportData = {
+    ...data,
+    dateTimeLabel: isPreviousDay
+      ? `${displayReportDate} · Previous day report`
+      : data.dateTimeLabel,
+  };
+  const pdfBuffer = await generateMdDispatchPdfBuffer(pdfData);
+  const filename = `VRMSTRUCTURES_MD_Daily_Dispatch_${reportDateIst}.pdf`;
   const token = await storeMdDispatchArtifact(accountId, filename, pdfBuffer);
 
   const origin =
@@ -359,12 +400,7 @@ export async function sendMdDispatchReportNow(
     [accountId]
   ).catch(() => null);
   const approvedTemplate = tplRes?.rows[0] ?? null;
-  const displayDate = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(new Date());
+  const displayDate = displayReportDate;
 
   let sentCount = 0;
   const errors: string[] = [];
