@@ -5,6 +5,7 @@ import {
   Inbox,
   KeyRound,
   LayoutGrid,
+  MessageCircle,
   Palette,
   Plug,
   PlugZap,
@@ -30,6 +31,7 @@ export const SETTINGS_SECTIONS = [
   'security',
   'appearance',
   'whatsapp',
+  'meta-channels',
   'templates',
   'quick-replies',
   'inbox',
@@ -82,6 +84,12 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
     id: 'whatsapp',
     label: 'WhatsApp',
     icon: PlugZap,
+    group: 'workspace',
+  },
+  'meta-channels': {
+    id: 'meta-channels',
+    label: 'Instagram & FB',
+    icon: MessageCircle,
     group: 'workspace',
   },
   templates: {
