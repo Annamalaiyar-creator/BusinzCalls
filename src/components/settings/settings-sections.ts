@@ -88,7 +88,7 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
   },
   'meta-channels': {
     id: 'meta-channels',
-    label: 'Instagram & FB',
+    label: 'Meta',
     icon: MessageCircle,
     group: 'workspace',
   },

@@ -170,9 +170,9 @@ export function MetaChannelsSettings() {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-semibold tracking-tight">Instagram &amp; Facebook</h2>
+        <h2 className="text-xl font-semibold tracking-tight">Meta</h2>
         <p className="text-muted-foreground mt-1 text-sm">
-          Receive Instagram DMs, Facebook Messenger chats, Comment-to-DM replies, and Meta Lead Ads straight into your Inbox and Pipelines.
+          Connect your Meta account (Facebook Page + linked Instagram Business together), or add Instagram and Facebook separately.
         </p>
       </div>
 
@@ -196,9 +196,9 @@ export function MetaChannelsSettings() {
       {/* Connect Form */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Connect Page or Instagram Account</CardTitle>
+          <CardTitle className="text-base">Connect Meta Account (or Separate Page / IG)</CardTitle>
           <CardDescription>
-            Requires a Meta Page Access Token with messaging, comments, and leads_retrieval permissions (App Review needed to serve other businesses).
+            If Instagram is linked to your Facebook Page, enter both IDs with one Page Access Token. Otherwise add Instagram or Facebook separately.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -210,8 +210,8 @@ export function MetaChannelsSettings() {
                   <SelectValue placeholder="Select channel" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="instagram">Instagram (DMs + Comments)</SelectItem>
-                  <SelectItem value="facebook">Facebook (Messenger + Lead Ads)</SelectItem>
+                  <SelectItem value="instagram">Meta / Instagram (linked IG + FB Page)</SelectItem>
+                  <SelectItem value="facebook">Facebook Page only (Messenger + Lead Ads)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
