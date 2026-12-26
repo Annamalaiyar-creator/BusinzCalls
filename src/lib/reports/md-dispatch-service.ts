@@ -410,7 +410,30 @@ export async function sendMdDispatchReportNow(
       const resolved = await resolveConversationByPhone(accountId, rawPhone, null, {
         whatsappConfigId: settings.fromWhatsappConfigId,
       });
-      if (approvedTemplate) {
+
+      // Check if the recipient already has an open 24-hour customer service window.
+      // Inside the 24h window, send a FREE document PDF (avoids paid template charges
+      // and Meta 131042 payment-method errors). Only use the approved template when the
+      // 24h window is closed.
+      const windowRes = await query<{ open_window: boolean }>(
+        `SELECT (last_inbound_at IS NOT NULL AND last_inbound_at >= now() - interval '23 hours 50 minutes') AS open_window
+         FROM public.conversations
+         WHERE id = $1
+         LIMIT 1`,
+        [resolved.conversationId]
+      ).catch(() => null);
+      const hasOpen24hWindow = Boolean(windowRes?.rows[0]?.open_window);
+
+      if (hasOpen24hWindow || !approvedTemplate) {
+        await sendMessageToConversation(accountId, {
+          conversationId: resolved.conversationId,
+          whatsappConfigId: resolved.whatsappConfigId,
+          messageType: 'document',
+          mediaUrl,
+          filename,
+          contentText: `MD Daily Dispatch Control Report (${displayDate})${data.isSample ? ' [Sample]' : ''}`,
+        });
+      } else {
         await sendMessageToConversation(accountId, {
           conversationId: resolved.conversationId,
           whatsappConfigId: resolved.whatsappConfigId,
@@ -420,15 +443,6 @@ export async function sendMdDispatchReportNow(
           mediaUrl,
           filename,
           templateParams: [displayDate],
-        });
-      } else {
-        await sendMessageToConversation(accountId, {
-          conversationId: resolved.conversationId,
-          whatsappConfigId: resolved.whatsappConfigId,
-          messageType: 'document',
-          mediaUrl,
-          filename,
-          contentText: `MD Daily Dispatch Control Report (${dateIst} IST)${data.isSample ? ' [Sample]' : ''}`,
         });
       }
       sentCount++;
