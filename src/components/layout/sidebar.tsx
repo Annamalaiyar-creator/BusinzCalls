@@ -71,20 +71,23 @@ const RAIL_ITEMS = [
     href: '/dashboard',
     icon: Home,
     label: 'Workspace',
-    matchPrefixes: ['/dashboard', '/inbox'],
+    subtitle: 'WhatsApp · AI · CRM',
+    matchPrefixes: ['/dashboard', '/inbox', '/notifications'],
   },
   {
     key: 'groupGrow',
-    href: '/pipelines',
+    href: '/contacts',
     icon: Compass,
     label: 'Grow',
+    subtitle: 'Contacts · Sales · Outreach',
     matchPrefixes: ['/contacts', '/pipelines', '/outreach', '/broadcasts'],
   },
   {
     key: 'groupAutomate',
-    href: '/agents',
+    href: '/automations',
     icon: Bot,
     label: 'Automate',
+    subtitle: 'Workflows · AI Agents',
     matchPrefixes: ['/automations', '/flows', '/agents'],
   },
   {
@@ -92,9 +95,22 @@ const RAIL_ITEMS = [
     href: '/reports',
     icon: FileText,
     label: 'Reports',
+    subtitle: 'Analytics · Dispatch Reports',
     matchPrefixes: ['/reports'],
   },
 ] as const;
+
+type RailKey = (typeof RAIL_ITEMS)[number]['key'] | 'settings';
+
+function getRailKeyForPath(pathname: string): RailKey {
+  if (isActivePath(pathname, '/settings')) return 'settings';
+  for (const rail of RAIL_ITEMS) {
+    if (rail.matchPrefixes.some((p) => isActivePath(pathname, p))) {
+      return rail.key;
+    }
+  }
+  return 'groupWorkspace';
+}
 
 export function Sidebar({ open = false, onClose }: SidebarProps) {
   const t = useTranslations('Sidebar');
@@ -106,7 +122,15 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
   const [collapsed, setCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeRail, setActiveRail] = useState<RailKey>(() =>
+    getRailKeyForPath(pathname)
+  );
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync active rail icon whenever the route changes.
+  useEffect(() => {
+    setActiveRail(getRailKeyForPath(pathname));
+  }, [pathname]);
 
   useEffect(() => {
     try {
@@ -177,19 +201,56 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredGroups = useMemo(() => {
-    if (!normalizedQuery) return NAV_GROUPS;
-    return NAV_GROUPS.map((group) => ({
-      ...group,
-      items: group.items.filter((item) =>
-        t(item.labelKey).toLowerCase().includes(normalizedQuery)
-      ),
-    })).filter((group) => group.items.length > 0);
-  }, [normalizedQuery, t]);
+  const activeRailMeta = RAIL_ITEMS.find((r) => r.key === activeRail);
+  const panelSubtitle =
+    activeRail === 'settings'
+      ? 'Workspace Settings'
+      : activeRailMeta?.subtitle ?? 'WhatsApp · AI · CRM';
 
-  const showSettingsItem =
-    !normalizedQuery ||
-    t(SETTINGS_ITEM.labelKey).toLowerCase().includes(normalizedQuery);
+  const visibleGroups = useMemo(() => {
+    // When searching, search across ALL groups so nothing is hidden.
+    if (normalizedQuery) {
+      return NAV_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) =>
+          t(item.labelKey).toLowerCase().includes(normalizedQuery)
+        ),
+      })).filter((group) => group.items.length > 0);
+    }
+
+    // Otherwise scope the inner menu to the selected rail category.
+    if (activeRail === 'reports') {
+      const reportItems = NAV_GROUPS.flatMap((g) => g.items).filter(
+        (i) => i.href === '/reports'
+      );
+      return reportItems.length
+        ? [{ labelKey: 'reports', items: reportItems }]
+        : [];
+    }
+
+    if (activeRail === 'settings') {
+      return [];
+    }
+
+    return NAV_GROUPS.filter((g) => g.labelKey === activeRail);
+  }, [activeRail, normalizedQuery, t]);
+
+  const showSettingsItem = normalizedQuery
+    ? t(SETTINGS_ITEM.labelKey).toLowerCase().includes(normalizedQuery)
+    : activeRail === 'settings';
+
+  const handleSelectRail = (key: RailKey) => {
+    setActiveRail(key);
+    setSearchQuery('');
+    if (collapsed) {
+      setCollapsed(false);
+      try {
+        localStorage.setItem(COLLAPSED_STORAGE_KEY, 'false');
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const renderItem = (item: NavItem) => {
     const isActive = isActivePath(pathname, item.href);
@@ -304,16 +365,16 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           >
             {!access.restrictedEmployeeView
               ? RAIL_ITEMS.map((rail) => {
-                  const active = rail.matchPrefixes.some((p) =>
-                    isActivePath(pathname, p)
-                  );
+                  const active = activeRail === rail.key;
                   const Icon = rail.icon;
                   return (
-                    <Link
+                    <button
                       key={rail.key}
-                      href={rail.href}
+                      type="button"
+                      onClick={() => handleSelectRail(rail.key)}
                       title={rail.label}
                       aria-label={rail.label}
+                      aria-pressed={active}
                       className={cn(
                         'flex size-9 items-center justify-center rounded-xl transition-colors',
                         active
@@ -322,7 +383,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                       )}
                     >
                       <Icon className="size-[18px]" strokeWidth={1.75} />
-                    </Link>
+                    </button>
                   );
                 })
               : employeeLinks.map((item) => {
@@ -372,11 +433,12 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             )}
             <Link
               href="/settings"
+              onClick={() => handleSelectRail('settings')}
               title={t('settings')}
               aria-label={t('settings')}
               className={cn(
                 'flex size-9 items-center justify-center rounded-xl transition-colors',
-                settingsActive
+                activeRail === 'settings'
                   ? 'bg-[#FFF1DE] text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
                   : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
               )}
@@ -413,7 +475,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                 {workspaceName}
               </p>
               <p className="text-muted-foreground mt-0.5 truncate text-[11px]">
-                WhatsApp · AI · CRM
+                {panelSubtitle}
               </p>
             </Link>
             <button
@@ -499,7 +561,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               </div>
             ) : (
               <>
-                {filteredGroups.map((group) => (
+                {visibleGroups.map((group) => (
                   <div key={group.labelKey}>
                     <p className="text-muted-foreground/75 px-2.5 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] uppercase">
                       {t(group.labelKey)}
@@ -510,7 +572,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                   </div>
                 ))}
                 {showSettingsItem && (
-                  <div className="mt-auto pt-2">
+                  <div className={cn(normalizedQuery && 'pt-2')}>
                     <p className="text-muted-foreground/75 px-2.5 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] uppercase">
                       System
                     </p>
@@ -519,7 +581,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     </ul>
                   </div>
                 )}
-                {filteredGroups.length === 0 && !showSettingsItem && (
+                {visibleGroups.length === 0 && !showSettingsItem && (
                   <p className="text-muted-foreground px-2.5 py-4 text-center text-xs">
                     No matching pages
                   </p>
