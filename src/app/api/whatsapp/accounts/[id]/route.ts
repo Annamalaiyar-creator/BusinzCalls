@@ -230,19 +230,15 @@ export async function DELETE(
     }
 
     await withTenantTransaction({ accountId }, async (client) => {
-      if (force) {
-        await client.query(
-          `UPDATE public.conversations
-           SET whatsapp_config_id = NULL
-           WHERE account_id = $1 AND whatsapp_config_id = $2`,
-          [accountId, id]
-        );
-      }
       await client.query(
         `DELETE FROM public.whatsapp_account_assignments
          WHERE account_id = $1 AND whatsapp_config_id = $2`,
         [accountId, id]
       );
+      // Do NOT manually UPDATE conversations.whatsapp_config_id = NULL beforehand:
+      // enforce_conversation_update_integrity() forbids clearing it while the
+      // whatsapp_config row still exists. Every FK referencing whatsapp_config
+      // already uses ON DELETE SET NULL (preserving all chats & messages).
       await client.query(
         `DELETE FROM public.whatsapp_config WHERE id = $1 AND account_id = $2`,
         [id, accountId]
