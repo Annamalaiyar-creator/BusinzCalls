@@ -43,6 +43,7 @@ interface ReportSettings {
   recipientPhones: string[];
   fromWhatsappConfigId: string | null;
   crmEndpointPath: string;
+  deliveryMode: 'document' | 'template';
   lastSentDateIst: string | null;
   lastSentAt: string | null;
   lastStatus: string | null;
@@ -63,6 +64,7 @@ export default function ReportsPage() {
   const [customPhone, setCustomPhone] = useState('');
   const [fromWaId, setFromWaId] = useState<string>('default');
   const [crmEndpointPath, setCrmEndpointPath] = useState('/api/external/v1/dispatch/daily-report');
+  const [deliveryMode, setDeliveryMode] = useState<'document' | 'template'>('document');
   const [lastStatus, setLastStatus] = useState<string | null>(null);
   const [lastSentAt, setLastSentAt] = useState<string | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -82,6 +84,7 @@ export default function ReportsPage() {
         setRecipientPhones(s.recipientPhones ?? []);
         setFromWaId(s.fromWhatsappConfigId || 'default');
         setCrmEndpointPath(s.crmEndpointPath || '/api/external/v1/dispatch/daily-report');
+        setDeliveryMode(s.deliveryMode === 'template' ? 'template' : 'document');
         setLastStatus(s.lastStatus);
         setLastSentAt(s.lastSentAt);
         setLastError(s.lastError);
@@ -126,6 +129,7 @@ export default function ReportsPage() {
           recipientPhones,
           fromWhatsappConfigId: fromWaId === 'default' ? null : fromWaId,
           crmEndpointPath: crmEndpointPath.trim(),
+          deliveryMode,
         }),
       });
       const data = await res.json();
@@ -152,7 +156,7 @@ export default function ReportsPage() {
       const res = await fetch('/api/reports/md-dispatch/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phones: recipientPhones }),
+        body: JSON.stringify({ phones: recipientPhones, deliveryMode }),
       });
       const data = (await res.json()) as {
         sentCount?: number;
@@ -282,6 +286,41 @@ export default function ReportsPage() {
                     </p>
                   </div>
                   <Switch checked={enabled} onCheckedChange={setEnabled} />
+                </div>
+
+                <div className="border-border bg-muted/20 flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-medium">Send As</p>
+                    <p className="text-muted-foreground text-xs">
+                      {deliveryMode === 'document'
+                        ? 'Free normal PDF message (works inside the 24-hour reply window, no Meta template charge).'
+                        : 'Approved Meta template (works outside 24 hours; requires Meta payment method).'}
+                    </p>
+                  </div>
+                  <div className="bg-muted inline-flex shrink-0 rounded-lg border p-1">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('document')}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                        deliveryMode === 'document'
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Normal Message
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('template')}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                        deliveryMode === 'template'
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Template
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

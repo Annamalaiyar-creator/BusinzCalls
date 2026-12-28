@@ -12,6 +12,8 @@ import {
   type MdDispatchReportData,
 } from './md-dispatch-pdf';
 
+export type MdDispatchDeliveryMode = 'document' | 'template';
+
 export interface MdDispatchReportSettings {
   accountId: string;
   enabled: boolean;
@@ -19,6 +21,7 @@ export interface MdDispatchReportSettings {
   recipientPhones: string[];
   fromWhatsappConfigId: string | null;
   crmEndpointPath: string;
+  deliveryMode: MdDispatchDeliveryMode;
   lastSentDateIst: string | null;
   lastSentAt: string | null;
   lastStatus: string | null;
@@ -54,6 +57,11 @@ export async function ensureMdDispatchSchema(): Promise<void> {
       `SELECT to_regclass('public.md_dispatch_report_settings')::text AS tbl`
     );
     if (check.rows[0]?.tbl) {
+      await runServiceQuery(
+        'worker',
+        `ALTER TABLE public.md_dispatch_report_settings
+         ADD COLUMN IF NOT EXISTS delivery_mode TEXT NOT NULL DEFAULT 'document'`
+      ).catch(() => {});
       schemaEnsured = true;
       return;
     }
@@ -69,6 +77,7 @@ export async function ensureMdDispatchSchema(): Promise<void> {
        recipient_phones TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
        from_whatsapp_config_id UUID,
        crm_endpoint_path TEXT NOT NULL DEFAULT '${DEFAULT_CRM_ENDPOINT}',
+       delivery_mode TEXT NOT NULL DEFAULT 'document',
        last_sent_date_ist TEXT,
        last_sent_at TIMESTAMPTZ,
        last_status TEXT,
@@ -98,13 +107,14 @@ export async function getMdDispatchSettings(
     recipient_phones: string[] | null;
     from_whatsapp_config_id: string | null;
     crm_endpoint_path: string;
+    delivery_mode: string | null;
     last_sent_date_ist: string | null;
     last_sent_at: string | null;
     last_status: string | null;
     last_error: string | null;
   }>(
     `SELECT account_id, enabled, send_time_ist, recipient_phones,
-            from_whatsapp_config_id, crm_endpoint_path,
+            from_whatsapp_config_id, crm_endpoint_path, delivery_mode,
             last_sent_date_ist, last_sent_at::text, last_status, last_error
      FROM public.md_dispatch_report_settings
      WHERE account_id = $1
@@ -121,6 +131,7 @@ export async function getMdDispatchSettings(
       recipientPhones: [],
       fromWhatsappConfigId: null,
       crmEndpointPath: DEFAULT_CRM_ENDPOINT,
+      deliveryMode: 'document',
       lastSentDateIst: null,
       lastSentAt: null,
       lastStatus: null,
@@ -178,6 +189,7 @@ export async function getMdDispatchSettings(
     recipientPhones: row.recipient_phones ?? [],
     fromWhatsappConfigId: row.from_whatsapp_config_id,
     crmEndpointPath: row.crm_endpoint_path || DEFAULT_CRM_ENDPOINT,
+    deliveryMode: row.delivery_mode === 'template' ? 'template' : 'document',
     lastSentDateIst: row.last_sent_date_ist,
     lastSentAt: row.last_sent_at,
     lastStatus,
@@ -193,6 +205,7 @@ export async function upsertMdDispatchSettings(
     recipientPhones: string[];
     fromWhatsappConfigId: string | null;
     crmEndpointPath?: string;
+    deliveryMode?: MdDispatchDeliveryMode;
   }
 ): Promise<MdDispatchReportSettings> {
   await ensureMdDispatchSchema();
@@ -203,18 +216,21 @@ export async function upsertMdDispatchSettings(
     .map((p) => p.trim())
     .filter(Boolean);
   const endpoint = (input.crmEndpointPath || DEFAULT_CRM_ENDPOINT).trim() || DEFAULT_CRM_ENDPOINT;
+  const deliveryMode: MdDispatchDeliveryMode =
+    input.deliveryMode === 'template' ? 'template' : 'document';
 
   await query(
     `INSERT INTO public.md_dispatch_report_settings (
        account_id, enabled, send_time_ist, recipient_phones,
-       from_whatsapp_config_id, crm_endpoint_path, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, now())
+       from_whatsapp_config_id, crm_endpoint_path, delivery_mode, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, now())
      ON CONFLICT (account_id) DO UPDATE SET
        enabled = EXCLUDED.enabled,
        send_time_ist = EXCLUDED.send_time_ist,
        recipient_phones = EXCLUDED.recipient_phones,
        from_whatsapp_config_id = EXCLUDED.from_whatsapp_config_id,
        crm_endpoint_path = EXCLUDED.crm_endpoint_path,
+       delivery_mode = EXCLUDED.delivery_mode,
        last_sent_date_ist = CASE
          WHEN public.md_dispatch_report_settings.send_time_ist IS DISTINCT FROM EXCLUDED.send_time_ist
            OR (public.md_dispatch_report_settings.enabled = false AND EXCLUDED.enabled = true)
@@ -222,7 +238,7 @@ export async function upsertMdDispatchSettings(
          ELSE public.md_dispatch_report_settings.last_sent_date_ist
        END,
        updated_at = now()`,
-    [accountId, input.enabled, timeMatch, phones, input.fromWhatsappConfigId, endpoint]
+    [accountId, input.enabled, timeMatch, phones, input.fromWhatsappConfigId, endpoint, deliveryMode]
   );
 
   return getMdDispatchSettings(accountId);
@@ -354,13 +370,22 @@ export async function loadMdDispatchArtifact(
 
 export async function sendMdDispatchReportNow(
   accountId: string,
-  options?: { baseUrl?: string; overridePhones?: string[]; markDailySent?: boolean }
+  options?: {
+    baseUrl?: string;
+    overridePhones?: string[];
+    markDailySent?: boolean;
+    deliveryMode?: MdDispatchDeliveryMode;
+  }
 ): Promise<{ sentCount: number; filename: string; isSample: boolean; errors: string[] }> {
   const settings = await getMdDispatchSettings(accountId);
   const phones = options?.overridePhones?.length ? options.overridePhones : settings.recipientPhones;
   if (phones.length === 0) {
     throw new Error('At least one recipient WhatsApp number is required.');
   }
+  const deliveryMode: MdDispatchDeliveryMode =
+    options?.deliveryMode === 'template' || options?.deliveryMode === 'document'
+      ? options.deliveryMode
+      : settings.deliveryMode || 'document';
 
   const { dateIst } = getIstDateAndTime();
   const { reportDateIst, displayReportDate, isPreviousDay } = resolveReportDateIst(
@@ -411,29 +436,12 @@ export async function sendMdDispatchReportNow(
         whatsappConfigId: settings.fromWhatsappConfigId,
       });
 
-      // Check if the recipient already has an open 24-hour customer service window.
-      // Inside the 24h window, send a FREE document PDF (avoids paid template charges
-      // and Meta 131042 payment-method errors). Only use the approved template when the
-      // 24h window is closed.
-      const windowRes = await query<{ open_window: boolean }>(
-        `SELECT (last_inbound_at IS NOT NULL AND last_inbound_at >= now() - interval '23 hours 50 minutes') AS open_window
-         FROM public.conversations
-         WHERE id = $1
-         LIMIT 1`,
-        [resolved.conversationId]
-      ).catch(() => null);
-      const hasOpen24hWindow = Boolean(windowRes?.rows[0]?.open_window);
-
-      if (hasOpen24hWindow || !approvedTemplate) {
-        await sendMessageToConversation(accountId, {
-          conversationId: resolved.conversationId,
-          whatsappConfigId: resolved.whatsappConfigId,
-          messageType: 'document',
-          mediaUrl,
-          filename,
-          contentText: `MD Daily Dispatch Control Report (${displayDate})${data.isSample ? ' [Sample]' : ''}`,
-        });
-      } else {
+      if (deliveryMode === 'template') {
+        if (!approvedTemplate) {
+          throw new Error(
+            'Approved template "md_daily_dispatch_report" not found. Switch to Normal Message to send as a PDF.'
+          );
+        }
         await sendMessageToConversation(accountId, {
           conversationId: resolved.conversationId,
           whatsappConfigId: resolved.whatsappConfigId,
@@ -443,6 +451,15 @@ export async function sendMdDispatchReportNow(
           mediaUrl,
           filename,
           templateParams: [displayDate],
+        });
+      } else {
+        await sendMessageToConversation(accountId, {
+          conversationId: resolved.conversationId,
+          whatsappConfigId: resolved.whatsappConfigId,
+          messageType: 'document',
+          mediaUrl,
+          filename,
+          contentText: `MD Daily Dispatch Control Report (${displayDate})${data.isSample ? ' [Sample]' : ''}`,
         });
       }
       sentCount++;

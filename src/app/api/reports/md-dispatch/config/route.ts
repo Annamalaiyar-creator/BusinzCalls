@@ -29,6 +29,7 @@ export async function PUT(request: Request) {
         recipientPhones?: unknown;
         fromWhatsappConfigId?: unknown;
         crmEndpointPath?: unknown;
+        deliveryMode?: unknown;
       } | null;
 
       if (!body || typeof body !== 'object') {
@@ -41,6 +42,9 @@ export async function PUT(request: Request) {
           ? body.recipientPhones.split(',').map((s) => s.trim()).filter(Boolean)
           : [];
 
+      const deliveryMode =
+        body.deliveryMode === 'template' ? 'template' : 'document';
+
       const settings = await upsertMdDispatchSettings(accountId, {
         enabled: Boolean(body.enabled),
         sendTimeIst: typeof body.sendTimeIst === 'string' ? body.sendTimeIst : '18:30',
@@ -51,6 +55,7 @@ export async function PUT(request: Request) {
             : null,
         crmEndpointPath:
           typeof body.crmEndpointPath === 'string' ? body.crmEndpointPath : undefined,
+        deliveryMode,
       });
 
       return NextResponse.json({ settings });

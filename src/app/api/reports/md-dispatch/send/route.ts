@@ -11,6 +11,7 @@ export async function POST(request: Request) {
     return await withRole('admin', async ({ accountId }) => {
       const body = (await request.json().catch(() => null)) as {
         phones?: unknown;
+        deliveryMode?: unknown;
       } | null;
 
       const overridePhones = Array.isArray(body?.phones)
@@ -19,9 +20,15 @@ export async function POST(request: Request) {
           ? body.phones.split(',').map((s) => s.trim()).filter(Boolean)
           : undefined;
 
+      const deliveryMode =
+        body?.deliveryMode === 'template' || body?.deliveryMode === 'document'
+          ? body.deliveryMode
+          : undefined;
+
       const result = await sendMdDispatchReportNow(accountId, {
         overridePhones,
         markDailySent: false,
+        deliveryMode,
       });
 
       return NextResponse.json(result);
