@@ -119,6 +119,8 @@ export async function loadAiConfig(
             auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key
      FROM public.ai_configs
      WHERE account_id = $1
+       AND COALESCE(api_key, '') <> ''
+     ORDER BY (whatsapp_config_id IS NULL) DESC, is_active DESC, updated_at DESC
      LIMIT 1`,
     [accountId]
   );
