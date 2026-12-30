@@ -371,6 +371,11 @@ export function VoiceTest() {
               {t('start')}
             </Button>
           )}
+          <AutoDetectMicButton
+            onTranscript={(transcript) => {
+              if (transcript.trim()) session().ask(transcript.trim());
+            }}
+          />
           {busy && (
             <Button
               variant="outline"
@@ -666,6 +671,113 @@ export function VoiceTest() {
           </p>
         </section>
       </aside>
+    </div>
+  );
+}
+
+function AutoDetectMicButton({
+  onTranscript,
+}: {
+  onTranscript: (text: string) => void;
+}) {
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [detected, setDetected] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+    setRecording(false);
+  };
+
+  const startRecording = async () => {
+    setErr(null);
+    setDetected(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        if (blob.size < 200) return;
+        setTranscribing(true);
+        try {
+          const fd = new FormData();
+          fd.append('audio', blob, 'speech.webm');
+          const res = await fetch('/api/ai/voice-test/transcribe', {
+            method: 'POST',
+            body: fd,
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            text?: string;
+            language?: string | null;
+            error?: string;
+          };
+          if (!res.ok) {
+            setErr(data.error || 'Could not transcribe audio.');
+            return;
+          }
+          if (data.language) setDetected(data.language);
+          if (data.text) onTranscript(data.text);
+          else setErr('Could not hear speech — try speaking a little closer.');
+        } catch {
+          setErr('Network error while transcribing.');
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setErr('Microphone permission denied.');
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant={recording ? 'destructive' : 'outline'}
+        disabled={transcribing}
+        onClick={recording ? stopRecording : startRecording}
+      >
+        {transcribing ? (
+          <Loader2 className="animate-spin" />
+        ) : recording ? (
+          <PhoneOff />
+        ) : (
+          <Mic />
+        )}
+        {transcribing
+          ? 'Detecting language...'
+          : recording
+            ? 'Stop & Send'
+            : 'Auto-detect Mic'}
+      </Button>
+      {detected && (
+        <span className="bg-muted text-muted-foreground rounded-md px-2 py-0.5 text-xs font-medium capitalize">
+          {detected}
+        </span>
+      )}
+      {err && <span className="text-status-critical text-xs">{err}</span>}
     </div>
   );
 }
