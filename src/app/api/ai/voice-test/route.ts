@@ -6,6 +6,7 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { loadAiConfig } from '@/lib/ai/config';
+import { resolveAiPoolKeysForTask } from '@/lib/ai/key-pool';
 import { retrieveKnowledge } from '@/lib/ai/knowledge';
 import { latestUserMessage } from '@/lib/ai/query';
 import { localAiAllowed } from '@/lib/ai/providers/openai-compatible';
@@ -44,6 +45,18 @@ export async function POST(request: Request) {
 
     const body = await request.json().catch(() => null);
     const useLocal = body?.local === true;
+
+    if (useLocal && !localAiAllowed()) {
+      return NextResponse.json(
+        {
+          error:
+            'Local qwen2.5:7b is only available when running on your computer. On this server, add a hosted AI provider key in AI Agents → Setup.',
+          code: 'local_ai_disabled',
+          local_available: false,
+        },
+        { status: 400 }
+      );
+    }
 
     // Load the local model and its fixed instructions before the first
     // question. Local only: a hosted provider would charge for it.
@@ -96,7 +109,28 @@ export async function POST(request: Request) {
           )
         : null,
     ]);
-    const config = useLocal ? localTestConfig(saved) : saved;
+    let config = useLocal ? localTestConfig(saved) : saved;
+    if (!config && !useLocal) {
+      // Automatically fall back to an active key in the Multi-Key Pool if Setup's single key isn't saved.
+      const poolKeys = await resolveAiPoolKeysForTask(accountId, 'replies');
+      const pk = poolKeys[0];
+      if (pk) {
+        config = {
+          id: pk.id,
+          accountId,
+          provider: pk.provider,
+          apiKey: pk.apiKey,
+          baseUrl: pk.baseUrl,
+          model: pk.model,
+          systemPrompt: null,
+          replyMode: 'auto',
+          active: true,
+          embeddingsApiKey: null,
+          embeddingsModel: null,
+          embeddingsBaseUrl: null,
+        } as unknown as typeof config;
+      }
+    }
     if (!config) {
       return NextResponse.json(
         {
