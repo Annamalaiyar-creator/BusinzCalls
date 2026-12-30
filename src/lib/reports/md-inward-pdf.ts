@@ -207,12 +207,12 @@ export function appendInwardPages(doc: PDFKit.PDFDocument, data: InwardReportDat
   renderSection(
     `01  TODAY'S INWARD  |  ${data.todayRows.length} receipts`,
     data.todayRows,
-    'No inward receipts recorded for this date.'
+    'No data for today.'
   );
   renderSection(
     `02  GRN PENDING REGISTER  |  ${data.pendingRows.length} receipts including today`,
     data.pendingRows,
-    'All GRNs completed — zero pending receipts.'
+    'No pending GRN data for today.'
   );
 
   // Control rule footer

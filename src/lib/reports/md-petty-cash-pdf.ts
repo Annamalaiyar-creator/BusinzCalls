@@ -153,7 +153,7 @@ export function appendPettyCashPages(doc: PDFKit.PDFDocument, data: PettyCashRep
   }
   iy += 16;
   if (data.inwardRows.length === 0) {
-    doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5).text('No cash inward receipts on this date.', 42, iy + 8, { lineBreak: false });
+    doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.5).text('No data for today.', 42, iy + 8, { lineBreak: false });
     iy += 22;
   } else {
     for (const row of data.inwardRows.slice(0, 6)) {
@@ -218,7 +218,7 @@ export function appendPettyCashPages(doc: PDFKit.PDFDocument, data: PettyCashRep
   drawG2Head();
 
   if (data.expenseRows.length === 0) {
-    doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.8).text('No expense entries posted on this date.', 34, y + 8, { lineBreak: false });
+    doc.fillColor(C.textMuted).font('Helvetica').fontSize(7.8).text('No data for today.', 34, y + 8, { lineBreak: false });
     y += 24;
   } else {
     for (let i = 0; i < data.expenseRows.length; i++) {

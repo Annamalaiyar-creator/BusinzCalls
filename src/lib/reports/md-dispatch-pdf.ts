@@ -763,14 +763,63 @@ export async function generateMdDispatchPdfBuffer(
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(`Total: ${data.exceptions.length} open BOMs`, 38, erY + 5, { lineBreak: false });
     doc.text(totalAllL, cols[5].x, erY + 5, { lineBreak: false });
 
-    // Append live Inward & GRN section (only when live data is provided — zero dummy rows)
+    // Always include Inward & GRN section (live data when available, explicit "No data for today" otherwise)
     if (extra?.inward) {
       appendInwardPages(doc, extra.inward);
+    } else {
+      appendInwardPages(doc, {
+        companyTitle: data.companyTitle || 'VRMSTRUCTURES',
+        reportTitle: 'MD Daily Inward & GRN Control Report',
+        dateLabel: data.dateTimeLabel,
+        todayInwardCount: 0,
+        todayBillValue: 'Rs. 0',
+        todayGrnPending: '00 / 00',
+        previousGrnPending: 0,
+        totalGrnPending: 0,
+        pendingBillValue: 'Rs. 0',
+        buckets: {
+          today: { count: 0, value: 'Rs. 0' },
+          d1_3: { count: 0, value: 'Rs. 0' },
+          d4_7: { count: 0, value: 'Rs. 0' },
+          d7Plus: { count: 0, value: 'Rs. 0' },
+        },
+        todayRows: [],
+        pendingRows: [],
+      });
     }
 
-    // Append live Petty Cash & Expense Control section (only when live data is provided — zero dummy rows)
+    // Always include Petty Cash & Expense Control section (live data when available, explicit "No data for today" otherwise)
     if (extra?.pettyCash) {
       appendPettyCashPages(doc, extra.pettyCash);
+    } else {
+      appendPettyCashPages(doc, {
+        companyTitle: data.companyTitle || 'VRMSTRUCTURES',
+        companySubtitle: data.companySubtitle || 'INDIA PRIVATE LIMITED',
+        reportTitle: 'MD DAILY PETTY CASH & EXPENSE CONTROL',
+        dateTimeLabel: data.dateTimeLabel,
+        positionDateLabel: data.dateTimeLabel.split('|')[0]?.trim() || 'Today',
+        openingCash: 'Rs. 0',
+        cashInward: '+ Rs. 0',
+        cashOutward: '- Rs. 0',
+        closingCash: 'Rs. 0',
+        physicalCash: 'Rs. 0',
+        cashDifference: 'Rs. 0',
+        monthLabel: new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'Asia/Kolkata' }).format(new Date()),
+        monthOpening: 'Rs. 0',
+        monthInwardMtd: 'Rs. 0',
+        monthOutwardMtd: 'Rs. 0',
+        monthClosing: 'Rs. 0',
+        inwardRows: [],
+        inwardTotal: 'Rs. 0',
+        expenseSubtitle: 'No data for today',
+        expenseRows: [],
+        expenseTotalLabel: 'TOTAL POSTED  |  No data for today',
+        expenseTotal: 'Rs. 0',
+        mtdCategories: [],
+        mtdTotalEntries: 0,
+        mtdTotalAmount: 'Rs. 0',
+        attentionLines: ['No data for today from HRMS petty cash endpoint.'],
+      });
     }
 
     // Stamp accurate page numbers (i / N) across all buffered pages
