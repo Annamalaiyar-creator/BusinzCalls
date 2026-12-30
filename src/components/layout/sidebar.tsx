@@ -267,16 +267,14 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           className={cn(
             'focus-visible:ring-ring relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] transition-colors outline-none focus-visible:ring-2 lg:py-[7px]',
             isActive
-              ? 'bg-[#FFF1DE] font-medium text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
+              ? 'bg-primary-soft text-primary font-medium'
               : 'text-foreground/75 hover:bg-muted/60 hover:text-foreground'
           )}
         >
           <item.icon
             className={cn(
               'size-[15px] shrink-0',
-              isActive
-                ? 'text-[#1F1A14] dark:text-amber-200'
-                : 'text-muted-foreground'
+              isActive ? 'text-primary' : 'text-muted-foreground'
             )}
           />
           <span className="flex-1 truncate">{t(item.labelKey)}</span>
@@ -288,7 +286,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           {showUnreadDot && (
             <span
               aria-label={t('unreadConversations', { count: totalUnread })}
-              className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-orange-500 px-1.5 text-[10px] font-semibold text-white"
+              className="bg-primary text-primary-foreground flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold"
             >
               {totalUnread > 99 ? '99+' : totalUnread}
             </span>
@@ -378,7 +376,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                       className={cn(
                         'flex size-9 items-center justify-center rounded-xl transition-colors',
                         active
-                          ? 'bg-[#FFF1DE] text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
+                          ? 'bg-primary-soft text-primary'
                           : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
                       )}
                     >
@@ -401,7 +399,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                       className={cn(
                         'flex size-9 items-center justify-center rounded-xl transition-colors',
                         active
-                          ? 'bg-[#FFF1DE] text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
+                          ? 'bg-primary-soft text-primary'
                           : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
                       )}
                     >
@@ -421,7 +419,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                 className={cn(
                   'relative flex size-9 items-center justify-center rounded-xl transition-colors',
                   notificationsActive
-                    ? 'bg-[#FFF1DE] text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
+                    ? 'bg-primary-soft text-primary'
                     : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
                 )}
               >
@@ -439,7 +437,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               className={cn(
                 'flex size-9 items-center justify-center rounded-xl transition-colors',
                 activeRail === 'settings'
-                  ? 'bg-[#FFF1DE] text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
+                  ? 'bg-primary-soft text-primary'
                   : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
               )}
             >
@@ -547,7 +545,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                           className={cn(
                             'flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] transition-colors',
                             active
-                              ? 'bg-[#FFF1DE] font-medium text-[#1F1A14] dark:bg-amber-500/20 dark:text-amber-100'
+                              ? 'bg-primary-soft text-primary font-medium'
                               : 'text-foreground/75 hover:bg-muted/60 hover:text-foreground'
                           )}
                         >
@@ -606,7 +604,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                       className="rounded-lg"
                     />
                   ) : null}
-                  <AvatarFallback className="rounded-lg bg-emerald-700 text-xs font-semibold text-white">
+                  <AvatarFallback className="bg-primary text-primary-foreground rounded-lg text-xs font-semibold">
                     {profile?.full_name?.charAt(0)?.toUpperCase() ??
                       profile?.email?.charAt(0)?.toUpperCase() ??
                       'U'}
