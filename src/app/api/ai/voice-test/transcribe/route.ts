@@ -1,7 +1,29 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { loadAiConfig } from '@/lib/ai/config';
+import { query } from '@/lib/db/pool';
+import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveAiPoolKeysForTask } from '@/lib/ai/key-pool';
+
+function matchWhisperProvider(
+  provider: string | null | undefined,
+  baseUrl: string | null | undefined,
+  apiKey: string
+): { endpoint: string; model: string } | null {
+  const url = (baseUrl || '').toLowerCase();
+  if (url.includes('groq.com') || apiKey.startsWith('gsk_')) {
+    return {
+      endpoint: 'https://api.groq.com/openai/v1/audio/transcriptions',
+      model: 'whisper-large-v3-turbo',
+    };
+  }
+  if (provider === 'openai' || url.includes('api.openai.com') || apiKey.startsWith('sk-')) {
+    return {
+      endpoint: 'https://api.openai.com/v1/audio/transcriptions',
+      model: 'whisper-1',
+    };
+  }
+  return null;
+}
 
 /**
  * POST /api/ai/voice-test/transcribe  (agent+)
@@ -24,38 +46,63 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Recording is too large (max 10 MB).' }, { status: 400 });
     }
 
-    // Resolve Groq API key from saved AI config, Multi-Key Pool, or env.
+    // Resolve Groq or OpenAI API key from env, ANY ai_configs row, or Multi-Key Pool.
     let apiKey = (process.env.GROQ_API_KEY || '').trim();
     let endpoint = 'https://api.groq.com/openai/v1/audio/transcriptions';
     let model = 'whisper-large-v3-turbo';
+    let rowsChecked = 0;
 
     if (!apiKey) {
-      const saved = await loadAiConfig(accountId, { requireActive: false }).catch(() => null);
-      if (saved?.baseUrl?.includes('api.groq.com') && saved.apiKey) {
-        apiKey = saved.apiKey;
-      } else if (saved?.provider === 'openai' && saved.apiKey) {
-        apiKey = saved.apiKey;
-        endpoint = 'https://api.openai.com/v1/audio/transcriptions';
-        model = 'whisper-1';
+      const { rows } = await query<{
+        provider: string;
+        base_url: string | null;
+        api_key: string | null;
+      }>(
+        `SELECT provider, base_url, api_key
+         FROM public.ai_configs
+         WHERE account_id = $1 AND COALESCE(api_key, '') <> ''
+         ORDER BY is_active DESC, (whatsapp_config_id IS NULL) DESC, updated_at DESC`,
+        [accountId]
+      ).catch(() => ({ rows: [] }));
+      rowsChecked = rows.length;
+      for (const r of rows) {
+        if (!r.api_key) continue;
+        try {
+          const decrypted = decrypt(r.api_key).trim();
+          const match = matchWhisperProvider(r.provider, r.base_url, decrypted);
+          if (match) {
+            apiKey = decrypted;
+            endpoint = match.endpoint;
+            model = match.model;
+            break;
+          }
+        } catch {
+          // Skip undecryptable row and continue checking others
+        }
       }
     }
 
     if (!apiKey) {
       const pool = await resolveAiPoolKeysForTask(accountId, 'replies');
-      const groqKey = pool.find((k) => k.baseUrl?.includes('api.groq.com') && k.apiKey);
-      const oaiKey = pool.find((k) => k.provider === 'openai' && k.apiKey);
-      if (groqKey) {
-        apiKey = groqKey.apiKey;
-      } else if (oaiKey) {
-        apiKey = oaiKey.apiKey;
-        endpoint = 'https://api.openai.com/v1/audio/transcriptions';
-        model = 'whisper-1';
+      for (const pk of pool) {
+        const match = matchWhisperProvider(pk.provider, pk.baseUrl, pk.apiKey.trim());
+        if (match) {
+          apiKey = pk.apiKey.trim();
+          endpoint = match.endpoint;
+          model = match.model;
+          break;
+        }
       }
     }
 
     if (!apiKey) {
       return NextResponse.json(
-        { error: 'Add a Groq or OpenAI API key in AI Agents → Setup to enable automatic language detection.' },
+        {
+          error:
+            rowsChecked > 0
+              ? 'Your saved AI key could not be decrypted or is not a Groq/OpenAI key. Re-save your Groq API key in AI Agents → Setup.'
+              : 'Add a Groq or OpenAI API key in AI Agents → Setup to enable automatic language detection.',
+        },
         { status: 400 }
       );
     }
