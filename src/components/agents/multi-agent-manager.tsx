@@ -74,7 +74,7 @@ const PROVIDER_PRESETS: Array<{
     { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: null, defaultModel: 'gpt-5.4-mini' },
     { id: 'anthropic', label: 'Anthropic', provider: 'anthropic', baseUrl: null, defaultModel: 'claude-haiku-4-5-20251001' },
     { id: 'groq', label: 'Groq (Free Tier)', provider: 'openai_compatible', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'openai/gpt-oss-20b' },
-    { id: 'gemini', label: 'Google Gemini', provider: 'openai_compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash' },
+    { id: 'gemini', label: 'Google Gemini', provider: 'openai_compatible', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash-lite' },
     { id: 'openrouter', label: 'OpenRouter', provider: 'openai_compatible', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'openai/gpt-4o-mini' },
     { id: 'mistral', label: 'Mistral', provider: 'openai_compatible', baseUrl: 'https://api.mistral.ai/v1', defaultModel: 'mistral-small-latest' },
     { id: 'ollama', label: 'Ollama (Local Free)', provider: 'openai_compatible', baseUrl: 'http://localhost:11434/v1', defaultModel: 'llama3.2' },

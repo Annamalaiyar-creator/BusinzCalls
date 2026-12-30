@@ -43,7 +43,7 @@ const PRESETS: Record<string, { label: string; provider: AiProvider; baseUrl: st
     label: 'Google Gemini (Free Tier)',
     provider: 'openai_compatible',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-2.5-flash-lite',
   },
   deepseek: {
     label: 'DeepSeek',
