@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveAiPoolKeysForTask } from '@/lib/ai/key-pool';
@@ -16,7 +17,11 @@ function matchWhisperProvider(
       model: 'whisper-large-v3-turbo',
     };
   }
-  if (provider === 'openai' || url.includes('api.openai.com') || apiKey.startsWith('sk-')) {
+  if (
+    provider === 'openai' ||
+    url.includes('api.openai.com') ||
+    apiKey.startsWith('sk-')
+  ) {
     return {
       endpoint: 'https://api.openai.com/v1/audio/transcriptions',
       model: 'whisper-1',
@@ -36,14 +41,33 @@ function matchWhisperProvider(
 export async function POST(request: Request) {
   try {
     const { accountId } = await requireRole('agent');
+    // Saved keys are read inside the account's tenant scope (see voice-test).
+    return await runWithTenantScopeSafe({ accountId }, () =>
+      transcribe(request, accountId)
+    );
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
 
+async function transcribe(
+  request: Request,
+  accountId: string
+): Promise<Response> {
+  try {
     const form = await request.formData().catch(() => null);
     const file = form?.get('audio');
     if (!(file instanceof File) || file.size === 0) {
-      return NextResponse.json({ error: 'No audio recording received.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'No audio recording received.' },
+        { status: 400 }
+      );
     }
     if (file.size > 10 * 1024 * 1024) {
-      return NextResponse.json({ error: 'Recording is too large (max 10 MB).' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Recording is too large (max 10 MB).' },
+        { status: 400 }
+      );
     }
 
     // Resolve Groq or OpenAI API key from env, ANY ai_configs row, or Multi-Key Pool.
@@ -85,7 +109,11 @@ export async function POST(request: Request) {
     if (!apiKey) {
       const pool = await resolveAiPoolKeysForTask(accountId, 'replies');
       for (const pk of pool) {
-        const match = matchWhisperProvider(pk.provider, pk.baseUrl, pk.apiKey.trim());
+        const match = matchWhisperProvider(
+          pk.provider,
+          pk.baseUrl,
+          pk.apiKey.trim()
+        );
         if (match) {
           apiKey = pk.apiKey.trim();
           endpoint = match.endpoint;
@@ -128,7 +156,10 @@ export async function POST(request: Request) {
 
     if (!res.ok) {
       return NextResponse.json(
-        { error: data.error?.message || `Transcription failed (HTTP ${res.status})` },
+        {
+          error:
+            data.error?.message || `Transcription failed (HTTP ${res.status})`,
+        },
         { status: 502 }
       );
     }

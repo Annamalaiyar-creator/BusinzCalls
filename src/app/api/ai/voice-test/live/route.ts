@@ -9,6 +9,7 @@ import {
   readFacts,
   readMessages,
 } from '@/lib/voice/answer-stream';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { liveSession } from '@/lib/voice/live-session';
 
 const t = getT('Api');
@@ -19,6 +20,18 @@ export async function POST(request: Request) {
   const session = liveSession(request);
   if (!session)
     return NextResponse.json({ code: 'call_expired' }, { status: 401 });
+  // Knowledge lookups read the account's rows, so they need its tenant scope.
+  return runWithTenantScopeSafe(
+    { accountId: session.accountId, userId: session.userId },
+    () => reply(request, started, session)
+  );
+}
+
+async function reply(
+  request: Request,
+  started: number,
+  session: NonNullable<ReturnType<typeof liveSession>>
+): Promise<Response> {
   const limit = checkRateLimit(`ai-voice-live:${session.userId}`, LIMIT);
   if (!limit.success) return rateLimitResponse(limit);
 

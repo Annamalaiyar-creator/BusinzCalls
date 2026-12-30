@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -36,7 +37,23 @@ export async function POST(request: Request) {
   const started = performance.now();
   try {
     const { accountId, userId } = await requireRole('agent');
+    // Reads of saved AI keys must run in the account's tenant scope; without
+    // it, row-level security hides them and every call says "not configured".
+    return await runWithTenantScopeSafe({ accountId, userId }, () =>
+      answer(request, started, accountId, userId)
+    );
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
 
+async function answer(
+  request: Request,
+  started: number,
+  accountId: string,
+  userId: string
+): Promise<Response> {
+  try {
     for (const limit of [
       checkRateLimit(`ai-voice-test:${userId}`, RATE_LIMITS.aiDraft),
       checkRateLimit(`ai-draft-acct:${accountId}`, RATE_LIMITS.aiDraftAccount),
