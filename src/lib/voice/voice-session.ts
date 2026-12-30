@@ -200,6 +200,8 @@ export class VoiceSession {
   lang = 'en-US';
   /** Detect each caller's language instead of using `lang`. */
   auto = false;
+  /** The style the caller just used, such as "Tanglish". */
+  private callerStyle: string | null = null;
   voiceURI: string | null = null;
   speak = true;
   /** Use the model on this machine instead of the saved AI setup. */
@@ -238,13 +240,14 @@ export class VoiceSession {
       return;
     }
     this.auto = false;
+    this.callerStyle = null;
     this.lang = value;
   }
 
   /** The caller's language, named for the reply, when it isn't English. */
   private callerName(): string | null {
     if (isEnglishTag(this.lang)) return null;
-    return languageForTag(this.lang)?.name ?? null;
+    return this.callerStyle ?? languageForTag(this.lang)?.name ?? null;
   }
 
   /** The language the server voice speaks, when on-device voices can't. */
@@ -552,7 +555,10 @@ export class VoiceSession {
     this.emptyRounds = 0;
     // A language Whisper names but we don't support keeps the last one.
     const detected = languageFromWhisper(heard.language);
-    if (detected) this.lang = detected.tag;
+    if (detected) {
+      this.lang = detected.tag;
+      this.callerStyle = detected.name;
+    }
     this.respond(heard.text, turn.stoppedAt, performance.now());
   }
 

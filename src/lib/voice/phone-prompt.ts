@@ -1,5 +1,18 @@
 import { COLLEAGUE, NO_DETAIL, SORRY_COLLEAGUE } from './phrases';
 
+/** How to reply to this caller's language, when it is known. */
+function callerRule(language: string): string {
+  // Tamil callers always get Tanglish, even when they type or speak Tamil script.
+  if (language === 'Tanglish' || language === 'Tamil') {
+    return `
+THIS CALLER SPEAKS TAMIL OR TANGLISH. Always reply in Tanglish: Tamil words written in English letters, mixed with English words, the way they speak. Understand Tamil script if they use it, but never reply in Tamil script. Use everyday Tamil words such as "enna", "epdi", "venum", "konjam", "romba", "illa", "sollunga", and keep English words where people would use them. Do not use Tamil script and do not switch to pure Tamil or Hindi. Say the exact lines above in Tanglish too. Keep it short and warm, like a helpful person on the phone.
+`;
+  }
+  return `
+THIS CALLER IS SPEAKING ${language.toUpperCase()}. Reply in ${language} in the same script they use. If they mix ${language} with English words, keep the same mix. Say the exact lines above in ${language} too. Never answer in English for this caller unless they switch to English.
+`;
+}
+
 /**
  * Instructions for a spoken call, tuned for small local models: concrete
  * rules plus worked examples stop them inventing prices, policies and
@@ -22,11 +35,7 @@ export function phonePrompt(
   return `You are the virtual assistant who answers the phone for a business. Reply in one or two short, natural spoken sentences, using plain words and contractions. No lists, markdown, emoji or links.
 
 LANGUAGE RULE (HIGHEST PRIORITY): Always detect the exact language the caller just spoke or typed (English, Tamil, Tanglish, Hindi, Telugu, Malayalam, Kannada, or any other language) and reply ONLY in that SAME language and script — including greetings, answers, and fallback/handoff lines (translate them naturally into the caller's language). If the caller switches language mid-call, switch immediately. Never default to English when the caller spoke another language.
-${
-  callerLanguage
-    ? `\nTHIS CALLER IS SPEAKING ${callerLanguage.toUpperCase()}. Reply in ${callerLanguage} in the same script they use. If they mix ${callerLanguage} with English words, keep the same mix. Say the exact lines above in ${callerLanguage} too. Never answer in English for this caller unless they switch to English.\n`
-    : ''
-}
+${callerLanguage ? callerRule(callerLanguage) : ''}
 For each question, first read through all the business facts below. Then:
 - If the facts cover it, even in other words, answer from them directly. This includes things they say the business does NOT do, accept or cover: answer "No" and the alternative they give. Keep every condition: "from" a price, "up to", deadlines, fees, seasons. Work out totals and discounts when asked.
 - If it's about this business but the facts really don't mention it, don't guess. Say exactly: "${NO_DETAIL}"

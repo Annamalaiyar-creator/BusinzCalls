@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUTO_LANGUAGE,
+  classifyCallerSpeech,
   isEnglishTag,
   languageForTag,
   languageFromWhisper,
@@ -55,5 +56,32 @@ describe('isEnglishTag', () => {
     expect(isEnglishTag('en-US')).toBe(true);
     expect(isEnglishTag('en-IN')).toBe(true);
     expect(isEnglishTag('ta-IN')).toBe(false);
+  });
+});
+
+describe('classifyCallerSpeech', () => {
+  it('keeps Tamil script as Tamil', () => {
+    expect(classifyCallerSpeech('வணக்கம், எவ்வளவு?', 'english')).toBe('tamil');
+  });
+
+  it('reads Tamil in English letters as Tanglish, even when Whisper says Hindi', () => {
+    expect(
+      classifyCallerSpeech('enna da epdi irukinga romba nandri', 'hindi')
+    ).toBe('tanglish');
+    expect(classifyCallerSpeech('venum konjam illa', 'english')).toBe(
+      'tanglish'
+    );
+  });
+
+  it('keeps real Hindi as Hindi', () => {
+    expect(classifyCallerSpeech('kya aap ka naam kya hai', 'hindi')).toBe(
+      'hindi'
+    );
+  });
+
+  it('keeps English as English when there are no Tamil or Hindi words', () => {
+    expect(classifyCallerSpeech('how much is the price', 'english')).toBe(
+      'english'
+    );
   });
 });

@@ -14,12 +14,21 @@ it('says so when it knows nothing', () => {
 });
 
 it('answers in the caller language when one is known', () => {
-  const prompt = phonePrompt([], wednesday, 'Tamil');
-  expect(prompt).toContain('THIS CALLER IS SPEAKING TAMIL');
-  expect(prompt).toContain('Reply in Tamil');
+  const prompt = phonePrompt([], wednesday, 'Hindi');
+  expect(prompt).toContain('THIS CALLER IS SPEAKING HINDI');
+  expect(prompt).toContain('Reply in Hindi');
   expect(prompt).toContain('keep the same mix');
 });
 
 it('leaves the language rule alone when none is known', () => {
   expect(phonePrompt([], wednesday)).not.toContain('THIS CALLER IS SPEAKING');
+});
+
+it('replies in Tanglish, English letters, for Tamil and Tanglish callers', () => {
+  for (const language of ['Tanglish', 'Tamil']) {
+    const prompt = phonePrompt([], wednesday, language);
+    expect(prompt).toContain('Always reply in Tanglish');
+    expect(prompt).toContain('English letters');
+    expect(prompt).toContain('never reply in Tamil script');
+  }
 });

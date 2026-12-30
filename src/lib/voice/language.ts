@@ -17,6 +17,7 @@ interface Language {
 const LANGUAGES: readonly Language[] = [
   { whisper: 'english', tag: 'en-US', name: 'English' },
   { whisper: 'tamil', tag: 'ta-IN', name: 'Tamil' },
+  { whisper: 'tanglish', tag: 'ta-IN', name: 'Tanglish' },
   { whisper: 'hindi', tag: 'hi-IN', name: 'Hindi' },
   { whisper: 'telugu', tag: 'te-IN', name: 'Telugu' },
   { whisper: 'malayalam', tag: 'ml-IN', name: 'Malayalam' },
@@ -71,3 +72,49 @@ export function speechCode(tag: string): string | null {
   if (!found) return null;
   return found.tag.startsWith('zh') ? 'zh-CN' : found.tag.split('-')[0];
 }
+
+/** Tamil written in English letters, as people type and speak it. */
+const TAMIL_LATIN = new Set(
+  `enna epdi eppadi irukinga irukeenga iruku illa illai venum vendum konjam
+   romba nandri sollunga panna pannalam pannunga enga eppo yaar ippo appo da di
+   sari seri vanakkam unga ungaluku enakku naan nee neenga paakalam kedaikuma
+   evlo evvalavu aama illaiya kandippa mudiyum mudiyathu theriyum theriyadhu
+   thevai vaanga ille`.split(/\s+/)
+);
+
+/** Hindi written in English letters. */
+const HINDI_LATIN = new Set(
+  `kya kyun kaise hai hain nahi nahin aap aapka mujhe mera mere kab kaha
+   kitna chahiye theek accha bhai ji hoga karna bolo batao kyunki`.split(/\s+/)
+);
+
+/**
+ * The language the caller really spoke, from the words Whisper wrote. Whisper
+ * often reports Tamil in English letters as Hindi or English, so the words
+ * decide when they clearly say so. Returns a Whisper-style name, or
+ * "tanglish" for Tamil in English letters.
+ */
+export function classifyCallerSpeech(
+  text: string,
+  whisperLanguage: string | null | undefined
+): string | null {
+  const reported = (whisperLanguage ?? '').trim().toLowerCase() || null;
+  if (/[\u0B80-\u0BFF]/.test(text)) return 'tamil';
+  if (/[\u0900-\u097F]/.test(text)) return 'hindi';
+
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const tamil = words.filter((w) => TAMIL_LATIN.has(w)).length;
+  const hindi = words.filter((w) => HINDI_LATIN.has(w)).length;
+
+  if (tamil >= 2 && tamil > hindi) return 'tanglish';
+  if (tamil === 1 && hindi === 0 && words.length <= 4) return 'tanglish';
+  if (hindi >= 2 && hindi > tamil) return 'hindi';
+  return reported;
+}
+
+/** Tamil in English letters, named for the reply. */
+export const TANGLISH = 'tanglish';

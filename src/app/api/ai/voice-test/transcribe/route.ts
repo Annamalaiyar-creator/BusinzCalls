@@ -4,6 +4,14 @@ import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveAiPoolKeysForTask } from '@/lib/ai/key-pool';
+import { classifyCallerSpeech } from '@/lib/voice/language';
+
+/**
+ * Tells Whisper what to expect, so Tamil typed or spoken in English letters
+ * is written as it sounds rather than guessed as Hindi or English.
+ */
+const SPEECH_HINT =
+  'Customer calls a business. They speak Tamil, Tanglish (Tamil in English letters), Hindi and English. Examples: enna da, epdi irukinga, romba nandri, venum, illa, konjam, sollunga.';
 
 function matchWhisperProvider(
   provider: string | null | undefined,
@@ -139,6 +147,7 @@ async function transcribe(
     upstream.append('file', file, file.name || 'recording.webm');
     upstream.append('model', model);
     upstream.append('response_format', 'verbose_json');
+    upstream.append('prompt', SPEECH_HINT);
     // Intentionally omit `language` so Whisper auto-detects the spoken language.
 
     const res = await fetch(endpoint, {
@@ -164,9 +173,11 @@ async function transcribe(
       );
     }
 
+    const text = (data.text || '').trim();
     return NextResponse.json({
-      text: (data.text || '').trim(),
-      language: (data.language || '').trim() || null,
+      text,
+      // Corrected from the words, so Tamil in English letters isn't read as Hindi.
+      language: classifyCallerSpeech(text, data.language) ?? null,
     });
   } catch (err) {
     return toErrorResponse(err);
