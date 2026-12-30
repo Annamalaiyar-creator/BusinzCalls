@@ -270,6 +270,246 @@ export function resolveReportDateIst(sendTimeIst?: string, now = new Date()): {
   return { reportDateIst, displayReportDate, isPreviousDay };
 }
 
+const EMPTY_CARD = (label: string, accentColor = '#0D2B56') => ({
+  label,
+  value: '0',
+  sublabel: '',
+  accentColor,
+});
+
+function normalizeLiveDispatchPayload(raw: Record<string, unknown>): MdDispatchReportData {
+  // Already in exact MdDispatchReportData shape?
+  const ensure4 = (
+    arr: unknown,
+    fallback: [
+      MdDispatchReportData['todayCards'][0],
+      MdDispatchReportData['todayCards'][1],
+      MdDispatchReportData['todayCards'][2],
+      MdDispatchReportData['todayCards'][3],
+    ]
+  ): [
+    MdDispatchReportData['todayCards'][0],
+    MdDispatchReportData['todayCards'][1],
+    MdDispatchReportData['todayCards'][2],
+    MdDispatchReportData['todayCards'][3],
+  ] => {
+    const src = Array.isArray(arr) ? arr : [];
+    const pick = (i: number) => {
+      const item = src[i] as Record<string, unknown> | undefined;
+      if (!item || typeof item !== 'object') return fallback[i];
+      return {
+        label: String(item.label ?? fallback[i].label),
+        value: String(item.value ?? fallback[i].value),
+        sublabel: String(item.sublabel ?? fallback[i].sublabel),
+        accentColor: String(item.accentColor ?? fallback[i].accentColor),
+        valueColor: item.valueColor ? String(item.valueColor) : fallback[i].valueColor,
+      };
+    };
+    return [pick(0), pick(1), pick(2), pick(3)];
+  };
+
+  const dp = (raw.dispatchPerformance ?? {}) as Record<string, unknown>;
+  const om = (raw.overdueMovement ?? {}) as Record<string, unknown>;
+  const vr = (raw.valueAtRisk ?? {}) as Record<string, unknown>;
+  const pa = (raw.planAchievement ?? {}) as Record<string, unknown>;
+  const ag = (raw.ageing ?? {}) as Record<string, Record<string, unknown>>;
+
+  const todayCreated = Number(dp.todayCreated ?? 0);
+  const todayDispatched = Number(dp.todayDispatched ?? 0);
+  const todayPending = Number(dp.todayPending ?? 0);
+  const todayFuture = Number(dp.todayFuture ?? 0);
+
+  const rawTodayBoms = Array.isArray(raw.todayBoms) ? raw.todayBoms : [];
+  const todayBoms = rawTodayBoms.map((b: Record<string, unknown>) => {
+    const statusStr = String(b.status ?? '').toUpperCase();
+    const tone: 'green' | 'amber' | 'blue' =
+      b.tone === 'green' || b.tone === 'amber' || b.tone === 'blue'
+        ? b.tone
+        : statusStr.includes('DISPATCH')
+          ? 'green'
+          : statusStr.includes('SCHEDULED') || statusStr.includes('FUTURE')
+            ? 'blue'
+            : 'amber';
+    return {
+      bomNumber: String(b.bomNumber ?? b.bom ?? '-'),
+      customerName: String(b.customerName ?? b.customer ?? 'Unknown'),
+      promisedDispatch: String(b.promisedDispatch ?? b.promise ?? '-'),
+      statusReason: String(b.statusReason ?? b.reason ?? b.status ?? '-'),
+      tone,
+    };
+  });
+
+  const rawExceptions = Array.isArray(raw.exceptions) ? raw.exceptions : [];
+  const exceptions = rawExceptions.map((e: Record<string, unknown>) => ({
+    bom: String(e.bom ?? '-'),
+    customer: String(e.customer ?? 'Unknown'),
+    placed: String(e.placed ?? '-'),
+    promise: String(e.promise ?? '-'),
+    days: Number(e.days ?? 0) || 0,
+    rsL: String(e.rsL ?? '0.00'),
+    statusReason: String(e.statusReason ?? '-'),
+    owner: String(e.owner ?? 'Unassigned'),
+    revised: String(e.revised ?? '-'),
+    fails: Number(e.fails ?? 0) || 0,
+    md: Boolean(e.md),
+  }));
+
+  const rawDepts = Array.isArray(raw.departmentRows ?? raw.departments)
+    ? ((raw.departmentRows ?? raw.departments) as Record<string, unknown>[])
+    : [];
+  const departmentRows = rawDepts.map((d) => ({
+    department: String(d.department ?? d.dept ?? 'Other'),
+    open: Number(d.open ?? 0) || 0,
+    critical: Number(d.critical ?? d.missed ?? 0) || 0,
+    valueL: String(d.valueL ?? d.rsL ?? '0.00'),
+  }));
+
+  const totalOpen = Number(om.totalOpen ?? exceptions.length);
+  const critical7Plus = Number(om.critical7Plus ?? exceptions.filter((e) => e.days >= 7).length);
+  const totalValueL = String(
+    vr.rsL ?? exceptions.reduce((s, e) => s + (Number(e.rsL) || 0), 0).toFixed(2)
+  );
+  const criticalRsL = String(vr.criticalRsL ?? '0.00');
+
+  const rawAgeingRows = Array.isArray(raw.ageingRows) ? raw.ageingRows : null;
+  const ageingRows = rawAgeingRows
+    ? (rawAgeingRows as MdDispatchReportData['ageingRows'])
+    : [
+        {
+          bucket: '0 days (Today)',
+          countLabel: `${Number(ag.d0?.count ?? 0)} BOMs`,
+          valueLabel: `Rs. ${String(ag.d0?.rsL ?? '0.00')} L`,
+          pct: totalOpen > 0 ? Math.round((Number(ag.d0?.count ?? 0) / totalOpen) * 100) : 0,
+          barColor: '#2563EB',
+          valueColor: '#0D2B56',
+        },
+        {
+          bucket: '1-3 days',
+          countLabel: `${Number(ag.d1_3?.count ?? 0)} BOMs`,
+          valueLabel: `Rs. ${String(ag.d1_3?.rsL ?? '0.00')} L`,
+          pct: totalOpen > 0 ? Math.round((Number(ag.d1_3?.count ?? 0) / totalOpen) * 100) : 0,
+          barColor: '#D97706',
+          valueColor: '#B45309',
+        },
+        {
+          bucket: '4-6 days',
+          countLabel: `${Number(ag.d4_6?.count ?? 0)} BOMs`,
+          valueLabel: `Rs. ${String(ag.d4_6?.rsL ?? '0.00')} L`,
+          pct: totalOpen > 0 ? Math.round((Number(ag.d4_6?.count ?? 0) / totalOpen) * 100) : 0,
+          barColor: '#EA580C',
+          valueColor: '#C2410C',
+        },
+        {
+          bucket: '7+ days (Critical)',
+          countLabel: `${Number(ag.d7Plus?.count ?? 0)} BOMs`,
+          valueLabel: `Rs. ${String(ag.d7Plus?.rsL ?? '0.00')} L`,
+          pct: totalOpen > 0 ? Math.round((Number(ag.d7Plus?.count ?? 0) / totalOpen) * 100) : 0,
+          barColor: '#DC2626',
+          valueColor: '#B91C1C',
+        },
+      ];
+
+  const rawDecisions = Array.isArray(raw.decisions ?? raw.mdDecisions)
+    ? ((raw.decisions ?? raw.mdDecisions) as Record<string, unknown>[])
+    : [];
+  const decisions = rawDecisions.slice(0, 6).map((d) => ({
+    bom: String(d.bom ?? '-'),
+    customer: String(d.customer ?? 'Unknown'),
+    days: d.days !== undefined ? `${String(d.days)}d` : '-',
+    valueL: String(d.valueL ?? d.rsL ?? '0.00'),
+    action: String(d.action ?? '-'),
+    meta: String(d.meta ?? `${String(d.owner ?? 'Unassigned')}`),
+  }));
+
+  const rawTrend = Array.isArray(raw.trendPoints ?? raw.trend7d)
+    ? ((raw.trendPoints ?? raw.trend7d) as Record<string, unknown>[])
+    : [];
+  const trendPoints = rawTrend.map((tp) => ({
+    dateLabel: String(tp.dateLabel ?? tp.date ?? ''),
+    pct: Number(tp.pct ?? 0) || 0,
+  }));
+
+  return {
+    companyTitle: String(raw.companyTitle ?? 'VRMSTRUCTURES'),
+    companySubtitle: String(raw.companySubtitle ?? 'INDIA PRIVATE LIMITED'),
+    reportTitle: String(raw.reportTitle ?? 'MD Daily Dispatch Control Report'),
+    dateTimeLabel: String(raw.dateTimeLabel ?? formatIstDateTimeLabel()),
+    isSample: false,
+    todaySummaryHeading: String(raw.todaySummaryHeading ?? "Today's BOM Summary"),
+    todayCards: ensure4(raw.todayCards, [
+      { ...EMPTY_CARD('Created', '#0D2B56'), value: String(todayCreated) },
+      { ...EMPTY_CARD('Dispatched', '#15803D'), value: String(todayDispatched) },
+      { ...EMPTY_CARD('Pending', '#B45309'), value: String(todayPending) },
+      { ...EMPTY_CARD('Future', '#1D4ED8'), value: String(todayFuture) },
+    ]),
+    perfCards: ensure4(raw.perfCards, [
+      {
+        label: 'Plan Achievement',
+        value: `${String(pa.pct ?? '100.0')}%`,
+        sublabel: `Target ${String(pa.target ?? '95.0')}%`,
+        accentColor: '#15803D',
+      },
+      {
+        label: 'Cleared Today',
+        value: String(dp.clearedToday ?? pa.cleared ?? 0),
+        sublabel: `of ${String(dp.dueToday ?? pa.due ?? 0)} due`,
+        accentColor: '#0D2B56',
+      },
+      {
+        label: 'Dispatched Today',
+        value: String(todayDispatched),
+        sublabel: `of ${todayCreated} created`,
+        accentColor: '#15803D',
+      },
+      {
+        label: 'Pending Today',
+        value: String(todayPending),
+        sublabel: `${todayFuture} future`,
+        accentColor: '#B45309',
+      },
+    ]),
+    perfFootnote: String(raw.perfFootnote ?? 'Live data from Businz CRM BOM & Dispatch records.'),
+    overdueCards: ensure4(raw.overdueCards, [
+      { label: 'Prior Overdue', value: String(om.priorOverdue ?? 0), sublabel: '1+ days overdue', accentColor: '#B45309' },
+      { label: 'Due Today', value: String(om.missedToday ?? 0), sublabel: '0 days overdue', accentColor: '#0D2B56' },
+      { label: 'Total Open', value: String(totalOpen), sublabel: 'Active un-dispatched', accentColor: '#0D2B56' },
+      { label: 'Critical (7+d)', value: String(critical7Plus), sublabel: 'MD escalation', accentColor: '#B91C1C', valueColor: '#B91C1C' },
+    ]),
+    attentionCards: ensure4(raw.attentionCards, [
+      { label: 'Value at Risk', value: `Rs. ${totalValueL} L`, sublabel: `${totalOpen} open BOMs`, accentColor: '#0D2B56' },
+      { label: 'Critical Value', value: `Rs. ${criticalRsL} L`, sublabel: `${critical7Plus} BOMs (7+d)`, accentColor: '#B91C1C', valueColor: '#B91C1C' },
+      { label: 'Departments', value: String(departmentRows.length), sublabel: 'With open BOMs', accentColor: '#D97706' },
+      { label: 'MD Decisions', value: String(decisions.length), sublabel: 'Priority escalations', accentColor: '#B91C1C' },
+    ]),
+    ageingRows,
+    ageingTotalCount: String(raw.ageingTotalCount ?? `${totalOpen} BOMs`),
+    ageingTotalValue: String(raw.ageingTotalValue ?? `Rs. ${totalValueL} L`),
+    departmentRows,
+    departmentTotalOpen: Number(raw.departmentTotalOpen ?? departmentRows.reduce((s, d) => s + d.open, 0)),
+    departmentTotalCritical: Number(raw.departmentTotalCritical ?? departmentRows.reduce((s, d) => s + d.critical, 0)),
+    departmentTotalValueL: String(
+      raw.departmentTotalValueL ??
+        departmentRows.reduce((s, d) => s + (Number(d.valueL) || 0), 0).toFixed(2)
+    ),
+    decisions,
+    tomorrowPlanned: Number(raw.tomorrowPlanned ?? todayFuture),
+    tomorrowReady: Number(raw.tomorrowReady ?? 0),
+    tomorrowAtRisk: Number(raw.tomorrowAtRisk ?? todayPending),
+    tomorrowBreakdown: String(raw.tomorrowBreakdown ?? `Open BOMs: ${totalOpen}, Critical (7+d): ${critical7Plus}`),
+    tomorrowSummary: String(raw.tomorrowSummary ?? `${todayFuture} future scheduled`),
+    tomorrowNote: String(raw.tomorrowNote ?? 'Live Businz CRM snapshot.'),
+    targetPct: Number(raw.targetPct ?? pa.target ?? 95),
+    trendPoints,
+    todayDispatchedCount: Number(raw.todayDispatchedCount ?? todayDispatched),
+    todayPendingCount: Number(raw.todayPendingCount ?? todayPending),
+    todayFutureCount: Number(raw.todayFutureCount ?? todayFuture),
+    exceptionsPriorCount: Number(raw.exceptionsPriorCount ?? om.priorOverdue ?? 0),
+    exceptionsMissedTodayCount: Number(raw.exceptionsMissedTodayCount ?? om.missedToday ?? 0),
+    todayBoms,
+    exceptions,
+  };
+}
+
 export async function fetchMdDispatchReportData(
   accountId: string,
   crmEndpointPath?: string,
@@ -317,12 +557,8 @@ export async function fetchMdDispatchReportData(
       if (res.ok) {
         const json = (await res.json()) as { data?: Partial<MdDispatchReportData> } | Partial<MdDispatchReportData>;
         const payload = 'data' in json && json.data ? json.data : (json as Partial<MdDispatchReportData>);
-        if (payload && Array.isArray(payload.todayCards) && Array.isArray(payload.todayBoms)) {
-          return {
-            ...(payload as MdDispatchReportData),
-            dateTimeLabel: payload.dateTimeLabel || formatIstDateTimeLabel(),
-            isSample: false,
-          };
+        if (payload && (Array.isArray(payload.todayCards) || Array.isArray(payload.todayBoms) || Array.isArray(payload.exceptions))) {
+          return normalizeLiveDispatchPayload(payload as unknown as Record<string, unknown>);
         }
         failureReason = `CRM endpoint (${url}) returned unexpected JSON format.`;
       } else {
