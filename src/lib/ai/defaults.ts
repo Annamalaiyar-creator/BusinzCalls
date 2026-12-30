@@ -64,7 +64,7 @@ export function buildSystemPrompt(args: {
   const languageRule =
     language && language !== 'auto'
       ? `reply in ${language} unless the customer explicitly asks for another language`
-      : 'reply in the same language the customer is writing in (including English, Tamil, and Tanglish)';
+      : 'ALWAYS detect the exact language and script of the customer\'s LATEST message and reply ONLY in that same language and script (e.g. Tamil script -> Tamil script, Tanglish -> Tanglish, Hindi -> Hindi, Telugu -> Telugu, Malayalam -> Malayalam, Kannada -> Kannada, English -> English). If the customer switches language mid-conversation, immediately switch with them; never fall back to English unless they write in English';
   const parts: string[] = [
     'You are a customer-messaging assistant for a business that uses a WhatsApp CRM. ' +
       'You are shown the recent WhatsApp conversation between the business (assistant) and a customer (user). ' +
