@@ -87,7 +87,7 @@ function drawTableHeader(doc: PDFKit.PDFDocument, y: number, cols: Array<{ label
  * Landscape A4 (841.89 x 595.28) to cleanly fit all 13 columns matching VRM_Inward_latest.pdf.
  */
 export function appendInwardPages(doc: PDFKit.PDFDocument, data: InwardReportData): void {
-  doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
+  doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
   const w = doc.page.width;
   const maxY = doc.page.height - 46;
   let y = drawHeader(doc, data);
@@ -151,7 +151,7 @@ export function appendInwardPages(doc: PDFKit.PDFDocument, data: InwardReportDat
 
   const renderSection = (title: string, rows: InwardRow[], emptyText: string) => {
     if (y + 52 > maxY) {
-      doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
+      doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
       y = drawHeader(doc, data);
     }
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(9.5).text(title, 28, y, { lineBreak: false });
@@ -168,7 +168,7 @@ export function appendInwardPages(doc: PDFKit.PDFDocument, data: InwardReportDat
       const r = rows[i];
       const rowH = 19;
       if (y + rowH > maxY) {
-        doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
+        doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
         y = drawHeader(doc, data);
         doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(9).text(`${title} (continued)`, 28, y, { lineBreak: false });
         y += 13;

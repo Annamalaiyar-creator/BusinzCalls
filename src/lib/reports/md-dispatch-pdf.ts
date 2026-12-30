@@ -360,7 +360,7 @@ export async function generateMdDispatchPdfBuffer(
     // Hero card
     doc.roundedRect(34, r1Y, heroW, r1H, 8).fill(C.navyDark);
     doc.fillColor('#CBD5E1').font('Helvetica-Bold').fontSize(9.5).text('Plan achievement today', 52, r1Y + 18, { lineBreak: false });
-    const achValue = data.perfCards[3]?.value ?? '0%';
+    const achValue = data.perfCards[0]?.value ?? '0%';
     const achNum = Math.max(0, Math.min(100, parseNum(achValue)));
     doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(34).text(achValue, 52, r1Y + 42, { lineBreak: false });
 
@@ -374,7 +374,7 @@ export async function generateMdDispatchPdfBuffer(
     const targetTickX = hBarX + (hBarW * data.targetPct) / 100;
     doc.rect(targetTickX - 1, hBarY - 4, 2.5, 15).fill(C.goldBar);
     doc.fillColor('#CBD5E1').font('Helvetica').fontSize(8.5).text(
-      `${data.perfCards[1]?.value ?? '0'} of ${data.perfCards[0]?.value ?? '0'} due`,
+      `${data.perfCards[1]?.value ?? '0'} ${data.perfCards[1]?.sublabel ?? 'due'}`.trim(),
       52,
       r1Y + 106,
       { lineBreak: false }
@@ -400,8 +400,7 @@ export async function generateMdDispatchPdfBuffer(
       doc.fillColor(C.textMuted).font('Helvetica').fontSize(8).text(c.sublabel, cx, r1Y + 75, { lineBreak: false });
     });
 
-    const dueTotal = Math.max(1, parseNum(data.perfCards[0]?.value ?? '1'));
-    const achRatio = Math.min(1, parseNum(data.perfCards[1]?.value ?? '0') / dueTotal);
+    const achRatio = Math.max(0, Math.min(1, achNum / 100));
     const pBarW = perfW - 36;
     const pBarY = r1Y + 93;
     doc.roundedRect(perfX + 18, pBarY, pBarW, 7, 3.5).fill(C.red);
@@ -495,17 +494,18 @@ export async function generateMdDispatchPdfBuffer(
     data.ageingRows.forEach((r) => {
       doc.fillColor(C.textDark).font('Helvetica').fontSize(8.5).text(r.bucket, leftX + 16, ay, { width: 95, lineBreak: false });
       const barX = leftX + 115;
-      const barW = 120;
+      const barW = Math.max(60, colW - 245);
+      const pctRatio = r.pct > 1 ? Math.min(1, r.pct / 100) : Math.max(0, Math.min(1, r.pct));
       doc.roundedRect(barX, ay + 1, barW, 8, 3).fill('#EEF2F6');
-      if (r.pct > 0) doc.roundedRect(barX, ay + 1, Math.max(8, barW * r.pct), 8, 3).fill(r.barColor);
-      doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(8.5).text(r.countLabel.replace(/\s*BOM/i, ''), leftX + colW - 120, ay, { width: 40, align: 'right', lineBreak: false });
-      doc.fillColor(r.valueColor).font('Helvetica-Bold').fontSize(8.5).text(r.valueLabel.replace(/^Rs\s*/i, '').replace(/\s*L$/i, ''), leftX + colW - 72, ay, { width: 56, align: 'right', lineBreak: false });
+      if (pctRatio > 0) doc.roundedRect(barX, ay + 1, Math.min(barW, Math.max(8, barW * pctRatio)), 8, 3).fill(r.barColor);
+      doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(8.5).text(String(r.countLabel).replace(/[^0-9]/g, ''), leftX + colW - 120, ay, { width: 40, align: 'right', lineBreak: false });
+      doc.fillColor(r.valueColor).font('Helvetica-Bold').fontSize(8.5).text(String(r.valueLabel).replace(/[^0-9.]/g, ''), leftX + colW - 72, ay, { width: 56, align: 'right', lineBreak: false });
       ay += 19;
     });
     doc.moveTo(leftX + 16, 257).lineTo(leftX + colW - 16, 257).strokeColor(C.line).stroke();
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8.5).text('Total', leftX + 16, 263, { lineBreak: false });
-    doc.text(data.ageingTotalCount.replace(/\s*BOM/i, ''), leftX + colW - 120, 263, { width: 40, align: 'right', lineBreak: false });
-    doc.text(data.ageingTotalValue.replace(/^Rs\s*/i, '').replace(/\s*L$/i, ''), leftX + colW - 72, 263, { width: 56, align: 'right', lineBreak: false });
+    doc.text(String(data.ageingTotalCount).replace(/[^0-9]/g, ''), leftX + colW - 120, 263, { width: 40, align: 'right', lineBreak: false });
+    doc.text(String(data.ageingTotalValue).replace(/[^0-9.]/g, ''), leftX + colW - 72, 263, { width: 56, align: 'right', lineBreak: false });
 
     // Top-right: Department accountability
     doc.roundedRect(rightX, 108, colW, 174, 8).fillAndStroke(C.cardBg, C.border);
@@ -551,7 +551,7 @@ export async function generateMdDispatchPdfBuffer(
     doc.roundedRect(rightX, 294, colW, 128, 8).fillAndStroke(C.cardBg, C.border);
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(10.5).text("Tomorrow's dispatch readiness", rightX + 16, 308, { lineBreak: false });
     doc.fillColor(C.textMuted).font('Helvetica').fontSize(8.5).text(`${data.tomorrowPlanned} planned`, rightX + colW - 116, 309, { width: 100, align: 'right', lineBreak: false });
-    const readyPct = data.tomorrowPlanned > 0 ? Math.round((data.tomorrowReady / data.tomorrowPlanned) * 100) : 100;
+    const readyPct = data.tomorrowPlanned > 0 ? Math.round((data.tomorrowReady / data.tomorrowPlanned) * 100) : 0;
     doc.fillColor(C.green).font('Helvetica-Bold').fontSize(9.5).text(`${data.tomorrowReady} ready (${readyPct}%)`, rightX + 16, 333, { lineBreak: false });
     doc.fillColor(C.amber).font('Helvetica-Bold').fontSize(9.5).text(`${data.tomorrowAtRisk} at risk`, rightX + colW - 116, 333, { width: 100, align: 'right', lineBreak: false });
     doc.roundedRect(rightX + 16, 350, colW - 32, 8, 4).fill('#FCEFD5');
@@ -822,12 +822,13 @@ export async function generateMdDispatchPdfBuffer(
       });
     }
 
-    // Stamp accurate page numbers (i / N) across all buffered pages
+    // Stamp accurate page numbers (i / N) across all buffered pages without triggering extra blank pages
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
       const pw = doc.page.width;
       const ph = doc.page.height;
+      doc.page.margins = { top: 0, bottom: 0, left: 0, right: 0 };
       doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(
         `${i + 1} / ${range.count}`,
         pw - 94,

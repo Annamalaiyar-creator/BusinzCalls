@@ -100,7 +100,7 @@ function drawHeader(doc: PDFKit.PDFDocument, data: PettyCashReportData): number 
  * Landscape A4 matching VRMSTRUCTURES_MD_Petty_Cash_and_Expense_Control.pdf.
  */
 export function appendPettyCashPages(doc: PDFKit.PDFDocument, data: PettyCashReportData): void {
-  doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
+  doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
   const w = doc.page.width;
   const maxY = doc.page.height - 34;
   let y = drawHeader(doc, data);
@@ -197,7 +197,7 @@ export function appendPettyCashPages(doc: PDFKit.PDFDocument, data: PettyCashRep
     ['Expense date', 64],
     ['Entry date', 64],
     ['Category', 120],
-    ['Description', 238],
+    ['Description', 282.89],
     ['Mode', 56],
     ['Amount', 95],
     ['Delay', 56],
@@ -224,7 +224,7 @@ export function appendPettyCashPages(doc: PDFKit.PDFDocument, data: PettyCashRep
     for (let i = 0; i < data.expenseRows.length; i++) {
       const r = data.expenseRows[i];
       if (y + 18 > maxY - 96) {
-        doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
+        doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
         y = drawHeader(doc, data);
         drawG2Head();
       }
@@ -260,7 +260,7 @@ export function appendPettyCashPages(doc: PDFKit.PDFDocument, data: PettyCashRep
 
   // Row 3: Grid 3 (MTD expenses) + MD attention / reconciliation rule
   if (y + 92 > doc.page.height - 22) {
-    doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 });
+    doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
     y = drawHeader(doc, data);
   }
   const halfW = (w - 56 - 14) / 2;
