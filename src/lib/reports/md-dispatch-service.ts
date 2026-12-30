@@ -271,16 +271,21 @@ export function resolveReportDateIst(sendTimeIst?: string, now = new Date()): {
 export async function fetchMdDispatchReportData(
   accountId: string,
   crmEndpointPath?: string,
-  reportDateIst?: string
+  reportDateIst?: string,
+  options?: { allowSample?: boolean }
 ): Promise<MdDispatchReportData> {
   const endpoint = crmEndpointPath || DEFAULT_CRM_ENDPOINT;
+  const allowSample = options?.allowSample ?? false;
+  let failureReason = 'No enabled Businz CRM integration with a base URL was found.';
+
   try {
     const { rows } = await query<{
+      name: string;
       base_url: string | null;
       auth_type: string;
       encrypted_credentials: string | null;
     }>(
-      `SELECT base_url, auth_type, encrypted_credentials
+      `SELECT name, base_url, auth_type, encrypted_credentials
        FROM public.integrations
        WHERE account_id = $1 AND is_enabled = true
        ORDER BY (name = 'Businz_CRM') DESC, created_at ASC
@@ -305,23 +310,31 @@ export async function fetchMdDispatchReportData(
       const res = await fetch(url, {
         method: 'GET',
         headers: { Accept: 'application/json', ...headers },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(12000),
       });
       if (res.ok) {
         const json = (await res.json()) as { data?: Partial<MdDispatchReportData> } | Partial<MdDispatchReportData>;
         const payload = 'data' in json && json.data ? json.data : (json as Partial<MdDispatchReportData>);
         if (payload && Array.isArray(payload.todayCards) && Array.isArray(payload.todayBoms)) {
           return {
-            ...SAMPLE_MD_DISPATCH_DATA,
-            ...payload,
+            ...(payload as MdDispatchReportData),
             dateTimeLabel: payload.dateTimeLabel || formatIstDateTimeLabel(),
             isSample: false,
-          } as MdDispatchReportData;
+          };
         }
+        failureReason = `CRM endpoint (${url}) returned unexpected JSON format.`;
+      } else {
+        const bodyText = await res.text().catch(() => '');
+        failureReason = `CRM endpoint (${url}) returned HTTP ${res.status}${bodyText ? `: ${bodyText.slice(0, 180)}` : ''}`;
       }
     }
   } catch (err) {
-    console.warn('[MD Dispatch Report] CRM fetch failed, using sample:', err instanceof Error ? err.message : String(err));
+    failureReason = `CRM fetch failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  console.error('[MD Dispatch Report] Live CRM fetch failed:', failureReason);
+  if (!allowSample) {
+    throw new Error(`Refusing to send sample data — ${failureReason}`);
   }
 
   return {
