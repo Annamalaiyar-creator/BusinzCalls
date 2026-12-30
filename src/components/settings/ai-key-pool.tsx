@@ -39,6 +39,36 @@ const PRESETS: Record<string, { label: string; provider: AiProvider; baseUrl: st
     baseUrl: 'https://api.groq.com/openai/v1',
     model: 'openai/gpt-oss-20b',
   },
+  gemini: {
+    label: 'Google Gemini (Free Tier)',
+    provider: 'openai_compatible',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-2.5-flash',
+  },
+  deepseek: {
+    label: 'DeepSeek',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+  },
+  mistral: {
+    label: 'Mistral',
+    provider: 'openai_compatible',
+    baseUrl: 'https://api.mistral.ai/v1',
+    model: 'mistral-small-latest',
+  },
+  openrouter: {
+    label: 'OpenRouter (Multi-Model)',
+    provider: 'openai_compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'google/gemini-2.5-flash',
+  },
+  custom: {
+    label: 'Custom OpenAI-Compatible API',
+    provider: 'openai_compatible',
+    baseUrl: '',
+    model: '',
+  },
   ollama: {
     label: 'Ollama (Local Free)',
     provider: 'openai_compatible',
