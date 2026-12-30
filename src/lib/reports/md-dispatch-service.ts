@@ -11,6 +11,8 @@ import {
   SAMPLE_MD_DISPATCH_DATA,
   type MdDispatchReportData,
 } from './md-dispatch-pdf';
+import type { InwardReportData } from './md-inward-pdf';
+import type { PettyCashReportData } from './md-petty-cash-pdf';
 
 export type MdDispatchDeliveryMode = 'document' | 'template';
 
@@ -344,6 +346,80 @@ export async function fetchMdDispatchReportData(
   };
 }
 
+export async function fetchLiveInwardReportData(
+  accountId: string,
+  reportDateIst?: string
+): Promise<InwardReportData | null> {
+  try {
+    const { rows } = await query<{
+      base_url: string | null;
+      auth_type: string;
+      encrypted_credentials: string | null;
+    }>(
+      `SELECT base_url, auth_type, encrypted_credentials
+       FROM public.integrations
+       WHERE account_id = $1 AND is_enabled = true
+       ORDER BY (name = 'Businz_CRM') DESC, created_at ASC
+       LIMIT 1`,
+      [accountId]
+    );
+    const integration = rows[0];
+    if (!integration?.base_url) return null;
+    let creds: Record<string, unknown> = {};
+    if (integration.encrypted_credentials) {
+      try {
+        creds = JSON.parse(decrypt(integration.encrypted_credentials)) as Record<string, unknown>;
+      } catch {
+        creds = {};
+      }
+    }
+    const headers = buildAuthHeaders(integration.auth_type, creds);
+    const base = `${integration.base_url.replace(/\/+$/, '')}/api/external/v1/inward/daily-report`;
+    const url = reportDateIst ? `${base}?reportDate=${encodeURIComponent(reportDateIst)}` : base;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...headers },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { data?: InwardReportData } | InwardReportData;
+    const payload = 'data' in json && json.data ? json.data : (json as InwardReportData);
+    if (!payload || !Array.isArray(payload.todayRows) || !Array.isArray(payload.pendingRows)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLivePettyCashReportData(
+  reportDateIst?: string
+): Promise<PettyCashReportData | null> {
+  const baseUrl = (process.env.HRMS_API_URL || 'https://hrms.businz.com').replace(/\/+$/, '');
+  const apiKey = (process.env.HRMS_API_KEY || '').trim();
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (apiKey) headers['x-api-key'] = apiKey;
+  try {
+    const base = `${baseUrl}/api/external/v1/petty-cash/daily-report`;
+    const url = reportDateIst ? `${base}?reportDate=${encodeURIComponent(reportDateIst)}` : base;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { data?: PettyCashReportData } | PettyCashReportData;
+    const payload = 'data' in json && json.data ? json.data : (json as PettyCashReportData);
+    if (!payload || !Array.isArray(payload.expenseRows) || !Array.isArray(payload.inwardRows)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 export async function storeMdDispatchArtifact(
   accountId: string,
   filename: string,
@@ -404,19 +480,22 @@ export async function sendMdDispatchReportNow(
   const { reportDateIst, displayReportDate, isPreviousDay } = resolveReportDateIst(
     settings.sendTimeIst
   );
-  const data = await fetchMdDispatchReportData(
-    accountId,
-    settings.crmEndpointPath,
-    reportDateIst
-  );
+  const [data, inwardData, pettyCashData] = await Promise.all([
+    fetchMdDispatchReportData(accountId, settings.crmEndpointPath, reportDateIst),
+    fetchLiveInwardReportData(accountId, reportDateIst),
+    fetchLivePettyCashReportData(reportDateIst),
+  ]);
   const pdfData: MdDispatchReportData = {
     ...data,
     dateTimeLabel: isPreviousDay
       ? `${displayReportDate} · Previous day report`
       : data.dateTimeLabel,
   };
-  const pdfBuffer = await generateMdDispatchPdfBuffer(pdfData);
-  const filename = `VRMSTRUCTURES_MD_Daily_Dispatch_${reportDateIst}.pdf`;
+  const pdfBuffer = await generateMdDispatchPdfBuffer(pdfData, {
+    inward: inwardData,
+    pettyCash: pettyCashData,
+  });
+  const filename = `VRMSTRUCTURES_MD_Daily_Report_${reportDateIst}.pdf`;
   const token = await storeMdDispatchArtifact(accountId, filename, pdfBuffer);
 
   const origin =

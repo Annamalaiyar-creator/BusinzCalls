@@ -1,4 +1,6 @@
 import PDFDocument from 'pdfkit';
+import { appendInwardPages, type InwardReportData } from './md-inward-pdf';
+import { appendPettyCashPages, type PettyCashReportData } from './md-petty-cash-pdf';
 
 export interface MdDispatchKpiCard {
   label: string;
@@ -316,7 +318,10 @@ function parseNum(str: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): Promise<Buffer> {
+export async function generateMdDispatchPdfBuffer(
+  data: MdDispatchReportData,
+  extra?: { inward?: InwardReportData | null; pettyCash?: PettyCashReportData | null }
+): Promise<Buffer> {
   const rowsPerPage = 20;
   const bomChunks: MdDispatchTodayBomRow[][] = [];
   for (let i = 0; i < Math.max(1, data.todayBoms.length); i += rowsPerPage) {
@@ -758,14 +763,26 @@ export async function generateMdDispatchPdfBuffer(data: MdDispatchReportData): P
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(`Total: ${data.exceptions.length} open BOMs`, 38, erY + 5, { lineBreak: false });
     doc.text(totalAllL, cols[5].x, erY + 5, { lineBreak: false });
 
+    // Append live Inward & GRN section (only when live data is provided — zero dummy rows)
+    if (extra?.inward) {
+      appendInwardPages(doc, extra.inward);
+    }
+
+    // Append live Petty Cash & Expense Control section (only when live data is provided — zero dummy rows)
+    if (extra?.pettyCash) {
+      appendPettyCashPages(doc, extra.pettyCash);
+    }
+
     // Stamp accurate page numbers (i / N) across all buffered pages
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
+      const pw = doc.page.width;
+      const ph = doc.page.height;
       doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8).text(
         `${i + 1} / ${range.count}`,
-        w - 94,
-        doc.page.height - 25,
+        pw - 94,
+        ph - 25,
         { width: 60, align: 'right', lineBreak: false }
       );
     }
