@@ -12,3 +12,14 @@ it('tells the model the facts and the day', () => {
 it('says so when it knows nothing', () => {
   expect(phonePrompt([], wednesday)).toContain('None have been given');
 });
+
+it('answers in the caller language when one is known', () => {
+  const prompt = phonePrompt([], wednesday, 'Tamil');
+  expect(prompt).toContain('THIS CALLER IS SPEAKING TAMIL');
+  expect(prompt).toContain('Reply in Tamil');
+  expect(prompt).toContain('keep the same mix');
+});
+
+it('leaves the language rule alone when none is known', () => {
+  expect(phonePrompt([], wednesday)).not.toContain('THIS CALLER IS SPEAKING');
+});

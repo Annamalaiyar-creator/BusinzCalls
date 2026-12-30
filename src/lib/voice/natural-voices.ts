@@ -23,6 +23,22 @@ export function naturalVoiceId(uri: string | null, lang: string) {
   return NATURAL_VOICES.find((v) => v.id === id)?.id ?? null;
 }
 
+/** Speech in a language the on-device voices can't speak, as audio. */
+export async function fetchLanguageSpeech(
+  text: string,
+  tag: string,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const res = await fetch('/api/ai/voice-test/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, lang: tag }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.blob();
+}
+
 /** Natural speech for `text`. A call token skips the sign-in checks. */
 export async function fetchSpeech(
   text: string,

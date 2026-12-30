@@ -1,4 +1,4 @@
-import { fetchSpeech } from './natural-voices';
+import { fetchLanguageSpeech, fetchSpeech } from './natural-voices';
 import { takeClause, takeSentences, type VoiceTestEvent } from './voice-test';
 
 export interface Chunk {
@@ -27,6 +27,10 @@ export interface AttemptOptions {
   token: string | null;
   /** Natural voice id, or null for the system voice. */
   voice: string | null;
+  /** BCP-47 tag spoken by the server voice, for languages the on-device ones can't. */
+  remoteTag?: string | null;
+  /** Named language the caller is speaking, when detected. */
+  callerLanguage?: string | null;
   /** Business details typed into Voice test. */
   facts: string;
   /** Speech already rendered for a fixed line, if any. */
@@ -76,20 +80,25 @@ export class AnswerAttempt {
   }
 
   private request(token: string | null) {
-    const { local, messages, facts } = this.options;
+    const { local, messages, facts, callerLanguage } = this.options;
     return fetch(token ? '/api/ai/voice-test/live' : '/api/ai/voice-test', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token && { 'X-Callz-Live': token }),
       },
-      body: JSON.stringify({ local, messages, business_info: facts }),
+      body: JSON.stringify({
+        local,
+        messages,
+        business_info: facts,
+        ...(callerLanguage && { caller_language: callerLanguage }),
+      }),
       signal: this.controller.signal,
     });
   }
 
   private async pump() {
-    const { voice, ready, onExpired } = this.options;
+    const { voice, remoteTag, ready, onExpired } = this.options;
     let { token } = this.options;
     let res = await this.request(token);
     if (token && res.status === 401) {
@@ -120,7 +129,13 @@ export class AnswerAttempt {
             ? fetchSpeech(text, voice, this.controller.signal, token).catch(
                 () => null
               )
-            : Promise.resolve(null)));
+            : remoteTag
+              ? fetchLanguageSpeech(
+                  text,
+                  remoteTag,
+                  this.controller.signal
+                ).catch(() => null)
+              : Promise.resolve(null)));
       // Only the opening is spoken ahead: the rest waits until the answer
       // is really used, so a dropped one costs little.
       if (first) void render();
@@ -145,7 +160,7 @@ export class AnswerAttempt {
         this.push({ type: 'event', event });
         if (event.type !== 'text') continue;
         pending += event.text;
-        if (voice && first) {
+        if ((voice || remoteTag) && first) {
           const { clause, rest } = takeClause(pending);
           pending = rest;
           if (clause) addChunk(clause);

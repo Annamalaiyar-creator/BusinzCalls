@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useLocale, useTranslations } from 'next-intl';
+import { useTranslations } from 'next-intl';
 import {
   Download,
   Hand,
@@ -34,6 +34,8 @@ import {
   naturalVoiceURI,
 } from '@/lib/voice/natural-voices';
 import { pickVoice, rankVoices } from '@/lib/voice/voices';
+import { CallerListener } from '@/lib/voice/caller-listener';
+import { AUTO_LANGUAGE } from '@/lib/voice/language';
 import {
   VoiceSession,
   openLiveCall,
@@ -45,6 +47,7 @@ import {
 } from '@/lib/voice/voice-session';
 
 const LANGUAGES = [
+  [AUTO_LANGUAGE, 'Auto-detect (any language)'],
   ['en-US', 'English (US)'],
   ['en-IN', 'English (India)'],
   ['hi-IN', 'हिन्दी'],
@@ -53,13 +56,6 @@ const LANGUAGES = [
   ['pt-BR', 'Português'],
   ['ko-KR', '한국어'],
 ] as const;
-
-const DEFAULT_LANG: Record<string, string> = {
-  en: 'en-US',
-  es: 'es-ES',
-  pt: 'pt-BR',
-  ko: 'ko-KR',
-};
 
 const SAMPLES = ['1', '2', '3', '4', '5'] as const;
 
@@ -81,10 +77,10 @@ const VOICE_STORAGE_KEY = 'callz:voice-test:voice:';
 const RENEW_CALL_MS = 4 * 60_000;
 
 const noSubscription = () => () => {};
+const canRecord = () => CallerListener.supported();
 
 export function VoiceTest() {
   const t = useTranslations('Agents.voiceTest');
-  const locale = useLocale();
   // Unknown on the server; assume yes so the first render matches.
   const support = useSyncExternalStore<ListenSupport>(
     noSubscription,
@@ -93,7 +89,18 @@ export function VoiceTest() {
   );
   const sessionRef = useRef<VoiceSession | null>(null);
   const [state, setState] = useState<VoiceState | null>(null);
-  const [lang, setLang] = useState(DEFAULT_LANG[locale] ?? 'en-US');
+  // Auto-detect is the default: each caller's own language is used.
+  const [language, setLanguage] = useState<string>(AUTO_LANGUAGE);
+  // The language voices and samples use. Auto-detect starts in English.
+  const lang = language === AUTO_LANGUAGE ? 'en-US' : language;
+  // Automatic detection records the microphone, so it needs no browser
+  // speech recognition, and works where that is blocked.
+  const recordable = useSyncExternalStore<boolean>(
+    noSubscription,
+    canRecord,
+    () => true
+  );
+  const canListen = language === AUTO_LANGUAGE ? recordable : support === 'yes';
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceURI, setVoiceURI] = useState<string | null>(null);
   const [natural, setNatural] = useState<'checking' | 'yes' | 'no'>('checking');
@@ -145,7 +152,7 @@ export function VoiceTest() {
     sessionRef.current.token = tokenRef.current;
     sessionRef.current.greet = local;
     sessionRef.current.facts = facts;
-    sessionRef.current.lang = lang;
+    sessionRef.current.setLanguage(language);
     sessionRef.current.voiceURI = selectedURI;
     sessionRef.current.speak = speak;
     sessionRef.current.local = local;
@@ -363,10 +370,7 @@ export function VoiceTest() {
               {t('end')}
             </Button>
           ) : (
-            <Button
-              onClick={() => session().startCall()}
-              disabled={support !== 'yes'}
-            >
+            <Button onClick={() => session().startCall()} disabled={!canListen}>
               <Mic />
               {t('start')}
             </Button>
@@ -407,18 +411,19 @@ export function VoiceTest() {
           </p>
         </div>
 
-        {(support !== 'yes' || state?.error) && (
+        {(!canListen || state?.error) && (
           <p
             role="alert"
             className="text-status-critical border-border border-b px-5 py-3 text-sm"
           >
-            {t(
-              support === 'brave'
-                ? 'brave'
-                : support === 'no'
-                  ? 'unsupported'
-                  : `errors.${state!.error!}`
-            )}
+            {!canListen
+              ? t(
+                  support === 'brave' && language !== AUTO_LANGUAGE
+                    ? 'brave'
+                    : 'unsupported'
+                )
+              : t(`errors.${state!.error!}`)}
+            {!canListen || !state?.errorDetail ? null : ` ${state.errorDetail}`}
           </p>
         )}
 
@@ -589,11 +594,10 @@ export function VoiceTest() {
           <label className="block space-y-2 text-sm font-medium">
             <span>{t('language')}</span>
             <select
-              value={lang}
+              value={language}
               onChange={(e) => {
-                setLang(e.target.value);
-                if (sessionRef.current)
-                  sessionRef.current.lang = e.target.value;
+                setLanguage(e.target.value);
+                sessionRef.current?.setLanguage(e.target.value);
               }}
               className="border-input bg-card h-9 w-full rounded-lg border px-3 text-sm"
             >
@@ -622,7 +626,10 @@ export function VoiceTest() {
                     </option>
                   ))}
                 {choices.map((v, idx) => (
-                  <option key={`${v.voiceURI}-${v.lang}-${idx}`} value={v.voiceURI}>
+                  <option
+                    key={`${v.voiceURI}-${v.lang}-${idx}`}
+                    value={v.voiceURI}
+                  >
                     {v.localService
                       ? `${v.name} · ${v.lang}`
                       : t('onlineVoice', { name: v.name })}

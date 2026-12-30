@@ -15,6 +15,7 @@ import { AiError } from '@/lib/ai/types';
 import { phonePrompt } from '@/lib/voice/phone-prompt';
 import {
   answerStream,
+  readCallerLanguage,
   readFacts,
   readMessages,
 } from '@/lib/voice/answer-stream';
@@ -102,11 +103,7 @@ export async function POST(request: Request) {
     const [saved, localKnowledge] = await Promise.all([
       loadSaved,
       useLocal
-        ? retrieveKnowledge(
-            accountId,
-            { embeddingsApiKey: null },
-            question
-          )
+        ? retrieveKnowledge(accountId, { embeddingsApiKey: null }, question)
         : null,
     ]);
     let config = useLocal ? localTestConfig(saved) : saved;
@@ -142,11 +139,11 @@ export async function POST(request: Request) {
       );
     }
     const knowledge =
-      localKnowledge ??
-      (await retrieveKnowledge(accountId, config, question));
+      localKnowledge ?? (await retrieveKnowledge(accountId, config, question));
     return answerStream({
       config,
       facts: readFacts(body),
+      callerLanguage: readCallerLanguage(body),
       knowledge,
       messages,
       started,

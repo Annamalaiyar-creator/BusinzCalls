@@ -10,6 +10,19 @@ import {
   wantsPerson,
 } from './phrases';
 import { fetchSpeech, naturalVoiceId } from './natural-voices';
+import {
+  CallerListener,
+  microphoneError,
+  transcribeCallerTurn,
+  type CallerTurn,
+} from './caller-listener';
+import {
+  AUTO_LANGUAGE,
+  isEnglishTag,
+  languageForTag,
+  languageFromWhisper,
+  speechCode,
+} from './language';
 import { pickVoice } from './voices';
 import {
   endPauseMs,
@@ -56,6 +69,7 @@ export function listenSupport(): ListenSupport {
 }
 
 export type ListenError =
+  | 'detect'
   | 'mic_blocked'
   | 'mic_missing'
   | 'service_blocked'
@@ -107,6 +121,8 @@ export interface VoiceState {
   hearing: 'starting' | 'quiet' | 'sound' | 'speech';
   turns: VoiceTurn[];
   error: ListenError | null;
+  /** The server's own words for a failure, shown under `error`. */
+  errorDetail: string | null;
 }
 
 const INITIAL: VoiceState = {
@@ -116,6 +132,7 @@ const INITIAL: VoiceState = {
   hearing: 'starting',
   turns: [],
   error: null,
+  errorDetail: null,
 };
 
 /** Words unchanged this long are worth preparing an answer for. */
@@ -178,7 +195,11 @@ export class VoiceSession {
   private utterance: SpeechSynthesisUtterance | null = null;
   private audio: HTMLAudioElement | null = null;
   private mic: MicLevel | null = null;
+  /** Records each caller turn when the language is detected per turn. */
+  private caller: CallerListener | null = null;
   lang = 'en-US';
+  /** Detect each caller's language instead of using `lang`. */
+  auto = false;
   voiceURI: string | null = null;
   speak = true;
   /** Use the model on this machine instead of the saved AI setup. */
@@ -200,12 +221,36 @@ export class VoiceSession {
   private closeMic() {
     this.mic?.close();
     this.mic = null;
+    this.caller?.close();
+    this.caller = null;
   }
 
   private set(patch: Partial<VoiceState>) {
     this.state = { ...this.state, ...patch };
     if (!this.state.live) this.closeMic();
     this.onChange(this.state);
+  }
+
+  /** The language Voice test chose: a fixed one, or AUTO_LANGUAGE. */
+  setLanguage(value: string) {
+    if (value === AUTO_LANGUAGE) {
+      this.auto = true;
+      return;
+    }
+    this.auto = false;
+    this.lang = value;
+  }
+
+  /** The caller's language, named for the reply, when it isn't English. */
+  private callerName(): string | null {
+    if (isEnglishTag(this.lang)) return null;
+    return languageForTag(this.lang)?.name ?? null;
+  }
+
+  /** The language the server voice speaks, when on-device voices can't. */
+  private remoteTag(): string | null {
+    if (!this.speak || isEnglishTag(this.lang)) return null;
+    return speechCode(this.lang) ? this.lang : null;
   }
 
   private patchTurn(id: number, patch: Partial<VoiceTurn>) {
@@ -227,6 +272,7 @@ export class VoiceSession {
       this.recognition.abort();
       this.recognition = null;
     }
+    this.caller?.cancel();
     this.attempt?.abort();
     this.attempt = null;
     this.early?.attempt.abort();
@@ -239,7 +285,7 @@ export class VoiceSession {
 
   startCall() {
     this.emptyRounds = 0;
-    this.set({ live: true, error: null });
+    this.set({ live: true, error: null, errorDetail: null });
     if (this.greet && this.lang.startsWith('en') && !this.state.turns.length)
       void this.sayLine('', GREETING, performance.now(), null);
     else this.listen();
@@ -273,6 +319,18 @@ export class VoiceSession {
     this.closeMic();
   }
 
+  private stopWith(error: ListenError, detail: string | null = null) {
+    console.warn('[voice-test] stopped listening:', error, detail ?? '');
+    this.cancelStep();
+    this.set({
+      live: false,
+      phase: 'idle',
+      interim: '',
+      error,
+      errorDetail: detail,
+    });
+  }
+
   ask(text: string) {
     const question = text.trim();
     if (!question) return;
@@ -289,6 +347,10 @@ export class VoiceSession {
   }
 
   private listen() {
+    if (this.auto) {
+      void this.listenAuto();
+      return;
+    }
     const Ctor = recognitionCtor();
     if (!Ctor) {
       this.set({ live: false, phase: 'idle' });
@@ -310,7 +372,13 @@ export class VoiceSession {
     const stop = (error: ListenError) => {
       console.warn('[voice-test] stopped listening:', error);
       this.cancelStep();
-      this.set({ live: false, phase: 'idle', interim: '', error });
+      this.set({
+        live: false,
+        phase: 'idle',
+        interim: '',
+        error,
+        errorDetail: null,
+      });
     };
     const finish = () => {
       const question = heard.trim();
@@ -426,6 +494,68 @@ export class VoiceSession {
     }
   }
 
+  /**
+   * Automatic language: record the caller's next turn, then transcribe it.
+   * The transcript says which language was spoken, and the reply follows it.
+   */
+  private async listenAuto() {
+    this.cancelStep();
+    const run = this.run;
+    const stale = () => run !== this.run;
+    this.set({
+      phase: 'listening',
+      interim: '',
+      hearing: 'starting',
+      error: null,
+      errorDetail: null,
+    });
+    const caller = (this.caller ??= new CallerListener());
+    try {
+      await caller.open();
+    } catch (err) {
+      if (!stale()) this.stopWith(microphoneError(err));
+      return;
+    }
+    if (stale()) return;
+    caller.listen({
+      onHearing: (heard) => {
+        if (!stale()) this.set({ hearing: heard ? 'speech' : 'quiet' });
+      },
+      onNoSpeech: () => {
+        if (stale()) return;
+        if (++this.emptyRounds >= MAX_EMPTY_ROUNDS) this.stopWith('no_sound');
+        else void this.listenAuto();
+      },
+      onTurn: (turn) => {
+        if (!stale()) void this.transcribeTurn(turn, run);
+      },
+    });
+  }
+
+  private async transcribeTurn(turn: CallerTurn, run: number) {
+    const stale = () => run !== this.run;
+    let heard: Awaited<ReturnType<typeof transcribeCallerTurn>>;
+    try {
+      heard = await transcribeCallerTurn(turn.blob);
+    } catch (err) {
+      if (!stale())
+        this.stopWith('detect', err instanceof Error ? err.message : null);
+      return;
+    }
+    if (stale()) return;
+    if (!heard.text) {
+      if (++this.emptyRounds >= MAX_EMPTY_ROUNDS)
+        this.stopWith('not_understood');
+      else void this.listenAuto();
+      return;
+    }
+    this.emptyRounds = 0;
+    // A language Whisper names but we don't support keeps the last one.
+    const detected = languageFromWhisper(heard.language);
+    if (detected) this.lang = detected.tag;
+    this.respond(heard.text, turn.stoppedAt, performance.now());
+  }
+
   /** Play rendered speech. False if it couldn't play at all. */
   private play(blob: Blob, run: number, onStart: () => void): Promise<boolean> {
     return new Promise((resolve) => {
@@ -531,6 +661,8 @@ export class VoiceSession {
       local: this.local,
       token: this.local ? this.token : null,
       voice,
+      remoteTag: voice ? null : this.remoteTag(),
+      callerLanguage: this.callerName(),
       facts: this.facts,
       ready: (text) =>
         voice && PHRASES.includes(text) ? this.clip(text) : null,

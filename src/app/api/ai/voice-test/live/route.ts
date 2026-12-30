@@ -5,6 +5,7 @@ import { getT } from '@/lib/i18n/translate';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import {
   answerStream,
+  readCallerLanguage,
   readFacts,
   readMessages,
 } from '@/lib/voice/answer-stream';
@@ -40,6 +41,7 @@ export async function POST(request: Request) {
   return answerStream({
     config: session.config,
     facts: readFacts(body),
+    callerLanguage: readCallerLanguage(body),
     knowledge,
     messages,
     started,

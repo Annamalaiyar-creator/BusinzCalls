@@ -2465,7 +2465,8 @@
         "language": "Este navegador no reconoce el idioma elegido. Elige otro o escribe tus preguntas.",
         "no_audio": "El navegador no abrió el micrófono. Busca el aviso de permiso junto a la barra de direcciones, permítelo e inténtalo de nuevo.",
         "no_sound": "No llegó sonido al micrófono. Elige otra entrada en los ajustes de sonido del sistema e inténtalo de nuevo.",
-        "not_understood": "Se oyó sonido pero no se reconocieron palabras. Habla más cerca del micrófono o revisa el idioma."
+        "not_understood": "Se oyó sonido pero no se reconocieron palabras. Habla más cerca del micrófono o revisa el idioma.",
+        "detect": "No se pudo detectar el idioma. Revisa tu clave de Groq u OpenAI en Agentes de IA → Configuración, o elige un idioma arriba."
       },
       "verdict": {
         "good": "Se siente natural en una llamada",

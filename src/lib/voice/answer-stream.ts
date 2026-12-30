@@ -21,6 +21,14 @@ export function readFacts(body: unknown): string {
   return typeof raw === 'string' ? raw.trim().slice(0, MAX_FACTS_CHARS) : '';
 }
 
+/** The caller's language, named for the prompt, if the browser detected one. */
+export function readCallerLanguage(body: unknown): string | null {
+  const raw = (body as { caller_language?: unknown } | null)?.caller_language;
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim().slice(0, 40);
+  return /^[\p{L} ]+$/u.test(name) ? name : null;
+}
+
 /** The usable messages in a request body, or null without a question. */
 export function readMessages(body: unknown): ChatMessage[] | null {
   const raw = (body as { messages?: unknown } | null)?.messages;
@@ -44,16 +52,21 @@ export function answerStream(args: {
   config: AiConfig;
   /** Business details typed into Voice test. */
   facts: string;
+  /** Named language the caller is speaking, when known. */
+  callerLanguage?: string | null;
   knowledge: string[];
   messages: ChatMessage[];
   started: number;
   request: Request;
 }): Response {
   const { config, facts, knowledge, messages, started, request } = args;
+  const callerLanguage = args.callerLanguage ?? null;
   const elapsed = () => Math.round(performance.now() - started);
   const preparedMs = elapsed();
   const systemPrompt = phonePrompt(
-    [config.systemPrompt ?? '', facts, ...knowledge].filter(Boolean)
+    [config.systemPrompt ?? '', facts, ...knowledge].filter(Boolean),
+    undefined,
+    callerLanguage
   );
 
   const abort = new AbortController();

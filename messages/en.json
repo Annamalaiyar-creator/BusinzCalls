@@ -2473,7 +2473,8 @@
         "language": "This browser can’t recognize the selected language. Choose another language or type your questions.",
         "no_audio": "The browser didn’t open the microphone. Look for a permission prompt near the address bar, allow it, then try again.",
         "no_sound": "No sound reached the microphone. Choose another input in your system’s Sound settings, such as the built-in microphone, then try again.",
-        "not_understood": "Sound was heard but no words were recognized. Speak closer to the microphone or check the selected language."
+        "not_understood": "Sound was heard but no words were recognized. Speak closer to the microphone or check the selected language.",
+        "detect": "Couldn’t detect the language. Check your Groq or OpenAI key in AI Agents → Setup, or choose a language above."
       },
       "verdict": {
         "good": "Feels natural on a call",
