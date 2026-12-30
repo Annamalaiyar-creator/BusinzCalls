@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { query } from '@/lib/db/pool';
 import { runServiceQuery, runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -632,6 +633,7 @@ export async function fetchLiveInwardReportData(
 export async function fetchLivePettyCashReportData(
   reportDateIst?: string
 ): Promise<PettyCashReportData | null> {
+  // 1. Primary: live HRMS HTTP endpoint (when configured)
   const baseUrl = (process.env.HRMS_API_URL || 'https://hrms.businz.com').replace(/\/+$/, '');
   const apiKey = (process.env.HRMS_API_KEY || '').trim();
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -642,18 +644,34 @@ export async function fetchLivePettyCashReportData(
     const res = await fetch(url, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { data?: PettyCashReportData } | PettyCashReportData;
-    const payload = 'data' in json && json.data ? json.data : (json as PettyCashReportData);
-    if (!payload || !Array.isArray(payload.expenseRows) || !Array.isArray(payload.inwardRows)) {
-      return null;
+    if (res.ok) {
+      const json = (await res.json()) as { data?: PettyCashReportData } | PettyCashReportData;
+      const payload = 'data' in json && json.data ? json.data : (json as PettyCashReportData);
+      if (payload && Array.isArray(payload.expenseRows) && Array.isArray(payload.inwardRows)) {
+        return payload;
+      }
     }
-    return payload;
   } catch {
-    return null;
+    // Fall through to local live snapshot
   }
+
+  // 2. Fallback: live read-only JSON snapshot exported directly from businz_hrms_postgres
+  const snapshotPath =
+    process.env.HRMS_PETTY_CASH_SNAPSHOT_PATH ||
+    '/var/www/businzcalls-m924-prod/petty-cash-live.json';
+  try {
+    const raw = await readFile(snapshotPath, 'utf8');
+    const json = JSON.parse(raw) as { data?: PettyCashReportData } | PettyCashReportData;
+    const payload = 'data' in json && json.data ? json.data : (json as PettyCashReportData);
+    if (payload && Array.isArray(payload.expenseRows) && Array.isArray(payload.inwardRows)) {
+      return payload;
+    }
+  } catch {
+    // Snapshot not present yet
+  }
+  return null;
 }
 
 export async function storeMdDispatchArtifact(
