@@ -802,6 +802,10 @@ export async function sendMdDispatchReportNow(
           mediaUrl,
           filename,
           templateParams: [displayDate],
+          templateMessageParams: {
+            headerMediaUrl: mediaUrl,
+            body: [displayDate],
+          },
         });
       } else {
         await sendMessageToConversation(accountId, {
