@@ -358,12 +358,31 @@ function normalizeLiveDispatchPayload(raw: Record<string, unknown>): MdDispatchR
   const rawDepts = Array.isArray(raw.departmentRows ?? raw.departments)
     ? ((raw.departmentRows ?? raw.departments) as Record<string, unknown>[])
     : [];
-  const departmentRows = rawDepts.map((d) => ({
-    department: String(d.department ?? d.dept ?? 'Other'),
-    open: Number(d.open ?? 0) || 0,
-    critical: Number(d.critical ?? d.missed ?? 0) || 0,
-    valueL: String(d.valueL ?? d.rsL ?? '0.00'),
-  }));
+  const criticalByDept = new Map<string, number>();
+  for (const e of rawExceptions) {
+    const deptName = String(e.dept ?? e.department ?? 'Other').trim();
+    const daysNum = Number(e.days ?? 0) || 0;
+    if (daysNum >= 7) {
+      criticalByDept.set(deptName, (criticalByDept.get(deptName) ?? 0) + 1);
+    }
+  }
+  const departmentRows = rawDepts.map((d) => {
+    const department = String(d.department ?? d.dept ?? 'Other');
+    const open = Number(d.open ?? 0) || 0;
+    const derivedCritical = criticalByDept.get(department);
+    const critical =
+      d.critical !== undefined
+        ? Number(d.critical) || 0
+        : derivedCritical !== undefined
+          ? derivedCritical
+          : 0;
+    return {
+      department,
+      open,
+      critical,
+      valueL: String(d.valueL ?? d.rsL ?? '0.00'),
+    };
+  });
 
   const totalOpen = Number(om.totalOpen ?? exceptions.length);
   const critical7Plus = Number(om.critical7Plus ?? exceptions.filter((e) => e.days >= 7).length);
@@ -413,14 +432,18 @@ function normalizeLiveDispatchPayload(raw: Record<string, unknown>): MdDispatchR
   const rawDecisions = Array.isArray(raw.decisions ?? raw.mdDecisions)
     ? ((raw.decisions ?? raw.mdDecisions) as Record<string, unknown>[])
     : [];
-  const decisions = rawDecisions.slice(0, 6).map((d) => ({
-    bom: String(d.bom ?? '-'),
-    customer: String(d.customer ?? 'Unknown'),
-    days: d.days !== undefined ? `${String(d.days)}d` : '-',
-    valueL: String(d.valueL ?? d.rsL ?? '0.00'),
-    action: String(d.action ?? '-'),
-    meta: String(d.meta ?? `${String(d.owner ?? 'Unassigned')}`),
-  }));
+  const decisions = rawDecisions.slice(0, 6).map((d) => {
+    const rawVal = String(d.valueL ?? d.rsL ?? '0.00').trim();
+    const formattedVal = /rs/i.test(rawVal) ? rawVal : `Rs. ${rawVal} L`;
+    return {
+      bom: String(d.bom ?? '-'),
+      customer: String(d.customer ?? 'Unknown'),
+      days: d.days !== undefined ? `${String(d.days)}d` : '-',
+      valueL: formattedVal,
+      action: String(d.action ?? '-'),
+      meta: String(d.meta ?? `${String(d.owner ?? 'Unassigned')}`),
+    };
+  });
 
   const rawTrend = Array.isArray(raw.trendPoints ?? raw.trend7d)
     ? ((raw.trendPoints ?? raw.trend7d) as Record<string, unknown>[])
@@ -480,7 +503,7 @@ function normalizeLiveDispatchPayload(raw: Record<string, unknown>): MdDispatchR
       { label: 'Value at Risk', value: `Rs. ${totalValueL} L`, sublabel: `${totalOpen} open BOMs`, accentColor: '#0D2B56' },
       { label: 'Critical Value', value: `Rs. ${criticalRsL} L`, sublabel: `${critical7Plus} BOMs (7+d)`, accentColor: '#B91C1C', valueColor: '#B91C1C' },
       { label: 'Departments', value: String(departmentRows.length), sublabel: 'With open BOMs', accentColor: '#D97706' },
-      { label: 'MD Decisions', value: String(decisions.length), sublabel: 'Priority escalations', accentColor: '#B91C1C' },
+      { label: 'MD Decisions', value: String(critical7Plus), sublabel: `Top ${Math.min(2, decisions.length)} shown on p.2`, accentColor: '#B91C1C' },
     ]),
     ageingRows,
     ageingTotalCount: String(raw.ageingTotalCount ?? `${totalOpen} BOMs`),

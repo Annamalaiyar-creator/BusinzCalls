@@ -500,13 +500,13 @@ export async function generateMdDispatchPdfBuffer(
       doc.roundedRect(barX, ay + 1, barW, 8, 3).fill('#EEF2F6');
       if (pctRatio > 0) doc.roundedRect(barX, ay + 1, Math.min(barW, Math.max(8, barW * pctRatio)), 8, 3).fill(r.barColor);
       doc.fillColor(C.textDark).font('Helvetica-Bold').fontSize(8.5).text(String(r.countLabel).replace(/[^0-9]/g, ''), leftX + colW - 120, ay, { width: 40, align: 'right', lineBreak: false });
-      doc.fillColor(r.valueColor).font('Helvetica-Bold').fontSize(8.5).text(String(r.valueLabel).replace(/[^0-9.]/g, ''), leftX + colW - 72, ay, { width: 56, align: 'right', lineBreak: false });
+      doc.fillColor(r.valueColor).font('Helvetica-Bold').fontSize(8.5).text(String(r.valueLabel).match(/\d+(?:\.\d+)?/)?.[0] ?? '0.00', leftX + colW - 72, ay, { width: 56, align: 'right', lineBreak: false });
       ay += 19;
     });
     doc.moveTo(leftX + 16, 257).lineTo(leftX + colW - 16, 257).strokeColor(C.line).stroke();
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(8.5).text('Total', leftX + 16, 263, { lineBreak: false });
     doc.text(String(data.ageingTotalCount).replace(/[^0-9]/g, ''), leftX + colW - 120, 263, { width: 40, align: 'right', lineBreak: false });
-    doc.text(String(data.ageingTotalValue).replace(/[^0-9.]/g, ''), leftX + colW - 72, 263, { width: 56, align: 'right', lineBreak: false });
+    doc.text(String(data.ageingTotalValue).match(/\d+(?:\.\d+)?/)?.[0] ?? '0.00', leftX + colW - 72, 263, { width: 56, align: 'right', lineBreak: false });
 
     // Top-right: Department accountability
     doc.roundedRect(rightX, 108, colW, 174, 8).fillAndStroke(C.cardBg, C.border);
