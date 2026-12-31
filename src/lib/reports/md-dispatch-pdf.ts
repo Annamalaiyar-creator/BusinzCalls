@@ -447,7 +447,8 @@ export async function generateMdDispatchPdfBuffer(
     doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(10.5).text('Overdue movement', r2RightX + 18, r2Y + 16, { lineBreak: false });
     doc.fillColor(C.textMuted).font('Helvetica').fontSize(8.5).text('End-of-day exceptions', r2RightX + halfW - 140, r2Y + 17, { width: 122, align: 'right', lineBreak: false });
 
-    const eqSymbols = ['-', '+', '='];
+    const isMovementEq = data.overdueCards[1]?.label?.toLowerCase().includes('cleared');
+    const eqSymbols = isMovementEq ? ['-', '+', '='] : ['+', '=', '|'];
     data.overdueCards.forEach((c, idx) => {
       const cx = r2RightX + 18 + idx * tColW;
       doc.fillColor(c.valueColor ?? C.navy).font('Helvetica-Bold').fontSize(20).text(c.value, cx, r2Y + 46, { lineBreak: false });
