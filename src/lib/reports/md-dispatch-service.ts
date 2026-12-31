@@ -776,7 +776,12 @@ export async function sendMdDispatchReportNow(
   let sentCount = 0;
   const errors: string[] = [];
 
-  for (const rawPhone of phones) {
+  for (let i = 0; i < phones.length; i++) {
+    const rawPhone = phones[i];
+    if (i > 0 && deliveryMode === 'template') {
+      // Brief pause between paid template calls so Meta billing doesn't reject simultaneous sends with 131042.
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
     try {
       const resolved = await resolveConversationByPhone(accountId, rawPhone, null, {
         whatsappConfigId: settings.fromWhatsappConfigId,
