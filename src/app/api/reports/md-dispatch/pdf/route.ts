@@ -5,22 +5,30 @@ import {
   fetchLiveInwardReportData,
   fetchLivePettyCashReportData,
   fetchMdDispatchReportData,
-  getIstDateAndTime,
   getMdDispatchSettings,
+  resolveReportDateIst,
 } from '@/lib/reports/md-dispatch-service';
 
 export async function GET() {
   try {
     return await withRole('agent', async ({ accountId }) => {
       const settings = await getMdDispatchSettings(accountId);
-      const { dateIst } = getIstDateAndTime();
+      const { reportDateIst, displayReportDate, isPreviousDay } = resolveReportDateIst(
+        settings.sendTimeIst
+      );
       const [data, inward, pettyCash] = await Promise.all([
-        fetchMdDispatchReportData(accountId, settings.crmEndpointPath),
-        fetchLiveInwardReportData(accountId, dateIst),
-        fetchLivePettyCashReportData(dateIst),
+        fetchMdDispatchReportData(accountId, settings.crmEndpointPath, reportDateIst),
+        fetchLiveInwardReportData(accountId, reportDateIst),
+        fetchLivePettyCashReportData(reportDateIst),
       ]);
-      const pdf = await generateMdDispatchPdfBuffer(data, { inward, pettyCash });
-      const filename = `VRMSTRUCTURES_MD_Daily_Report_${dateIst}.pdf`;
+      const pdfData = {
+        ...data,
+        dateTimeLabel: isPreviousDay
+          ? `${displayReportDate} · Previous day report`
+          : data.dateTimeLabel,
+      };
+      const pdf = await generateMdDispatchPdfBuffer(pdfData, { inward, pettyCash });
+      const filename = `VRMSTRUCTURES_MD_Daily_Report_${reportDateIst}.pdf`;
 
       return new NextResponse(new Uint8Array(pdf), {
         status: 200,
