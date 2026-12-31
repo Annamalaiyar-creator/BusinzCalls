@@ -72,7 +72,7 @@ const RAIL_ITEMS = [
     icon: Home,
     label: 'Workspace',
     subtitle: 'WhatsApp · AI · CRM',
-    matchPrefixes: ['/dashboard', '/inbox', '/notifications'],
+    matchPrefixes: ['/dashboard', '/inbox', '/calls', '/notifications'],
   },
   {
     key: 'groupGrow',

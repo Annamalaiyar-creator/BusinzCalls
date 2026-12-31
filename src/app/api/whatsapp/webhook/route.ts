@@ -46,6 +46,7 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook';
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync';
+import { handleMetaCallsWebhookEvent } from '@/lib/voice/whatsapp-calling';
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -435,13 +436,43 @@ async function processWebhook(
       ) {
         const pnId = value?.metadata?.phone_number_id;
         const matchedAccountId = await resolveAccountForPhoneNumber(pnId);
+        const isDryRun = process.env.WHATSAPP_DRY_RUN === 'true';
+        if (change.field === 'calls' && matchedAccountId && !isDryRun) {
+          const cfgRows = pnId
+            ? await runServiceQuery<{ id: string }>(
+                'worker',
+                `SELECT id FROM public.whatsapp_config WHERE account_id = $1 AND phone_number_id = $2 LIMIT 1`,
+                [matchedAccountId, pnId]
+              ).catch(() => ({ rows: [] as { id: string }[] }))
+            : { rows: [] as { id: string }[] };
+          const callResult = await runWithTenantScopeSafe(
+            { accountId: matchedAccountId },
+            () =>
+              handleMetaCallsWebhookEvent(
+                matchedAccountId,
+                cfgRows.rows[0]?.id ?? null,
+                value as unknown as Record<string, unknown>
+              )
+          );
+          await recordWebhookLog({
+            accountId: matchedAccountId,
+            phoneNumberId: pnId ?? null,
+            field: change.field,
+            eventType: 'call',
+            isTest: isMetaTestPhoneNumberId(pnId),
+            isDryRun: false,
+            status: callResult.processed > 0 ? 'processed' : 'unhandled_field',
+            summary: sanitizeWebhookSummary(change.field, value),
+          });
+          continue;
+        }
         await recordWebhookLog({
           accountId: matchedAccountId,
           phoneNumberId: pnId ?? null,
           field: change.field,
           eventType: change.field === 'calls' ? 'call' : 'unknown',
           isTest: isMetaTestPhoneNumberId(pnId) || !matchedAccountId,
-          isDryRun: process.env.WHATSAPP_DRY_RUN === 'true',
+          isDryRun,
           status: 'unhandled_field',
           summary: sanitizeWebhookSummary(change.field, value),
         });

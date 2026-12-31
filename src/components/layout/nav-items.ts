@@ -6,6 +6,7 @@ import {
   GitBranch,
   LayoutDashboard,
   MessageSquare,
+  PhoneCall,
   Plug,
   Radio,
   Settings,
@@ -30,6 +31,7 @@ export const NAV_GROUPS: { labelKey: string; items: NavItem[] }[] = [
     items: [
       { href: '/dashboard', labelKey: 'dashboard', icon: LayoutDashboard },
       { href: '/inbox', labelKey: 'inbox', icon: MessageSquare },
+      { href: '/calls', labelKey: 'calls', icon: PhoneCall },
       { href: '/notifications', labelKey: 'notifications', icon: Bell },
       { href: '/reports', labelKey: 'reports', icon: FileText },
     ],
