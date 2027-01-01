@@ -51,9 +51,15 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (message.includes('Do not call') || message.includes('Valid international')) {
+    console.error('[voice/calls] POST failed:', message);
+    if (
+      message.includes('Do not call') ||
+      message.includes('Valid international') ||
+      message.includes('Meta outbound call') ||
+      message.includes('No connected WhatsApp')
+    ) {
       return NextResponse.json({ error: message }, { status: 400 });
     }
-    return toErrorResponse(err);
+    return NextResponse.json({ error: message || 'Internal server error' }, { status: 500 });
   }
 }

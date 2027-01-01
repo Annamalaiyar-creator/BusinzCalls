@@ -36,9 +36,10 @@ export async function POST(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error('[voice/calls/action] failed:', message);
     if (message === 'Call not found.') {
       return NextResponse.json({ error: message }, { status: 404 });
     }
-    return toErrorResponse(err);
+    return NextResponse.json({ error: message || 'Internal server error' }, { status: 400 });
   }
 }

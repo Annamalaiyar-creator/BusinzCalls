@@ -24,14 +24,18 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error('[voice/permission] failed:', message);
     if (
       message.includes('Do not call') ||
       message.includes('Weekly limit') ||
       message.includes('valid international') ||
-      message.includes('Contact not found')
+      message.includes('Contact not found') ||
+      message.includes('Meta call permission') ||
+      message.includes('No connected WhatsApp') ||
+      message.includes('call_permission')
     ) {
       return NextResponse.json({ error: message }, { status: 400 });
     }
-    return toErrorResponse(err);
+    return NextResponse.json({ error: message || 'Internal server error' }, { status: 500 });
   }
 }
