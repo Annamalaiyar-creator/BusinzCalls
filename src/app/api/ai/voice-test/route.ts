@@ -130,19 +130,18 @@ async function answer(
       const pk = poolKeys[0];
       if (pk) {
         config = {
-          id: pk.id,
-          accountId,
           provider: pk.provider,
-          apiKey: pk.apiKey,
-          baseUrl: pk.baseUrl,
           model: pk.model,
+          baseUrl: pk.baseUrl,
+          apiKey: pk.apiKey,
           systemPrompt: null,
-          replyMode: 'auto',
-          active: true,
+          isActive: true,
+          autoReplyEnabled: true,
+          replyMode: 'live',
+          autoReplyMaxPerConversation: 3,
+          handoffAgentId: null,
           embeddingsApiKey: null,
-          embeddingsModel: null,
-          embeddingsBaseUrl: null,
-        } as unknown as typeof config;
+        };
       }
     }
     if (!config) {

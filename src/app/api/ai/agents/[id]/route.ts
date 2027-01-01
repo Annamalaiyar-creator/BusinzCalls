@@ -53,6 +53,28 @@ export async function PATCH(
       return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
     }
 
+    if (
+      'provider' in body &&
+      body.provider !== 'openai' &&
+      body.provider !== 'anthropic' &&
+      body.provider !== 'openai_compatible'
+    ) {
+      return NextResponse.json(
+        { error: 'Invalid provider. Must be openai, anthropic, or openai_compatible.' },
+        { status: 400 }
+      );
+    }
+
+    if (
+      'model' in body &&
+      (typeof body.model !== 'string' || !body.model.trim())
+    ) {
+      return NextResponse.json(
+        { error: 'Model is required and cannot be blank.' },
+        { status: 400 }
+      );
+    }
+
     let agentResvId: string | null = null;
     if (body.is_active === true) {
       const currentlyActive = await withTenantTransaction({ accountId, userId }, async (client) => {

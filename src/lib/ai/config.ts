@@ -140,7 +140,7 @@ export async function loadEmbeddingsKey(
     `SELECT embeddings_api_key
      FROM public.ai_configs
      WHERE account_id = $1
-     ORDER BY (whatsapp_config_id IS NULL) DESC, created_at ASC
+     ORDER BY (whatsapp_config_id IS NULL) DESC, is_active DESC, updated_at DESC
      LIMIT 1`,
     [accountId]
   );

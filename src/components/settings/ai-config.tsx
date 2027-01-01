@@ -72,6 +72,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     provider: 'openai',
     baseUrl: null,
     models: [
+      'gpt-5.4-mini',
       'gpt-4o',
       'gpt-4o-mini',
       'gpt-4-turbo',
@@ -166,13 +167,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     models: [],
   },
   {
-    id: 'ollama',
-    label: 'Ollama (Local AI)',
-    provider: 'openai_compatible',
-    baseUrl: 'http://localhost:11434/v1',
-    models: ['deepseek-r1:latest', 'llama3.2', 'mistral', 'qwen2.5', 'gemma2'],
-  },
-  {
     id: 'huggingface',
     label: 'Hugging Face',
     provider: 'openai_compatible',
@@ -251,13 +245,18 @@ const PROVIDER_TILE_META: Record<string, { badge: 'Free' | 'Local' | 'Paid'; des
   gemini: { badge: 'Free', desc: 'Google Gemini, free tier' },
 };
 
+function normalizeBaseUrl(url: string | null | undefined): string {
+  return (url ?? '').trim().replace(/\/+$/, '');
+}
+
 function presetFor(provider: AiProvider, baseUrl: string | null): string {
+  const normalized = normalizeBaseUrl(baseUrl);
   const found = PROVIDER_PRESETS.find(
     (p) =>
       p.provider === provider &&
       (p.baseUrl === null
-        ? baseUrl === null || baseUrl === ''
-        : p.baseUrl === (baseUrl ?? '').trim())
+        ? normalized === ''
+        : normalizeBaseUrl(p.baseUrl) === normalized)
   );
   return found ? found.id : 'custom';
 }
@@ -269,7 +268,6 @@ export function AiConfig() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -383,10 +381,25 @@ export function AiConfig() {
         const pid = presetFor(data.provider, data.base_url);
         setPresetId(pid);
         setModels(PROVIDER_PRESETS.find((p) => p.id === pid)?.models ?? []);
+        setConnResult(null);
       } else {
         setConfigured(false);
+        setProvider('openai');
+        setModel(AI_PROVIDER_DEFAULT_MODEL.openai);
+        setBaseUrl('');
+        setPresetId('openai');
+        setModels(PROVIDER_PRESETS.find((p) => p.id === 'openai')?.models ?? []);
+        setApiKey('');
+        setHasStoredKey(false);
+        setKeyEdited(false);
+        setHasStoredEmbeddingsKey(false);
+        setEmbeddingsKey('');
+        setEmbeddingsKeyEdited(false);
+        setSystemPrompt('');
+        setIsActive(false);
         setReplyMode('disabled');
         setApprovedTestNumbers([]);
+        setConnResult(null);
       }
     } catch {
       toast.error(t('loadFailed'));
@@ -424,16 +437,38 @@ export function AiConfig() {
   const handlePresetChange = (id: string) => {
     const p = PROVIDER_PRESETS.find((x) => x.id === id);
     if (!p) return;
+    const nextBaseUrl = p.baseUrl ?? '';
+    const endpointChanged =
+      p.provider !== provider ||
+      normalizeBaseUrl(nextBaseUrl) !== normalizeBaseUrl(baseUrl);
+    const nextIsLocal =
+      p.provider === 'openai_compatible' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(nextBaseUrl.trim());
+
     setPresetId(id);
     setProvider(p.provider);
-    setBaseUrl(p.baseUrl ?? '');
-    const isDefaultModel =
-      model === AI_PROVIDER_DEFAULT_MODEL.openai ||
-      model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
-      model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
-      model.trim() === '';
-    if (p.models.length && (isDefaultModel || !p.models.includes(model))) setModel(p.models[0]);
+    setBaseUrl(nextBaseUrl);
+    setConnResult(null);
+
+    if (p.models.length === 0) {
+      setModel('');
+    } else {
+      const isDefaultModel =
+        model === AI_PROVIDER_DEFAULT_MODEL.openai ||
+        model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
+        model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
+        model.trim() === '';
+      if (isDefaultModel || !p.models.includes(model)) {
+        setModel(p.models[0]);
+      }
+    }
     setModels(p.models);
+
+    if (endpointChanged) {
+      setHasStoredKey(false);
+      setApiKey(nextIsLocal ? 'local-free' : '');
+      setKeyEdited(nextIsLocal);
+    }
   };
 
   const handleRefreshModels = useCallback(async () => {
@@ -468,12 +503,15 @@ export function AiConfig() {
   const isLocalEndpoint =
     provider === 'openai_compatible' &&
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(baseUrl.trim());
-  const keyPayload = () =>
-    keyEdited
-      ? apiKey.trim() || (isLocalEndpoint ? 'local-free' : '')
-      : !configured && isLocalEndpoint
-        ? 'local-free'
-        : undefined;
+  const keyPayload = useCallback(
+    () =>
+      keyEdited
+        ? apiKey.trim() || (isLocalEndpoint ? 'local-free' : '')
+        : !configured && isLocalEndpoint
+          ? 'local-free'
+          : undefined,
+    [keyEdited, apiKey, isLocalEndpoint, configured]
+  );
   const handleTestConnection = useCallback(async () => {
     setTestingConn(true);
     setConnResult(null);
@@ -495,23 +533,23 @@ export function AiConfig() {
         ok: res.ok,
         model: model.trim(),
         responseTime: elapsed,
-        error: res.ok ? undefined : (data.error ?? 'Connection failed'),
+        error: res.ok ? undefined : (data.error ?? t('testRejected')),
       });
-      if (res.ok) toast.success('Connection successful');
-      else toast.error(data.error ?? 'Connection failed');
-    } catch (err) {
+      if (res.ok) toast.success(t('testSuccess'));
+      else toast.error(data.error ?? t('testRejected'));
+    } catch {
       const elapsed = Date.now() - start;
       setConnResult({
         ok: false,
         model: model.trim(),
         responseTime: elapsed,
-        error: 'Network error',
+        error: t('testNetworkError'),
       });
-      toast.error('Network error');
+      toast.error(t('testNetworkError'));
     } finally {
       setTestingConn(false);
     }
-  }, [provider, model, baseUrl, keyPayload]);
+  }, [provider, model, baseUrl, keyPayload, t]);
 
   const embeddingsKeyPayload = () =>
     embeddingsKeyEdited ? embeddingsKey.trim() || null : undefined;
@@ -540,29 +578,6 @@ export function AiConfig() {
         ? selectedWaConfigId
         : null,
   });
-
-  const handleTest = async () => {
-    setTesting(true);
-    try {
-      const res = await fetch('/api/ai/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider,
-          model: model.trim(),
-          base_url: provider === 'openai_compatible' ? baseUrl.trim() : null,
-          api_key: keyPayload(),
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) toast.success(t('testSuccess'));
-      else toast.error(data.error ?? t('testRejected'));
-    } catch {
-      toast.error(t('testNetworkError'));
-    } finally {
-      setTesting(false);
-    }
-  };
 
   const handleSave = async () => {
     if (!model.trim()) {
@@ -819,7 +834,10 @@ export function AiConfig() {
                       key={m}
                       type="button"
                       disabled={disabled}
-                      onClick={() => setModel(m)}
+                      onClick={() => {
+                        setModel(m);
+                        setConnResult(null);
+                      }}
                       className={`rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${
                         active
                           ? 'border-primary bg-primary text-primary-foreground'
@@ -834,7 +852,10 @@ export function AiConfig() {
             )}
             <Input
               value={model}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => {
+                setModel(e.target.value);
+                setConnResult(null);
+              }}
               placeholder="Enter model ID"
               disabled={disabled}
               className="font-mono text-sm"
@@ -858,7 +879,10 @@ export function AiConfig() {
                 <Label className="text-muted-foreground text-xs">Endpoint (Base URL)</Label>
                 <Input
                   value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
+                  onChange={(e) => {
+                    setBaseUrl(e.target.value);
+                    setConnResult(null);
+                  }}
                   placeholder="Enter base URL"
                   disabled={disabled}
                   autoComplete="off"
@@ -895,6 +919,7 @@ export function AiConfig() {
                       onChange={(e) => {
                         setApiKey(e.target.value);
                         setKeyEdited(true);
+                        setConnResult(null);
                       }}
                       onFocus={() => {
                         if (!keyEdited && hasStoredKey) {
@@ -916,8 +941,8 @@ export function AiConfig() {
                       {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
-                  <Button variant="outline" onClick={handleTest} disabled={disabled || testing}>
-                    {testing ? (
+                  <Button variant="outline" onClick={handleTestConnection} disabled={disabled || testingConn}>
+                    {testingConn ? (
                       <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
                     ) : (
                       <CheckCircle2 className="mr-1.5 h-4 w-4" />

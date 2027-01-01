@@ -41,7 +41,6 @@ const GROQ_FREE_FALLBACK_MODELS = [
 const FALLBACK_ELIGIBLE_ERROR_CODES = new Set([
   'rate_limited',
   'timeout',
-  'provider_error',
 ]);
 
 /**
@@ -176,7 +175,9 @@ export async function generateReply(
           err instanceof AiError && FALLBACK_ELIGIBLE_ERROR_CODES.has(err.code);
         const canFailoverKey =
           err instanceof AiError &&
-          (FALLBACK_ELIGIBLE_ERROR_CODES.has(err.code) || err.code === 'auth_error');
+          (FALLBACK_ELIGIBLE_ERROR_CODES.has(err.code) ||
+            err.code === 'invalid_key' ||
+            err.code === 'auth_error');
 
         if (hasNextModel && canFallback) {
           console.warn(

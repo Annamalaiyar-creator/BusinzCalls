@@ -30,6 +30,7 @@ import {
 import {
   agentToRuntimeAiConfig,
   detectHandoverTrigger,
+  getDecryptedAiAgent,
   isWithinWorkingHours,
   resolveAiAgentForInbound,
   type DecryptedAiAgent,
@@ -836,9 +837,16 @@ export async function dispatchInboundToAiReply(
 
     // Pre-send recheck: re-verify replyMode, test-number eligibility, human takeover,
     // and reply limits immediately before sending.
-    const latestConfig = await loadAiConfig(accountId, {
-      whatsappConfigId: effectiveWhatsappConfigId ?? undefined,
-    });
+    const latestConfig = resolvedAgent
+      ? await getDecryptedAiAgent(accountId, resolvedAgent.id, configOwnerUserId).then(
+          (agent) =>
+            agent && !agent.archived_at && agent.is_active
+              ? agentToRuntimeAiConfig(agent)
+              : null
+        )
+      : await loadAiConfig(accountId, {
+          whatsappConfigId: effectiveWhatsappConfigId ?? undefined,
+        });
     const latestMode = latestConfig
       ? (latestConfig.replyMode ?? (latestConfig.autoReplyEnabled ? 'live' : 'disabled'))
       : 'disabled';

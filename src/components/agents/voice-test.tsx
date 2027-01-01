@@ -389,6 +389,16 @@ export function VoiceTest() {
               {t('interrupt')}
             </Button>
           )}
+          <span
+            className={cn(
+              'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium',
+              local
+                ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                : 'bg-muted text-muted-foreground'
+            )}
+          >
+            {local ? `Local · ${LOCAL_TEST_MODEL}` : 'Cloud AI'}
+          </span>
           <p
             role="status"
             className="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 text-sm"

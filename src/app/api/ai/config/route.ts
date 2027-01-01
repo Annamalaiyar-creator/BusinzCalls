@@ -76,7 +76,7 @@ export async function GET(request: Request) {
                     whatsapp_config_id, inherit_workspace_defaults
              FROM public.ai_configs
              WHERE account_id = $1
-             ORDER BY (whatsapp_config_id IS NULL) DESC, created_at ASC
+             ORDER BY (whatsapp_config_id IS NULL) DESC, is_active DESC, updated_at DESC
              LIMIT 1`,
             [accountId]
           );
@@ -144,7 +144,8 @@ export async function POST(request: Request) {
       typeof body.system_prompt === 'string' && body.system_prompt.trim()
         ? body.system_prompt.trim()
         : null;
-    const isActive = body.is_active === true;
+    const isActive =
+      body.is_active === undefined ? true : body.is_active === true;
     let replyMode: AiReplyMode = 'disabled';
     if (typeof body.reply_mode === 'string') {
       if (
@@ -280,7 +281,7 @@ export async function POST(request: Request) {
         `SELECT provider, model, base_url, api_key
          FROM public.ai_configs
          WHERE account_id = $1 AND api_key IS NOT NULL
-         ORDER BY (whatsapp_config_id IS NULL) DESC, created_at ASC
+         ORDER BY (whatsapp_config_id IS NULL) DESC, is_active DESC, updated_at DESC
          LIMIT 1`,
         [accountId]
       );
@@ -465,13 +466,25 @@ export async function POST(request: Request) {
  * Removes the account's AI config (turns everything off and forgets the
  * key). Also used to recover from a corrupted encrypted key.
  */
-export async function DELETE() {
+export async function DELETE(request: Request) {
   try {
     return await withRole('admin', async ({ accountId }) => {
+    const { searchParams } = new URL(request.url);
+    const whatsappConfigId = searchParams.get('whatsapp_config_id')?.trim() || null;
     try {
-      await query(`DELETE FROM public.ai_configs WHERE account_id = $1`, [
-        accountId,
-      ]);
+      if (whatsappConfigId) {
+        await query(
+          `DELETE FROM public.ai_configs
+           WHERE account_id = $1 AND whatsapp_config_id = $2`,
+          [accountId, whatsappConfigId]
+        );
+      } else {
+        await query(
+          `DELETE FROM public.ai_configs
+           WHERE account_id = $1 AND whatsapp_config_id IS NULL`,
+          [accountId]
+        );
+      }
     } catch (error) {
       console.error('[ai/config DELETE] error:', error);
       return NextResponse.json(

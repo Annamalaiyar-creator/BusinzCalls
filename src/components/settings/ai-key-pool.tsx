@@ -162,7 +162,7 @@ export function AiKeyPoolCard() {
           provider: p.provider,
           model: model.trim(),
           baseUrl: baseUrl.trim() || null,
-          apiKey: apiKey.trim() || 'ollama-local',
+          apiKey: apiKey.trim() || 'local-free',
           taskTag,
           priority: Number(priority) || 10,
         }),
@@ -263,6 +263,17 @@ export function AiKeyPoolCard() {
               className="placeholder:text-muted-foreground/50"
             />
           </div>
+          {PRESETS[preset]?.provider === 'openai_compatible' && (
+            <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+              <Label className="text-xs">Base URL</Label>
+              <Input
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="https://api.openai.com/v1"
+                className="font-mono text-sm placeholder:text-muted-foreground/50"
+              />
+            </div>
+          )}
           <div className="space-y-1.5">
             <Label className="text-xs">API Key</Label>
             <Input

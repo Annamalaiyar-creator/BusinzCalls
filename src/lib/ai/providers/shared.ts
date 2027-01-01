@@ -74,16 +74,26 @@ export async function providerHttpError(
 ): Promise<AiError> {
   let detail = '';
   try {
-    const body = (await res.json()) as
-      | { error?: { message?: string } | string }
-      | Array<{ error?: { message?: string } | string }>;
-    const first = Array.isArray(body) ? body[0] : body;
-    detail =
-      typeof first?.error === 'string'
-        ? first.error
-        : (first?.error?.message ?? '');
+    const rawText = await res.text();
+    if (rawText) {
+      try {
+        const body = JSON.parse(rawText) as
+          | { error?: { message?: string } | string }
+          | Array<{ error?: { message?: string } | string }>;
+        const first = Array.isArray(body) ? body[0] : body;
+        detail =
+          typeof first?.error === 'string'
+            ? first.error
+            : (first?.error?.message ?? '');
+      } catch {
+        // Non-JSON error body — keep a short plain-text snippet.
+      }
+      if (!detail) {
+        detail = rawText.trim().replace(/\s+/g, ' ').slice(0, 200);
+      }
+    }
   } catch {
-    // Non-JSON error body — fall back to the status line.
+    // Unable to read error body — fall back to the status line.
   }
 
   const { status } = res;

@@ -64,6 +64,12 @@ interface AgentMetric {
   total_tokens: string;
 }
 
+const MASKED_KEY = '••••••••••••••••';
+
+function normalizeBaseUrl(url: string | null | undefined): string {
+  return (url ?? '').trim().replace(/\/+$/, '');
+}
+
 const PROVIDER_PRESETS: Array<{
   id: string;
   label: string;
@@ -132,6 +138,8 @@ export function MultiAgentManager() {
   const [model, setModel] = useState('gpt-5.4-mini');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [apiKeyEdited, setApiKeyEdited] = useState(false);
+  const [hasStoredApiKey, setHasStoredApiKey] = useState(false);
   const [temperature, setTemperature] = useState(0.4);
   const [maxTokens, setMaxTokens] = useState(500);
   const [contextMsgs, setContextMsgs] = useState(12);
@@ -223,6 +231,8 @@ export function MultiAgentManager() {
     setModel('gpt-5.4-mini');
     setBaseUrl('');
     setApiKey('');
+    setApiKeyEdited(false);
+    setHasStoredApiKey(false);
     setTemperature(0.4);
     setMaxTokens(500);
     setContextMsgs(12);
@@ -254,13 +264,17 @@ export function MultiAgentManager() {
     setIsDefault(ag.is_default);
     const matchedPreset =
       PROVIDER_PRESETS.find(
-        (p) => p.provider === ag.provider && (p.baseUrl ?? '') === (ag.base_url ?? '')
+        (p) =>
+          p.provider === ag.provider &&
+          normalizeBaseUrl(p.baseUrl) === normalizeBaseUrl(ag.base_url)
       ) || PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
     setPresetId(matchedPreset.id);
     setProvider(ag.provider);
     setModel(ag.model);
     setBaseUrl(ag.base_url ?? '');
-    setApiKey(ag.has_api_key ? '••••••••••••••••' : '');
+    setHasStoredApiKey(Boolean(ag.has_api_key));
+    setApiKey(ag.has_api_key ? MASKED_KEY : '');
+    setApiKeyEdited(false);
     setTemperature(ag.temperature);
     setMaxTokens(ag.max_tokens);
     setContextMsgs(ag.context_window_messages);
@@ -297,9 +311,18 @@ export function MultiAgentManager() {
     setPresetId(id);
     const p = PROVIDER_PRESETS.find((x) => x.id === id);
     if (p) {
+      const nextBaseUrl = p.baseUrl ?? '';
+      const endpointChanged =
+        p.provider !== provider ||
+        normalizeBaseUrl(nextBaseUrl) !== normalizeBaseUrl(baseUrl);
       setProvider(p.provider);
-      setBaseUrl(p.baseUrl ?? '');
+      setBaseUrl(nextBaseUrl);
       setModel(p.defaultModel);
+      if (endpointChanged) {
+        setApiKey('');
+        setApiKeyEdited(false);
+        setHasStoredApiKey(false);
+      }
     }
   };
 
@@ -331,14 +354,16 @@ export function MultiAgentManager() {
         assignments.push({ scope_type: 'workspace', scope_id: 'default' });
       }
 
-      const payload = {
+      const trimmedKey = apiKey.trim();
+      const safeKey =
+        trimmedKey && trimmedKey !== MASKED_KEY ? trimmedKey : '';
+      const payload: Record<string, unknown> = {
         name: name.trim(),
         description: description.trim() || null,
         department: department.trim() || null,
         provider,
         model: model.trim(),
         base_url: provider === 'openai_compatible' ? baseUrl.trim() || null : null,
-        api_key: apiKey.trim() || (isLocalUrl && !editingId ? 'local-free' : ''),
         system_prompt: systemPrompt || null,
         language,
         temperature,
@@ -369,6 +394,15 @@ export function MultiAgentManager() {
         is_active: isActive,
         is_default: isDefault,
       };
+      if (!editingId) {
+        payload.api_key = safeKey || (isLocalUrl ? 'local-free' : '');
+      } else if (apiKeyEdited) {
+        if (safeKey) {
+          payload.api_key = safeKey;
+        } else if (isLocalUrl) {
+          payload.api_key = 'local-free';
+        }
+      }
 
       const res = await fetch(
         editingId ? `/api/ai/agents/${editingId}` : '/api/ai/agents',
@@ -752,7 +786,16 @@ export function MultiAgentManager() {
                     <Input
                       type="password"
                       value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
+                      onChange={(e) => {
+                        setApiKey(e.target.value);
+                        setApiKeyEdited(true);
+                      }}
+                      onFocus={() => {
+                        if (!apiKeyEdited && hasStoredApiKey) {
+                          setApiKey('');
+                          setApiKeyEdited(true);
+                        }
+                      }}
                       placeholder="Enter API key"
                       autoComplete="off"
                       className="bg-background"
@@ -1160,7 +1203,7 @@ export function MultiAgentManager() {
                   )}
                 </div>
               )}
-            <div className="border-border/70 mt-4 flex items-center justify-end gap-2 border-t pt-4">
+            <div className="bg-background/95 border-border/70 sticky bottom-0 -mx-5 -mb-5 mt-4 flex items-center justify-end gap-2 border-t px-5 py-3 backdrop-blur">
               <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
                 Close
               </Button>

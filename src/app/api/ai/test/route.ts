@@ -65,20 +65,38 @@ export async function POST(request: Request) {
       base_url: string | null;
     } | null = null;
 
+    const whatsappConfigId =
+      typeof body.whatsapp_config_id === 'string' && body.whatsapp_config_id.trim()
+        ? body.whatsapp_config_id.trim()
+        : null;
+
     const rawKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
     let apiKeyPlain = rawKey;
     if (!apiKeyPlain || provider === 'openai_compatible') {
-      const { rows } = await query<{
-        api_key: string;
-        provider: AiProvider;
-        base_url: string | null;
-      }>(
-        `SELECT api_key, provider, base_url
-         FROM public.ai_configs
-         WHERE account_id = $1
-         LIMIT 1`,
-        [accountId]
-      );
+      const { rows } = whatsappConfigId
+        ? await query<{
+            api_key: string;
+            provider: AiProvider;
+            base_url: string | null;
+          }>(
+            `SELECT api_key, provider, base_url
+             FROM public.ai_configs
+             WHERE account_id = $1 AND whatsapp_config_id = $2
+             LIMIT 1`,
+            [accountId, whatsappConfigId]
+          )
+        : await query<{
+            api_key: string;
+            provider: AiProvider;
+            base_url: string | null;
+          }>(
+            `SELECT api_key, provider, base_url
+             FROM public.ai_configs
+             WHERE account_id = $1
+             ORDER BY (whatsapp_config_id IS NULL) DESC, is_active DESC, updated_at DESC
+             LIMIT 1`,
+            [accountId]
+          );
       existing = rows[0] ?? null;
     }
     let baseUrl: string | null = null;
