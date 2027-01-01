@@ -617,7 +617,7 @@ export async function placeMetaWhatsAppCall(
     sdpOffer?: string;
     callbackMeta?: Record<string, unknown> | null;
   }
-): Promise<VoiceCallRecord> {
+): Promise<VoiceCallRecord & { sdpAnswer?: string | null }> {
   await ensureWhatsAppCallingSchema();
   const digits = normalizePhone(params.toNumber);
   if (!isValidE164(digits)) {
@@ -654,6 +654,7 @@ export async function placeMetaWhatsAppCall(
   }
 
   let providerCallSid: string | null = null;
+  let sdpAnswer: string | null = null;
   let status = 'queued';
 
   if (params.sdpOffer) {
@@ -674,13 +675,15 @@ export async function placeMetaWhatsAppCall(
       }
     );
     const json = (await res.json().catch(() => ({}))) as {
-      calls?: { id?: string }[];
+      calls?: { id?: string; session?: { sdp?: string } }[];
+      session?: { sdp?: string };
       error?: { message?: string };
     };
     if (!res.ok) {
       throw new Error(json.error?.message || `Meta outbound call failed (${res.status}).`);
     }
     providerCallSid = json.calls?.[0]?.id ?? null;
+    sdpAnswer = json.calls?.[0]?.session?.sdp ?? json.session?.sdp ?? null;
     status = 'ringing';
   } else if (!contact || !isPermissionCurrentlyValid(contact)) {
     status = 'awaiting_permission';
@@ -724,7 +727,7 @@ export async function placeMetaWhatsAppCall(
     ]
   ).catch(() => {});
 
-  return mapCallRow(rows[0]);
+  return { ...mapCallRow(rows[0]), sdpAnswer };
 }
 
 export async function handleMetaCallsWebhookEvent(

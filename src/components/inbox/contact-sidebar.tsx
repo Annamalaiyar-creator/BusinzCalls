@@ -61,6 +61,9 @@ export function ContactSidebar({ contact, conversationId }: ContactSidebarProps)
   const [savingTags, setSavingTags] = useState(false);
   const [newNote, setNewNote] = useState('');
   const [addingNote, setAddingNote] = useState(false);
+  const [doNotCall, setDoNotCall] = useState(false);
+  const [isVip, setIsVip] = useState(false);
+  const [savingCallPrefs, setSavingCallPrefs] = useState(false);
 
   const fetchContactData = useCallback(async () => {
     if (!contact) return;
@@ -71,11 +74,16 @@ export function ContactSidebar({ contact, conversationId }: ContactSidebarProps)
     );
     if (!res.ok) return;
     const body = (await res.json()) as {
+      contact?: { do_not_call?: boolean; is_vip?: boolean };
       deals?: Deal[];
       notes?: ContactNote[];
       allTags?: Tag[];
       tags?: Tag[];
     };
+    if (body.contact) {
+      setDoNotCall(Boolean(body.contact.do_not_call));
+      setIsVip(Boolean(body.contact.is_vip));
+    }
     if (body.deals) setDeals(body.deals);
     if (body.notes) setNotes(body.notes);
     if (body.allTags) setAllTags(body.allTags);
@@ -371,6 +379,68 @@ export function ContactSidebar({ contact, conversationId }: ContactSidebarProps)
 
           {/* Divider */}
           <div className="border-border my-4 border-t" />
+
+          {/* Call Preferences */}
+          <div>
+            <div className="text-muted-foreground flex items-center gap-2 px-1 text-xs font-medium tracking-wider uppercase">
+              <Phone className="h-3 w-3" />
+              Call Preferences
+            </div>
+            <div className="mt-2 space-y-2 rounded-lg border border-border bg-muted/40 p-2.5 text-xs">
+              <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground">
+                <span>VIP (prefers human, jumps queue)</span>
+                <input
+                  type="checkbox"
+                  checked={isVip}
+                  disabled={savingCallPrefs}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    setSavingCallPrefs(true);
+                    try {
+                      const r = await fetch(`/api/voice/contacts/${encodeURIComponent(contact.id)}/preferences`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ isVip: next }),
+                      });
+                      if (!r.ok) throw new Error('Failed to save');
+                      setIsVip(next);
+                      toast.success(next ? 'Marked as VIP' : 'VIP removed');
+                    } catch {
+                      toast.error('Could not update VIP preference');
+                    } finally {
+                      setSavingCallPrefs(false);
+                    }
+                  }}
+                />
+              </label>
+              <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground">
+                <span>Do not call</span>
+                <input
+                  type="checkbox"
+                  checked={doNotCall}
+                  disabled={savingCallPrefs}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    setSavingCallPrefs(true);
+                    try {
+                      const r = await fetch(`/api/voice/contacts/${encodeURIComponent(contact.id)}/preferences`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ doNotCall: next }),
+                      });
+                      if (!r.ok) throw new Error('Failed to save');
+                      setDoNotCall(next);
+                      toast.success(next ? 'Outbound calls blocked' : 'Outbound calls allowed');
+                    } catch {
+                      toast.error('Could not update Do not call');
+                    } finally {
+                      setSavingCallPrefs(false);
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          </div>
 
           {/* Notes */}
           <div>

@@ -14,6 +14,7 @@ import { usePresence } from '@/hooks/use-presence';
 import { PresenceDot } from '@/components/presence/presence-dot';
 import { presenceLabel } from '@/lib/presence';
 import { formatWhatsAppCompactLabel } from '@/lib/whatsapp/connection-label';
+import { WhatsAppCallButton } from './whatsapp-call-button';
 import { cn } from '@/lib/utils';
 import type {
   Conversation,
@@ -1076,6 +1077,14 @@ export function MessageThread({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {contact.phone && (
+            <WhatsAppCallButton
+              contactId={contact.id}
+              contactPhone={contact.phone}
+              contactName={displayName}
+              whatsappConfigId={conversation.whatsapp_config_id ?? null}
+            />
+          )}
           {/* Contact-panel toggle — desktop only. The contact sidebar
               eats a chunk of horizontal width that crowds the thread on
               smaller laptops; this lets agents reclaim it when they just

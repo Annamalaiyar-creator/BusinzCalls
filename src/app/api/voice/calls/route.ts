@@ -37,7 +37,7 @@ export async function POST(request: Request) {
         body.handledBy === 'human' || body.handledBy === 'ai' || body.handledBy === 'hybrid'
           ? (body.handledBy as CallRoutingMode)
           : undefined;
-      const call = await placeMetaWhatsAppCall(accountId, {
+      const result = await placeMetaWhatsAppCall(accountId, {
         toNumber,
         message: typeof body.message === 'string' ? body.message : undefined,
         initiatedBy: userId,
@@ -46,7 +46,8 @@ export async function POST(request: Request) {
         handledBy,
         sdpOffer: typeof body.sdpOffer === 'string' ? body.sdpOffer : undefined,
       });
-      return NextResponse.json({ call }, { status: 201 });
+      const { sdpAnswer, ...call } = result;
+      return NextResponse.json({ call, sdpAnswer: sdpAnswer ?? null }, { status: 201 });
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
