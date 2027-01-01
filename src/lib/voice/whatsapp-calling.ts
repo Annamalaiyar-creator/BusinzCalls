@@ -240,25 +240,25 @@ async function resolveWhatsAppCreds(
   const { rows } = await query<{
     id: string;
     phone_number_id: string | null;
-    access_token_encrypted: string | null;
+    access_token: string | null;
     display_phone_number: string | null;
   }>(
-    `SELECT id, phone_number_id, access_token_encrypted, display_phone_number
+    `SELECT id, phone_number_id, access_token, display_phone_number
      FROM public.whatsapp_config
      WHERE account_id = $1
        AND phone_number_id IS NOT NULL
-       AND access_token_encrypted IS NOT NULL
+       AND access_token IS NOT NULL
        ${filter}
      ORDER BY is_default DESC, updated_at DESC
      LIMIT 1`,
     params
   );
   const row = rows[0];
-  if (!row?.phone_number_id || !row.access_token_encrypted) return null;
+  if (!row?.phone_number_id || !row.access_token) return null;
   return {
     whatsappConfigId: row.id,
     phoneNumberId: row.phone_number_id,
-    accessToken: decrypt(row.access_token_encrypted),
+    accessToken: decrypt(row.access_token),
     displayPhoneNumber: row.display_phone_number,
   };
 }
