@@ -5,6 +5,7 @@ import { query } from '@/lib/db/pool';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveAiPoolKeysForTask } from '@/lib/ai/key-pool';
 import { classifyCallerSpeech } from '@/lib/voice/language';
+import { getDecryptedElevenLabsConfig } from '@/lib/voice/whatsapp-calling';
 
 /**
  * Tells Whisper what to expect, so Tamil typed or spoken in English letters
@@ -38,13 +39,44 @@ function matchWhisperProvider(
   return null;
 }
 
+function sanitizePhoneTranscript(
+  rawText: string,
+  rawLanguage: string | null | undefined
+): { text: string; language: string | null } {
+  const trimmed = rawText.trim();
+  const cleaned = trimmed.replace(/^[\s.,!?'"-]+|[\s.,!?'"-]+$/g, '');
+  // Reject non-Indian/non-Latin scripts (e.g. Chinese/Japanese/Korean/Cyrillic/Arabic)
+  // occasionally hallucinated on noisy compressed phone clips.
+  const hasUnexpectedScript = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(
+    cleaned
+  );
+  const HALLUCINATIONS = new Set([
+    '',
+    'you',
+    'thank you',
+    'thanks for watching',
+    'thank you for watching',
+    'bye',
+    'mbc',
+    'subtitles by',
+  ]);
+  const text =
+    hasUnexpectedScript ||
+    cleaned.length < 2 ||
+    HALLUCINATIONS.has(cleaned.toLowerCase())
+      ? ''
+      : trimmed;
+  return {
+    text,
+    language: text ? (classifyCallerSpeech(text, rawLanguage) ?? null) : null,
+  };
+}
+
 /**
  * POST /api/ai/voice-test/transcribe  (agent+)
  *
- * Transcribes a recorded browser audio clip using Groq Whisper
- * (`whisper-large-v3-turbo`) with NO forced language so Tamil, Hindi,
- * Telugu, Malayalam, Kannada, English, etc. are auto-detected — and
- * works in Brave / Firefox / Chrome / Edge / Safari alike.
+ * Transcribes a recorded browser audio clip using ElevenLabs Scribe (when
+ * configured and permitted) with automatic fallback to Groq/OpenAI Whisper.
  */
 export async function POST(request: Request) {
   try {
@@ -78,7 +110,57 @@ async function transcribe(
       );
     }
 
-    // Resolve Groq or OpenAI API key from env, ANY ai_configs row, or Multi-Key Pool.
+    // 1. Prefer ElevenLabs Scribe v1 STT when an ElevenLabs key is configured
+    //    (handles Indian accents, Tamil, and code-switched Tanglish much better than Whisper).
+    const elCfg = await getDecryptedElevenLabsConfig(accountId).catch(() => null);
+    if (elCfg?.apiKey) {
+      try {
+        const elForm = new FormData();
+        elForm.append('file', file, file.name || 'recording.webm');
+        elForm.append('model_id', 'scribe_v1');
+        const elRes = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
+          method: 'POST',
+          headers: { 'xi-api-key': elCfg.apiKey },
+          body: elForm,
+          signal: AbortSignal.timeout(20000),
+        });
+        if (elRes.ok) {
+          const elData = (await elRes.json().catch(() => ({}))) as {
+            text?: string;
+            language_code?: string;
+          };
+          if (typeof elData.text === 'string' && elData.text.trim()) {
+            const langMap: Record<string, string> = {
+              tam: 'tamil',
+              ta: 'tamil',
+              eng: 'english',
+              en: 'english',
+              hin: 'hindi',
+              hi: 'hindi',
+              tel: 'telugu',
+              te: 'telugu',
+              mal: 'malayalam',
+              ml: 'malayalam',
+              kan: 'kannada',
+              kn: 'kannada',
+            };
+            const code = (elData.language_code ?? '').toLowerCase();
+            const out = sanitizePhoneTranscript(
+              elData.text,
+              langMap[code] ?? code
+            );
+            return NextResponse.json({
+              ...out,
+              provider: 'elevenlabs',
+            });
+          }
+        }
+      } catch {
+        // Fall through cleanly to Groq/OpenAI Whisper below
+      }
+    }
+
+    // 2. Fallback: Groq or OpenAI Whisper from env, ANY ai_configs row, or Multi-Key Pool.
     let apiKey = (process.env.GROQ_API_KEY || '').trim();
     let endpoint = 'https://api.groq.com/openai/v1/audio/transcriptions';
     let model = 'whisper-large-v3-turbo';
@@ -173,34 +255,10 @@ async function transcribe(
       );
     }
 
-    const rawText = (data.text || '').trim();
-    const cleaned = rawText.replace(/^[\s.,!?'"-]+|[\s.,!?'"-]+$/g, '');
-    // Reject non-Indian/non-Latin scripts (e.g. Chinese/Japanese/Korean/Cyrillic/Arabic)
-    // that Whisper occasionally hallucinates on noisy compressed phone clips.
-    const hasUnexpectedScript = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(
-      cleaned
-    );
-    // Ignore obvious Whisper silence/noise hallucinations on short phone clips.
-    const HALLUCINATIONS = new Set([
-      '',
-      'you',
-      'thank you',
-      'thanks for watching',
-      'thank you for watching',
-      'bye',
-      'mbc',
-      'subtitles by',
-    ]);
-    const text =
-      hasUnexpectedScript ||
-      cleaned.length < 2 ||
-      HALLUCINATIONS.has(cleaned.toLowerCase())
-        ? ''
-        : rawText;
+    const out = sanitizePhoneTranscript(data.text || '', data.language);
     return NextResponse.json({
-      text,
-      // Corrected from the words, so Tamil in English letters isn't read as Hindi/Spanish/Indonesian.
-      language: text ? (classifyCallerSpeech(text, data.language) ?? null) : null,
+      ...out,
+      provider: 'whisper',
     });
   } catch (err) {
     return toErrorResponse(err);
