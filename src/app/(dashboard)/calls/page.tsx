@@ -20,6 +20,7 @@ import {
   Copy,
   Save,
   Mic,
+  MicOff,
   ChevronDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -253,6 +254,29 @@ export default function CallsPage() {
   const recordStreamRef = useRef<MediaStream | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+  const [liveCallId, setLiveCallId] = useState<string | null>(null);
+  const [liveCallStatus, setLiveCallStatus] = useState<string>('');
+  const [liveMuted, setLiveMuted] = useState(false);
+  const livePcRef = useRef<RTCPeerConnection | null>(null);
+  const liveStreamRef = useRef<MediaStream | null>(null);
+  const liveAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  function cleanupLiveCall() {
+    livePcRef.current?.close();
+    livePcRef.current = null;
+    liveStreamRef.current?.getTracks().forEach((t) => t.stop());
+    liveStreamRef.current = null;
+    if (liveAudioRef.current) liveAudioRef.current.srcObject = null;
+    setLiveCallId(null);
+    setLiveCallStatus('');
+    setLiveMuted(false);
+  }
+
+  useEffect(() => {
+    return () => {
+      cleanupLiveCall();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -500,6 +524,44 @@ export default function CallsPage() {
     }
     setCalling(true);
     try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      liveStreamRef.current = stream;
+
+      const pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      });
+      livePcRef.current = pc;
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+      pc.ontrack = (ev) => {
+        if (liveAudioRef.current && ev.streams[0]) {
+          liveAudioRef.current.srcObject = ev.streams[0];
+          void liveAudioRef.current.play().catch(() => {});
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') setLiveCallStatus('Live call');
+        if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+          cleanupLiveCall();
+        }
+      };
+
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      await pc.setLocalDescription(offer);
+      if (pc.iceGatheringState !== 'complete') {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 4000);
+          const onChange = () => {
+            if (pc.iceGatheringState === 'complete') {
+              window.clearTimeout(timer);
+              pc.removeEventListener('icegatheringstatechange', onChange);
+              resolve();
+            }
+          };
+          pc.addEventListener('icegatheringstatechange', onChange);
+        });
+      }
+
+      setLiveCallStatus('Dialing WhatsApp...');
       const res = await fetch('/api/voice/calls', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -507,19 +569,35 @@ export default function CallsPage() {
           toNumber: dialNumber.trim(),
           message: dialNote.trim() || 'Outbound WhatsApp call',
           handledBy: settings.routingMode,
+          sdpOffer: pc.localDescription?.sdp ?? offer.sdp,
         }),
       });
-      const json = (await res.json()) as { call?: CallRow; error?: string };
-      if (!res.ok) throw new Error(json.error || 'Failed to initiate call.');
-      toast.success(
-        json.call?.status === 'awaiting_permission'
-          ? 'Call queued — customer needs to grant call permission first.'
-          : 'Outbound WhatsApp call initiated.'
-      );
+      const json = (await res.json()) as {
+        call?: CallRow;
+        sdpAnswer?: string | null;
+        error?: string;
+      };
+      if (!res.ok) {
+        cleanupLiveCall();
+        throw new Error(json.error || 'Failed to initiate WhatsApp call.');
+      }
+
+      if (json.call?.id) setLiveCallId(json.call.id);
+      if (json.sdpAnswer) {
+        await pc.setRemoteDescription({ type: 'answer', sdp: json.sdpAnswer });
+        setLiveCallStatus('Ringing...');
+        toast.success('WhatsApp call ringing!');
+      } else {
+        setLiveCallStatus('Signaling sent (waiting for Meta SDP answer)');
+        toast.info(
+          'Call sent to Meta — if the phone does not ring, verify Calling API & calls webhook are enabled in Meta.'
+        );
+      }
       setDialNumber('');
       setDialNote('');
       await loadAll();
     } catch (err) {
+      cleanupLiveCall();
       toast.error(err instanceof Error ? err.message : 'Call failed.');
     } finally {
       setCalling(false);
@@ -556,6 +634,37 @@ export default function CallsPage() {
 
   return (
     <div className="space-y-6">
+      <audio ref={liveAudioRef} autoPlay playsInline className="hidden" />
+      {liveCallStatus && (
+        <div className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-xl">
+          <Phone className="h-4 w-4 animate-pulse text-emerald-600" />
+          <span className="text-sm font-medium text-foreground">{liveCallStatus}</span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              const next = !liveMuted;
+              liveStreamRef.current?.getAudioTracks().forEach((t) => {
+                t.enabled = !next;
+              });
+              setLiveMuted(next);
+            }}
+          >
+            {liveMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            onClick={() => {
+              const id = liveCallId;
+              cleanupLiveCall();
+              if (id) void runCallAction(id, 'terminate');
+            }}
+          >
+            <PhoneOff className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
       {/* Header — matches AI Agents & Reports layout 1:1 */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
