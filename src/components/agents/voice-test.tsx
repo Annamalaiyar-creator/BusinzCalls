@@ -107,6 +107,9 @@ export function VoiceTest() {
   const sampleRef = useRef<HTMLAudioElement | null>(null);
   const [speak, setSpeak] = useState(true);
   const [local, setLocal] = useState(false);
+  const [localAvailable, setLocalAvailable] = useState<boolean>(false);
+  const [localModels, setLocalModels] = useState<string[]>([]);
+  const [selectedLocalModel, setSelectedLocalModel] = useState<string>(LOCAL_TEST_MODEL);
   const [facts, setFacts] = useState('');
   // Whether Setup or the knowledge base already describes the business.
   const [savedFacts, setSavedFacts] = useState(true);
@@ -160,18 +163,51 @@ export function VoiceTest() {
   };
 
   // Restored after mount so the server and first client render match.
+  // Only enable local mode when this server actually exposes local Ollama models.
   useEffect(() => {
     let known = '';
+    let wantedLocal = false;
     try {
       known = localStorage.getItem(FACTS_STORAGE_KEY) ?? '';
       setFacts(known);
       factsRef.current = known;
-      if (localStorage.getItem(LOCAL_STORAGE_KEY) !== 'true') return;
+      wantedLocal = localStorage.getItem(LOCAL_STORAGE_KEY) === 'true';
     } catch {
       return;
     }
-    setLocal(true);
-    warmUpLocalModel(known);
+
+    const abort = new AbortController();
+    fetch('/api/ai/voice-test/local-models', { signal: abort.signal, cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : { available: false, models: [] }))
+      .then((data: { available?: boolean; models?: string[] }) => {
+        if (abort.signal.aborted) return;
+        const models = Array.isArray(data.models) ? data.models : [];
+        const ok = Boolean(data.available) && models.length > 0;
+        setLocalAvailable(ok);
+        setLocalModels(models);
+        if (ok) {
+          setSelectedLocalModel(models[0]);
+          if (wantedLocal) {
+            setLocal(true);
+            warmUpLocalModel(known);
+          }
+        } else {
+          setLocal(false);
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, 'false');
+          } catch {
+            // Best-effort
+          }
+        }
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) {
+          setLocalAvailable(false);
+          setLocal(false);
+        }
+      });
+
+    return () => abort.abort();
   }, []);
 
   // Browsers load voices lazily; ask early so the first answer can already
@@ -397,7 +433,7 @@ export function VoiceTest() {
                 : 'bg-muted text-muted-foreground'
             )}
           >
-            {local ? `Local · ${LOCAL_TEST_MODEL}` : 'Cloud AI'}
+            {local && localAvailable ? `Local · ${selectedLocalModel}` : 'Cloud AI'}
           </span>
           <p
             role="status"
@@ -657,21 +693,38 @@ export function VoiceTest() {
               </Button>
             </div>
           </div>
-          <div className="flex items-center justify-between gap-4 text-sm font-medium">
-            <span id="voice-test-local">
-              {t('local', { model: LOCAL_TEST_MODEL })}
-            </span>
-            <Switch
-              aria-labelledby="voice-test-local"
-              checked={local}
-              onCheckedChange={(next) => {
-                chooseLocal(next);
-                if (next) {
-                  warmUpLocalModel(facts);
-                }
-              }}
-            />
-          </div>
+          {localAvailable && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-4 text-sm font-medium">
+                <span id="voice-test-local">
+                  {t('local', { model: selectedLocalModel })}
+                </span>
+                <Switch
+                  aria-labelledby="voice-test-local"
+                  checked={local}
+                  onCheckedChange={(next) => {
+                    chooseLocal(next);
+                    if (next) {
+                      warmUpLocalModel(facts);
+                    }
+                  }}
+                />
+              </div>
+              {local && localModels.length > 1 && (
+                <select
+                  value={selectedLocalModel}
+                  onChange={(e) => setSelectedLocalModel(e.target.value)}
+                  className="border-input bg-card h-9 w-full rounded-lg border px-3 text-sm"
+                >
+                  {localModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
           <div className="flex items-center justify-between gap-4 text-sm font-medium">
             <span id="voice-test-aloud">{t('aloud')}</span>
             <Switch
