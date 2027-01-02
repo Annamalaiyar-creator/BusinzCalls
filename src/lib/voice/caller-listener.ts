@@ -61,7 +61,7 @@ export class CallerListener {
     if (this.stream) return;
     this.closed = false;
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, autoGainControl: false },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     if (this.closed) {
       stream.getTracks().forEach((track) => track.stop());
@@ -69,6 +69,9 @@ export class CallerListener {
     }
     this.stream = stream;
     this.context = new AudioContext();
+    if (this.context.state === 'suspended') {
+      await this.context.resume().catch(() => {});
+    }
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 1024;
     this.context.createMediaStreamSource(stream).connect(this.analyser);
@@ -138,7 +141,7 @@ export class CallerListener {
     this.floor =
       level < this.floor ? level : this.floor + (level - this.floor) * 0.005;
     const now = performance.now();
-    const loud = level > Math.max(0.008, this.floor * 3);
+    const loud = level > Math.max(0.005, this.floor * 2.5);
     if (loud) this.lastLoudAt = now;
     if (loud !== this.loud) {
       this.loud = loud;
