@@ -7,9 +7,9 @@
 
 const SAMPLE_MS = 20;
 /** Quiet this long after speech ends the caller's turn. */
-const SILENCE_MS = 900;
+const SILENCE_MS = 1150;
 /** Shorter sounds are a cough or a click, not a question. */
-const MIN_SPEECH_MS = 250;
+const MIN_SPEECH_MS = 350;
 /** A caller who talks longer than this is cut off and answered. */
 const MAX_TURN_MS = 30_000;
 /** No speech this long ends the round as an empty one. */
@@ -104,8 +104,27 @@ export class CallerListener {
     }, NO_SPEECH_MS);
   }
 
+  private bargeInCb: (() => void) | null = null;
+  private bargeInSince = 0;
+
+  /**
+   * Watch for caller speech while the AI is talking (barge-in / interruption).
+   * Fires `onInterrupt` once the caller speaks clearly for ~260ms.
+   */
+  watchBargeIn(onInterrupt: () => void) {
+    this.bargeInCb = onInterrupt;
+    this.bargeInSince = 0;
+  }
+
+  stopBargeIn() {
+    this.bargeInCb = null;
+    this.bargeInSince = 0;
+  }
+
   /** Abandon the round in progress without reporting anything. */
   cancel() {
+    this.bargeInCb = null;
+    this.bargeInSince = 0;
     this.roundId++;
     clearTimeout(this.noSpeech);
     this.noSpeech = undefined;
@@ -138,17 +157,36 @@ export class CallerListener {
   }
 
   private tick() {
-    const { analyser, samples, round } = this;
-    if (!analyser || !samples || !round) return;
+    const { analyser, samples } = this;
+    if (!analyser || !samples) return;
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
     for (const s of samples) sum += s * s;
     const level = Math.sqrt(sum / samples.length);
+    const now = performance.now();
+
+    // Barge-in check while AI is speaking (no recorder active yet).
+    if (this.bargeInCb) {
+      const interruptLevel = Math.max(0.022, this.floor * 4.5);
+      if (level > interruptLevel) {
+        if (!this.bargeInSince) this.bargeInSince = now;
+        if (now - this.bargeInSince >= 260) {
+          const cb = this.bargeInCb;
+          this.stopBargeIn();
+          cb();
+        }
+      } else {
+        this.bargeInSince = 0;
+      }
+      return;
+    }
+
+    const { round } = this;
+    if (!round) return;
     // Falls to a quieter room at once, rises to a louder one slowly.
     this.floor =
       level < this.floor ? level : this.floor + (level - this.floor) * 0.005;
-    const now = performance.now();
-    const loud = level > Math.max(0.005, this.floor * 2.5);
+    const loud = level > Math.max(0.008, this.floor * 2.8);
     if (loud) this.lastLoudAt = now;
     if (loud !== this.loud) {
       this.loud = loud;

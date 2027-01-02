@@ -11,7 +11,7 @@ import { classifyCallerSpeech } from '@/lib/voice/language';
  * is written as it sounds rather than guessed as Hindi or English.
  */
 const SPEECH_HINT =
-  'Customer calls a business. They speak Tamil, Tanglish (Tamil in English letters), Hindi and English. Examples: enna da, epdi irukinga, romba nandri, venum, illa, konjam, sollunga.';
+  'Business phone call in India. Speakers use English or Tanglish (casual Tamil written in English letters). Common words: hello, hi, vanakkam, ok, seri, yes, no, illa, venum, konjam, sollu, sollunga, epdi irukinga, enna, evlo, eppo, enga, kekkala, puriyala, thanks, romba nandri, quotation, price, rate, delivery, order, quantity, size, steel, structure, roof, sheet, dispatch, bill, invoice, payment, GST, address, office, call back, WhatsApp, confirm, pannunga.';
 
 function matchWhisperProvider(
   provider: string | null | undefined,
@@ -173,11 +173,27 @@ async function transcribe(
       );
     }
 
-    const text = (data.text || '').trim();
+    const rawText = (data.text || '').trim();
+    const cleaned = rawText.replace(/^[\s.,!?'"-]+|[\s.,!?'"-]+$/g, '');
+    // Ignore obvious Whisper silence/noise hallucinations on short phone clips.
+    const HALLUCINATIONS = new Set([
+      '',
+      'you',
+      'thank you',
+      'thanks for watching',
+      'thank you for watching',
+      'bye',
+      'mbc',
+      'subtitles by',
+    ]);
+    const text =
+      cleaned.length < 2 || HALLUCINATIONS.has(cleaned.toLowerCase())
+        ? ''
+        : rawText;
     return NextResponse.json({
       text,
-      // Corrected from the words, so Tamil in English letters isn't read as Hindi.
-      language: classifyCallerSpeech(text, data.language) ?? null,
+      // Corrected from the words, so Tamil in English letters isn't read as Hindi/Spanish/Indonesian.
+      language: text ? (classifyCallerSpeech(text, data.language) ?? null) : null,
     });
   } catch (err) {
     return toErrorResponse(err);

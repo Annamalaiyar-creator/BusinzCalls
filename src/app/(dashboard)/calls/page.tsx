@@ -391,10 +391,25 @@ export default function CallsPage() {
         src.connect(dest);
         src.connect(ctx.destination);
         aiSourceRef.current = src;
-        src.onended = () => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          aiListenerRef.current?.stopBargeIn();
           if (aiSourceRef.current === src) aiSourceRef.current = null;
           resolve();
         };
+        src.onended = done;
+        // Barge-in: if caller speaks while AI is talking, stop immediately and listen!
+        aiListenerRef.current?.watchBargeIn(() => {
+          try {
+            src.stop();
+          } catch {
+            // Already stopped
+          }
+          setLiveCallStatus('Caller interrupted · Listening...');
+          done();
+        });
         src.start(0);
       });
     } catch (err) {
@@ -484,7 +499,15 @@ export default function CallsPage() {
               scheduleNextCallerTurn();
               return;
             }
-            if (tr.language) aiCallerLangRef.current = tr.language;
+            if (tr.language) {
+              const normLang = tr.language.toLowerCase();
+              if (normLang === 'tamil' || normLang === 'tanglish') {
+                aiCallerLangRef.current = 'Tanglish';
+              } else if (normLang === 'english') {
+                aiCallerLangRef.current = 'English';
+              }
+              // Ignore stray Whisper guesses like Spanish/Indonesian/Malay on short clips.
+            }
             appendLiveTurn('caller', tr.text);
             const reply = await fetchAiReply(tr.text, aiCallerLangRef.current);
             if (!aiActiveRef.current) return;

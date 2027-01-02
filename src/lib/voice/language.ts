@@ -75,11 +75,14 @@ export function speechCode(tag: string): string | null {
 
 /** Tamil written in English letters, as people type and speak it. */
 const TAMIL_LATIN = new Set(
-  `enna epdi eppadi irukinga irukeenga iruku illa illai venum vendum konjam
-   romba nandri sollunga panna pannalam pannunga enga eppo yaar ippo appo da di
-   sari seri vanakkam unga ungaluku enakku naan nee neenga paakalam kedaikuma
+  `enna epdi eppadi irukinga irukeenga iruku irukku iruka illa illai venum vendum
+   venama konjam romba nandri sollunga sollu solluren panna pannalam pannunga
+   panniten pannuvom panren enga eppo yaar yaaru ippo appo da di sari seri
+   vanakkam unga ungal ungaluku enakku naan nee neenga paakalam kedaikuma
    evlo evvalavu aama illaiya kandippa mudiyum mudiyathu theriyum theriyadhu
-   thevai vaanga ille`.split(/\s+/)
+   theriyala thevai vaanga vanga ille kekkuthu kekkala kelunga pesalam pesunga
+   aagum ponga naalaiku innaiku ippove nalla paravailla puriyudhu puriyala
+   kudunga anuppunga ethu yen`.split(/\s+/)
 );
 
 /** Hindi written in English letters. */
@@ -111,8 +114,19 @@ export function classifyCallerSpeech(
   const hindi = words.filter((w) => HINDI_LATIN.has(w)).length;
 
   if (tamil >= 2 && tamil > hindi) return 'tanglish';
-  if (tamil === 1 && hindi === 0 && words.length <= 4) return 'tanglish';
+  if (tamil === 1 && hindi === 0 && words.length <= 5) return 'tanglish';
   if (hindi >= 2 && hindi > tamil) return 'hindi';
+  // On short noisy phone clips, Whisper sometimes guesses unrelated languages
+  // (e.g. Spanish/Indonesian/Malay). Only pass through supported Indian/English tags.
+  if (
+    reported &&
+    !['english', 'tamil', 'tanglish', 'hindi', 'telugu', 'malayalam', 'kannada'].includes(
+      reported
+    ) &&
+    words.length <= 6
+  ) {
+    return 'english';
+  }
   return reported;
 }
 
