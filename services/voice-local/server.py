@@ -14,9 +14,9 @@ import wave
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
-from pydantic import BaseModel
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile  # type: ignore[import-not-found]
+from fastapi.responses import Response  # type: ignore[import-not-found]
+from pydantic import BaseModel  # type: ignore[import-not-found]
 
 MODELS_DIR = Path(os.environ.get("PIPER_MODELS_DIR", "/opt/businz-voice/models"))
 WHISPER_MODEL_NAME = os.environ.get("WHISPER_MODEL", "small")
@@ -32,7 +32,7 @@ _piper_voices = {}
 def get_whisper():
     global _whisper_model
     if _whisper_model is None:
-        from faster_whisper import WhisperModel
+        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
         _whisper_model = WhisperModel(
             WHISPER_MODEL_NAME,
@@ -48,7 +48,7 @@ def get_piper_voice(filename: str):
     model_path = MODELS_DIR / filename
     if not model_path.exists():
         return None
-    from piper.voice import PiperVoice
+    from piper.voice import PiperVoice  # type: ignore[import-not-found]
 
     voice = PiperVoice.load(str(model_path))
     _piper_voices[filename] = voice
