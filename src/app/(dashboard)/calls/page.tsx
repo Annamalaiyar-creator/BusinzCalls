@@ -265,6 +265,7 @@ export default function CallsPage() {
   const [liveAiSpeaking, setLiveAiSpeaking] = useState(false);
   const [liveDetectedLang, setLiveDetectedLang] = useState<string>('');
   const [liveSttProvider, setLiveSttProvider] = useState<string>('');
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const sttWarnedRef = useRef(false);
   const [selfTesting, setSelfTesting] = useState(false);
   const [selfTest, setSelfTest] = useState<
@@ -322,6 +323,9 @@ export default function CallsPage() {
     const entry = { role, text: clean, at: new Date().toLocaleTimeString() };
     liveTranscriptRef.current = [...liveTranscriptRef.current, entry];
     setLiveTranscript(liveTranscriptRef.current);
+    window.setTimeout(() => {
+      transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 30);
   }
 
   function cleanupLiveCall() {
@@ -1313,32 +1317,100 @@ export default function CallsPage() {
               </Button>
             </div>
           </div>
-          {liveAiMode && (
-            <div className="bg-muted/30 max-h-48 space-y-2 overflow-y-auto px-3.5 py-2.5 text-xs">
-              {liveTranscript.length === 0 ? (
-                <p className="text-muted-foreground">
-                  Silent monitor active — you hear both sides while muted. Live transcript will appear here as the AI speaks.
-                </p>
-              ) : (
-                liveTranscript.map((turn, idx) => (
-                  <div
-                    key={idx}
-                    className={cn(
-                      'rounded-lg px-2.5 py-1.5',
-                      turn.role === 'ai'
-                        ? 'bg-primary/10 text-foreground'
-                        : 'bg-background border border-border text-foreground'
+          {liveAiMode && (() => {
+            const st = liveCallStatus.toLowerCase();
+            const orbState = liveAiSpeaking
+              ? 'speaking'
+              : st.includes('thinking')
+                ? 'thinking'
+                : st.includes('caller speaking') || st.includes('interrupted')
+                  ? 'caller'
+                  : st.includes('listening')
+                    ? 'listening'
+                    : 'ringing';
+            const orbColor =
+              orbState === 'speaking'
+                ? 'bg-primary text-primary-foreground shadow-primary/40 shadow-lg'
+                : orbState === 'thinking'
+                  ? 'bg-amber-500 text-white shadow-amber-500/40 shadow-lg'
+                  : orbState === 'caller'
+                    ? 'bg-sky-500 text-white shadow-sky-500/40 shadow-lg'
+                    : orbState === 'listening'
+                      ? 'bg-emerald-500 text-white shadow-emerald-500/40 shadow-lg'
+                      : 'bg-muted text-muted-foreground';
+            const orbLabel =
+              orbState === 'speaking'
+                ? 'AI speaking...'
+                : orbState === 'thinking'
+                  ? 'Thinking...'
+                  : orbState === 'caller'
+                    ? 'Hearing caller...'
+                    : orbState === 'listening'
+                      ? 'Listening live'
+                      : 'Waiting for answer';
+            return (
+              <>
+                <div className="bg-muted/20 border-border flex items-center gap-3 border-b px-3.5 py-2.5">
+                  <div className="relative flex h-9 w-9 shrink-0 items-center justify-center">
+                    {(orbState === 'speaking' || orbState === 'caller' || orbState === 'listening') && (
+                      <span
+                        className={cn(
+                          'absolute inset-0 animate-ping rounded-full opacity-35',
+                          orbState === 'speaking'
+                            ? 'bg-primary'
+                            : orbState === 'caller'
+                              ? 'bg-sky-500'
+                              : 'bg-emerald-500'
+                        )}
+                      />
                     )}
-                  >
-                    <span className="font-semibold">
-                      {turn.role === 'ai' ? 'AI' : 'Caller'}:
-                    </span>{' '}
-                    {turn.text}
+                    {orbState === 'thinking' && (
+                      <span className="absolute -inset-0.5 animate-spin rounded-full border-2 border-amber-500 border-t-transparent" />
+                    )}
+                    <span
+                      className={cn(
+                        'relative flex h-7 w-7 items-center justify-center rounded-full transition-all duration-300',
+                        orbColor
+                      )}
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                    </span>
                   </div>
-                ))
-              )}
-            </div>
-          )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-foreground text-xs font-semibold">{orbLabel}</div>
+                    <div className="text-muted-foreground text-[10px]">
+                      Silent monitor active · your mic is muted
+                    </div>
+                  </div>
+                </div>
+                <div className="bg-muted/30 max-h-48 space-y-2 overflow-y-auto px-3.5 py-2.5 text-xs">
+                  {liveTranscript.length === 0 ? (
+                    <p className="text-muted-foreground">
+                      You hear both sides while muted. Live transcript appears here as soon as the call begins.
+                    </p>
+                  ) : (
+                    liveTranscript.map((turn, idx) => (
+                      <div
+                        key={idx}
+                        className={cn(
+                          'rounded-lg px-2.5 py-1.5',
+                          turn.role === 'ai'
+                            ? 'bg-primary/10 text-foreground'
+                            : 'bg-background border border-border text-foreground'
+                        )}
+                      >
+                        <span className="font-semibold">
+                          {turn.role === 'ai' ? 'AI' : 'Caller'}:
+                        </span>{' '}
+                        {turn.text}
+                      </div>
+                    ))
+                  )}
+                  <div ref={transcriptEndRef} />
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
       {/* Header — matches AI Agents & Reports layout 1:1 */}
