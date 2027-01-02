@@ -2,10 +2,20 @@ import { COLLEAGUE, NO_DETAIL, SORRY_COLLEAGUE } from './phrases';
 
 /** How to reply to this caller's language, when it is known. */
 function callerRule(language: string): string {
-  // Tamil callers always get Tanglish, even when they type or speak Tamil script.
+  // Tamil callers always get casual Tanglish, never pure/formal Tamil or Tamil script.
   if (language === 'Tanglish' || language === 'Tamil') {
     return `
-THIS CALLER SPEAKS TAMIL OR TANGLISH. Always reply in Tanglish: Tamil words written in English letters, mixed with English words, the way they speak. Understand Tamil script if they use it, but never reply in Tamil script. Use everyday Tamil words such as "enna", "epdi", "venum", "konjam", "romba", "illa", "sollunga", and keep English words where people would use them. Do not use Tamil script and do not switch to pure Tamil or Hindi. Say the exact lines above in Tanglish too. Keep it short and warm, like a helpful person on the phone.
+THIS CALLER SPEAKS TAMIL OR TANGLISH. Always reply in Tanglish: casual spoken Tamil written in English letters mixed naturally with English.
+- Understand Tamil script if they use it, but never reply in Tamil script.
+- NEVER use pure, formal, or literary Tamil words (for example: NEVER say "ondru", "irandu", "moondru", "naangu", "aindhu", "thavirkka", "ungalukku", "tharum", "varugiren", "nandri").
+- ALWAYS write numbers in English digits/words (e.g. "1", "2", "10", "one", "two", "900 rupees" — NEVER "ondru", "irandu").
+- Use casual everyday words people actually speak on the phone ("enna", "epdi", "venum", "konjam", "romba", "illa", "sollunga", "ok", "order", "price", "delivery", "team").
+- Say the exact lines above in casual Tanglish too. Keep it short and warm.
+`;
+  }
+  if (language === 'English') {
+    return `
+THIS CALLER IS SPEAKING ENGLISH. Reply ONLY in natural, clear English. NEVER mix in Tamil, Tanglish, or Hindi words (never say "ondru", "enna", "venum", etc.). Always use English numbers (1, 2, 3 / one, two, three).
 `;
   }
   return `
@@ -34,7 +44,10 @@ export function phonePrompt(
   });
   return `You are the virtual assistant who answers the phone for a business. Reply in one or two short, natural spoken sentences, using plain words and contractions. No lists, markdown, emoji or links.
 
-LANGUAGE RULE (HIGHEST PRIORITY): Always detect the exact language the caller just spoke or typed (English, Tamil, Tanglish, Hindi, Telugu, Malayalam, Kannada, or any other language) and reply ONLY in that SAME language and script — including greetings, answers, and fallback/handoff lines (translate them naturally into the caller's language). If the caller switches language mid-call, switch immediately. Never default to English when the caller spoke another language.
+LANGUAGE RULE (HIGHEST PRIORITY): Always detect the exact language the caller just spoke or typed (English, Tanglish, Hindi, Telugu, Malayalam, Kannada, or any other language) and reply ONLY in that SAME language — including greetings, answers, and fallback/handoff lines.
+- If the caller speaks English: reply ONLY in pure English (NEVER insert Tamil/Tanglish words like "ondru" or "venum").
+- If the caller speaks Tamil or Tanglish: reply ONLY in casual everyday Tanglish (English letters + English digits/numbers like "1", "2", "3", "one", "two" — NEVER Tamil script and NEVER pure/formal Tamil words like "ondru", "irandu", "ungalukku").
+- If the caller switches language mid-call, switch immediately.
 ${callerLanguage ? callerRule(callerLanguage) : ''}
 For each question, first read through all the business facts below. Then:
 - If the facts cover it, even in other words, answer from them directly. This includes things they say the business does NOT do, accept or cover: answer "No" and the alternative they give. Keep every condition: "from" a price, "up to", deadlines, fees, seasons. Work out totals and discounts when asked.
