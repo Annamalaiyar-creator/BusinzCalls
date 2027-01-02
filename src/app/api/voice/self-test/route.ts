@@ -140,9 +140,10 @@ export async function POST(request: Request) {
       }
 
       // 3 & 4. Gemini voice + hearing (free tier, optional backup when local voice is active).
+      const geminiSuffix = localUrl ? ' (backup)' : '';
       const geminiKey = await resolveGeminiKey(accountId).catch(() => null);
       let geminiWav: Buffer | null = null;
-      await timed('Gemini voice (Tanglish → Tamil accent)', async () => {
+      await timed(`Gemini voice (Tanglish → Tamil accent)${geminiSuffix}`, async () => {
         if (!geminiKey) throw new Error('No Gemini API key found in AI Agents → Setup or Key Pool.');
         const tamil = await geminiTanglishToTamilScript(
           geminiKey,
@@ -152,7 +153,7 @@ export async function POST(request: Request) {
         geminiWav = wav;
         return `Spoke "${tamil.slice(0, 80)}" · ${Math.round(wav.byteLength / 1024)} KB audio`;
       });
-      await timed('Gemini ears (hearing)', async () => {
+      await timed(`Gemini ears (hearing)${geminiSuffix}`, async () => {
         if (!geminiKey) throw new Error('No Gemini API key found.');
         if (!geminiWav) throw new Error('Skipped: no audio from the Gemini voice step.');
         const heard = await geminiTranscribe(geminiKey, geminiWav, 'audio/wav');
