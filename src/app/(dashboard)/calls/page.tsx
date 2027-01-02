@@ -263,10 +263,14 @@ export default function CallsPage() {
   const [liveMuted, setLiveMuted] = useState(false);
   const [liveAiMode, setLiveAiMode] = useState(false);
   const [liveAiSpeaking, setLiveAiSpeaking] = useState(false);
+  const [liveDetectedLang, setLiveDetectedLang] = useState<string>('');
   const [liveTranscript, setLiveTranscript] = useState<
     Array<{ role: 'ai' | 'caller' | 'agent'; text: string; at: string }>
   >([]);
   const livePcRef = useRef<RTCPeerConnection | null>(null);
+  const liveCallIdRef = useRef<string | null>(null);
+  const liveStatusPollRef = useRef<number | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const liveStreamRef = useRef<MediaStream | null>(null);
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
   const liveCallStartedAtRef = useRef<number | null>(null);
@@ -298,6 +302,16 @@ export default function CallsPage() {
     aiActiveRef.current = false;
     aiStartedLoopRef.current = false;
     aiBusyRef.current = false;
+    if (liveStatusPollRef.current) {
+      window.clearInterval(liveStatusPollRef.current);
+      liveStatusPollRef.current = null;
+    }
+    try {
+      aiAbortRef.current?.abort();
+    } catch {
+      // ignore
+    }
+    aiAbortRef.current = null;
     try {
       aiSourceRef.current?.stop();
     } catch {
@@ -313,6 +327,7 @@ export default function CallsPage() {
     aiDestRef.current = null;
     livePcRef.current?.close();
     livePcRef.current = null;
+    liveCallIdRef.current = null;
     liveStreamRef.current?.getTracks().forEach((t) => t.stop());
     liveStreamRef.current = null;
     if (liveAudioRef.current) liveAudioRef.current.srcObject = null;
@@ -324,6 +339,7 @@ export default function CallsPage() {
     setLiveMuted(false);
     setLiveAiMode(false);
     setLiveAiSpeaking(false);
+    setLiveDetectedLang('');
   }
 
   async function synthesizeTtsBytes(text: string): Promise<ArrayBuffer | null> {
@@ -430,9 +446,12 @@ export default function CallsPage() {
       { role: 'user', content: userText },
     ];
     aiMessagesRef.current = nextMessages.slice(-20);
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
     const res = await fetch('/api/ai/voice-test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         messages: aiMessagesRef.current,
         business_info: aiPurposeRef.current || undefined,
@@ -492,7 +511,9 @@ export default function CallsPage() {
         void (async () => {
           try {
             setLiveCallStatus('Thinking... · Monitor (Muted)');
-            const tr = await transcribeCallerTurn(turn.blob);
+            const controller = new AbortController();
+            aiAbortRef.current = controller;
+            const tr = await transcribeCallerTurn(turn.blob, controller.signal);
             if (!aiActiveRef.current) return;
             if (!tr.text) {
               aiBusyRef.current = false;
@@ -503,10 +524,15 @@ export default function CallsPage() {
               const normLang = tr.language.toLowerCase();
               if (normLang === 'tamil' || normLang === 'tanglish') {
                 aiCallerLangRef.current = 'Tanglish';
+                setLiveDetectedLang('Tanglish');
               } else if (normLang === 'english') {
-                aiCallerLangRef.current = 'English';
+                // Keep Tanglish sticky during a Tanglish call unless caller speaks a clear English sentence.
+                const wordCount = tr.text.trim().split(/\s+/).length;
+                if (!aiCallerLangRef.current || wordCount >= 4) {
+                  aiCallerLangRef.current = 'English';
+                  setLiveDetectedLang('English');
+                }
               }
-              // Ignore stray Whisper guesses like Spanish/Indonesian/Malay on short clips.
             }
             appendLiveTurn('caller', tr.text);
             const reply = await fetchAiReply(tr.text, aiCallerLangRef.current);
@@ -516,8 +542,11 @@ export default function CallsPage() {
               await speakThroughBridge(reply);
             }
           } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            if (!aiActiveRef.current) return;
             toast.error(err instanceof Error ? err.message : 'AI turn error');
           } finally {
+            aiAbortRef.current = null;
             aiBusyRef.current = false;
             if (aiActiveRef.current) scheduleNextCallerTurn();
           }
@@ -950,7 +979,7 @@ export default function CallsPage() {
           }
         }
         if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-          void finishAndSaveCall(liveCallId);
+          void finishAndSaveCall(liveCallIdRef.current);
         }
       };
 
@@ -991,7 +1020,29 @@ export default function CallsPage() {
         throw new Error(json.error || 'Failed to initiate WhatsApp call.');
       }
 
-      if (json.call?.id) setLiveCallId(json.call.id);
+      if (json.call?.id) {
+        const activeId = json.call.id;
+        liveCallIdRef.current = activeId;
+        setLiveCallId(activeId);
+        // Watch server-side call status every 2.5s so if the caller hangs up on WhatsApp,
+        // the UI stops "Thinking..." and saves the summary right away!
+        if (liveStatusPollRef.current) window.clearInterval(liveStatusPollRef.current);
+        liveStatusPollRef.current = window.setInterval(() => {
+          if (!liveCallIdRef.current) return;
+          void fetch(`/api/voice/calls/${encodeURIComponent(liveCallIdRef.current)}`, {
+            cache: 'no-store',
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { call?: { status?: string | null } } | null) => {
+              const st = data?.call?.status;
+              if (st === 'completed' || st === 'rejected' || st === 'failed') {
+                const endingId = liveCallIdRef.current;
+                if (endingId) void finishAndSaveCall(endingId);
+              }
+            })
+            .catch(() => {});
+        }, 2500);
+      }
       if (json.sdpAnswer) {
         await pc.setRemoteDescription({ type: 'answer', sdp: json.sdpAnswer });
         setLiveCallStatus('Ringing... (waiting for caller to answer)');
@@ -1084,6 +1135,11 @@ export default function CallsPage() {
               <span className="truncate text-xs font-semibold text-foreground">
                 {liveCallStatus}
               </span>
+              {liveAiMode && liveDetectedLang && (
+                <span className="bg-primary/10 text-primary shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium">
+                  {liveDetectedLang}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
               {liveAiMode ? (

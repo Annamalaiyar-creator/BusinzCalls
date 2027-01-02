@@ -75,14 +75,17 @@ export function speechCode(tag: string): string | null {
 
 /** Tamil written in English letters, as people type and speak it. */
 const TAMIL_LATIN = new Set(
-  `enna epdi eppadi irukinga irukeenga iruku irukku iruka illa illai venum vendum
-   venama konjam romba nandri sollunga sollu solluren panna pannalam pannunga
-   panniten pannuvom panren enga eppo yaar yaaru ippo appo da di sari seri
-   vanakkam unga ungal ungaluku enakku naan nee neenga paakalam kedaikuma
-   evlo evvalavu aama illaiya kandippa mudiyum mudiyathu theriyum theriyadhu
-   theriyala thevai vaanga vanga ille kekkuthu kekkala kelunga pesalam pesunga
-   aagum ponga naalaiku innaiku ippove nalla paravailla puriyudhu puriyala
-   kudunga anuppunga ethu yen`.split(/\s+/)
+  `enna ennanga epdi eppdi eppadi irukinga irukeenga iruku irukku iruka irukka
+   illa illai illainga illaama venum vendum venama venda konjam konjo romba
+   nandri sollunga sollu solunga solluren solren panna pannalam pannunga panunga
+   panniten pannuvom panren panra enga eppo epa yaar yaaru ippo ipo appo apo
+   da di sari seri vanakkam unga ungal ungaluku ungaloda enakku enaku naan nee
+   neenga paakalam paaru paakren kedaikuma evlo evalo evvalavu aama aamaa aam
+   illaiya kandippa mudiyum mudiyathu mudiyala theriyum theriyadhu theriyala
+   therla thevai vaanga vanga vaa ille kekkuthu kekkudha kekkala kekkuma kelunga
+   pesalam pesunga aagum aachu ponga po naalaiku nalaiku innaiku inaiku ippove
+   nalla nallaruku paravailla puriyudhu puriyala purinjaa kudunga kudu anuppunga
+   anupu varum varala varren ethu yen yennapa`.split(/\s+/)
 );
 
 /** Hindi written in English letters. */
