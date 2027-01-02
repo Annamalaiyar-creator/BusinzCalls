@@ -526,6 +526,27 @@ export default function CallsPage() {
     });
   }
 
+  async function triggerAiGreeting() {
+    if (!aiActiveRef.current || aiBusyRef.current) return;
+    aiBusyRef.current = true;
+    aiListenerRef.current?.cancel();
+    try {
+      const greetingPrompt = aiPurposeRef.current
+        ? `The caller just answered the WhatsApp call. Greet them warmly in 1 short sentence and mention: ${aiPurposeRef.current}`
+        : 'The caller just answered the WhatsApp call. Greet them warmly in 1 short sentence and ask how you can help.';
+      const greeting = await fetchAiReply(greetingPrompt, null);
+      if (greeting && aiActiveRef.current) {
+        appendLiveTurn('ai', greeting);
+        await speakThroughBridge(greeting);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Greeting failed.');
+    } finally {
+      aiBusyRef.current = false;
+      if (aiActiveRef.current) scheduleNextCallerTurn();
+    }
+  }
+
   async function maybeStartAiBridge() {
     if (!aiActiveRef.current || aiStartedLoopRef.current) return;
     const remote = aiRemoteStreamRef.current;
@@ -536,23 +557,10 @@ export default function CallsPage() {
       await listener.open(remote);
       aiListenerRef.current = listener;
 
-      // Wait briefly so the caller has the phone to their ear after picking up.
-      setLiveCallStatus('Connected · Greeting in a moment...');
-      await new Promise((r) => setTimeout(r, 1200));
-      if (!aiActiveRef.current) return;
-
-      // Greet the caller right away using the saved Call Instructions + optional call purpose.
-      const greetingPrompt = aiPurposeRef.current
-        ? `The WhatsApp call just connected. Greet the caller warmly in 1 short sentence and mention: ${aiPurposeRef.current}`
-        : 'The WhatsApp call just connected. Greet the caller warmly in 1 short sentence and ask how you can help.';
-      const greeting = await fetchAiReply(greetingPrompt, null);
-      if (greeting && aiActiveRef.current) {
-        appendLiveTurn('ai', greeting);
-        await speakThroughBridge(greeting);
-      }
-      if (aiActiveRef.current) {
-        scheduleNextCallerTurn();
-      }
+      // Meta connects WebRTC while the phone is STILL ringing, so do NOT speak yet.
+      // Wait silently until the caller actually picks up and says "Hello?" (or tap "Greet").
+      setLiveCallStatus('Ringing · AI waits for caller to say Hello');
+      scheduleNextCallerTurn();
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : 'Could not start AI voice bridge.'
@@ -1079,16 +1087,29 @@ export default function CallsPage() {
             </div>
             <div className="flex items-center gap-1.5">
               {liveAiMode ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 px-2 text-xs"
-                  onClick={() => void takeOverHumanAudio()}
-                  title="Switch from silent AI monitor to your mic"
-                >
-                  <Mic className="mr-1 h-3 w-3" />
-                  Take Over
-                </Button>
+                <>
+                  {liveTranscript.length === 0 && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void triggerAiGreeting()}
+                      title="Play AI greeting right now (if caller answered silently)"
+                    >
+                      Greet
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void takeOverHumanAudio()}
+                    title="Switch from silent AI monitor to your mic"
+                  >
+                    <Mic className="mr-1 h-3 w-3" />
+                    Take Over
+                  </Button>
+                </>
               ) : (
                 <Button
                   size="sm"

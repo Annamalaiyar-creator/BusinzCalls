@@ -7,9 +7,9 @@
 
 const SAMPLE_MS = 20;
 /** Quiet this long after speech ends the caller's turn. */
-const SILENCE_MS = 1150;
+const SILENCE_MS = 1050;
 /** Shorter sounds are a cough or a click, not a question. */
-const MIN_SPEECH_MS = 350;
+const MIN_SPEECH_MS = 280;
 /** A caller who talks longer than this is cut off and answered. */
 const MAX_TURN_MS = 30_000;
 /** No speech this long ends the round as an empty one. */
@@ -186,7 +186,7 @@ export class CallerListener {
     // Falls to a quieter room at once, rises to a louder one slowly.
     this.floor =
       level < this.floor ? level : this.floor + (level - this.floor) * 0.005;
-    const loud = level > Math.max(0.008, this.floor * 2.8);
+    const loud = level > Math.max(0.005, this.floor * 2.4);
     if (loud) this.lastLoudAt = now;
     if (loud !== this.loud) {
       this.loud = loud;
