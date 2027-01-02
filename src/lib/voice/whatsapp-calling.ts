@@ -59,6 +59,7 @@ export interface VoiceCallRecord {
   durationSeconds: number | null;
   callbackMeta: Record<string, unknown> | null;
   sdpAnswer?: string | null;
+  sdpOffer?: string | null;
   endedAt: string | null;
   createdAt: string;
   contactName?: string | null;
@@ -736,6 +737,12 @@ function mapCallRow(row: Record<string, unknown>): VoiceCallRecord {
       typeof (row.callback_meta as Record<string, unknown>).sdpAnswer === 'string'
         ? String((row.callback_meta as Record<string, unknown>).sdpAnswer)
         : null,
+    sdpOffer:
+      row.callback_meta &&
+      typeof row.callback_meta === 'object' &&
+      typeof (row.callback_meta as Record<string, unknown>).sdpOffer === 'string'
+        ? String((row.callback_meta as Record<string, unknown>).sdpOffer)
+        : null,
     endedAt: row.ended_at ? String(row.ended_at) : null,
     createdAt: String(row.created_at),
     contactName: row.contact_name ? String(row.contact_name) : null,
@@ -1073,8 +1080,8 @@ export async function handleMetaCallsWebhookEvent(
           `INSERT INTO public.voice_calls (
              account_id, contact_id, conversation_id, whatsapp_config_id,
              direction, channel, handled_by, from_number, to_number, message,
-             provider, provider_call_sid, status, consent_played
-           ) VALUES ($1, $2, $3, $4, $5, 'whatsapp', $6, $7, $8, $9, 'meta_whatsapp', $10, 'ringing', $11)`,
+             provider, provider_call_sid, status, consent_played, callback_meta
+           ) VALUES ($1, $2, $3, $4, $5, 'whatsapp', $6, $7, $8, $9, 'meta_whatsapp', $10, 'ringing', $11, $12::jsonb)`,
           [
             accountId,
             resolved.contactId,
@@ -1087,6 +1094,11 @@ export async function handleMetaCallsWebhookEvent(
             direction === 'inbound' ? 'Incoming WhatsApp call' : 'Outgoing WhatsApp call',
             callId || null,
             settings.consentEnabled,
+            JSON.stringify(
+              incomingSdp && incomingSdpType === 'offer'
+                ? { sdpOffer: incomingSdp }
+                : {}
+            ),
           ]
         ).catch(() => {});
         await runServiceQuery(

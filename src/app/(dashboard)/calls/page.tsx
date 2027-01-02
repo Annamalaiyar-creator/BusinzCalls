@@ -91,6 +91,7 @@ interface CallRow {
   contactName: string | null;
   isVip?: boolean;
   doNotCall?: boolean;
+  sdpOffer?: string | null;
   createdAt: string;
 }
 
@@ -266,6 +267,7 @@ export default function CallsPage() {
   const [liveDetectedLang, setLiveDetectedLang] = useState<string>('');
   const [liveSttProvider, setLiveSttProvider] = useState<string>('');
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const autoAnsweredIdsRef = useRef<Set<string>>(new Set());
   const sttWarnedRef = useRef(false);
   const [selfTesting, setSelfTesting] = useState(false);
   const [selfTest, setSelfTest] = useState<
@@ -845,6 +847,151 @@ export default function CallsPage() {
       setLoading(false);
     }
   }
+
+  async function answerInboundCall(call: CallRow) {
+    if (!call.sdpOffer || livePcRef.current) return;
+    autoAnsweredIdsRef.current.add(call.id);
+    liveTranscriptRef.current = [];
+    setLiveTranscript([]);
+    aiPurposeRef.current = 'Incoming WhatsApp call from a customer.';
+    aiMessagesRef.current = [];
+    aiCallerLangRef.current = null;
+    aiStartedLoopRef.current = false;
+    liveCallIdRef.current = call.id;
+    setLiveCallId(call.id);
+    setLiveCallStatus(`Answering ${call.contactName || call.fromNumber || 'caller'}...`);
+
+    try {
+      const pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      });
+      livePcRef.current = pc;
+
+      const ctx = new AudioContext();
+      await ctx.resume().catch(() => {});
+      const dest = ctx.createMediaStreamDestination();
+      const keepOsc = ctx.createOscillator();
+      const keepGain = ctx.createGain();
+      keepGain.gain.value = 0.0001;
+      keepOsc.connect(keepGain);
+      keepGain.connect(dest);
+      keepOsc.start();
+      aiAudioCtxRef.current = ctx;
+      aiDestRef.current = dest;
+      aiActiveRef.current = true;
+      setLiveAiMode(true);
+      const aiTrack = dest.stream.getAudioTracks()[0];
+      if (aiTrack) {
+        aiSenderRef.current = pc.addTrack(aiTrack, dest.stream);
+      }
+
+      pc.ontrack = (ev) => {
+        if (ev.streams[0]) {
+          aiRemoteStreamRef.current = ev.streams[0];
+          if (liveAudioRef.current) {
+            liveAudioRef.current.srcObject = ev.streams[0];
+            void liveAudioRef.current.play().catch(() => {});
+          }
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+          void finishAndSaveCall(liveCallIdRef.current);
+        }
+      };
+
+      await pc.setRemoteDescription({ type: 'offer', sdp: call.sdpOffer });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (pc.iceGatheringState !== 'complete') {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 3500);
+          const onChange = () => {
+            if (pc.iceGatheringState === 'complete') {
+              window.clearTimeout(timer);
+              pc.removeEventListener('icegatheringstatechange', onChange);
+              resolve();
+            }
+          };
+          pc.addEventListener('icegatheringstatechange', onChange);
+        });
+      }
+
+      const res = await fetch(`/api/voice/calls/${encodeURIComponent(call.id)}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'accept',
+          sdp: pc.localDescription?.sdp ?? answer.sdp,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `Accept failed (${res.status})`);
+      }
+
+      liveCallStartedAtRef.current = Date.now();
+      toast.success(`AI answered incoming call from ${call.contactName || call.fromNumber || 'caller'}!`);
+
+      // Watch server status so if caller hangs up on WhatsApp, we end cleanly.
+      if (liveStatusPollRef.current) window.clearInterval(liveStatusPollRef.current);
+      liveStatusPollRef.current = window.setInterval(() => {
+        if (!liveCallIdRef.current) return;
+        void fetch(`/api/voice/calls/${encodeURIComponent(liveCallIdRef.current)}`, {
+          cache: 'no-store',
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: { call?: { status?: string | null } } | null) => {
+            const st = data?.call?.status;
+            if (st === 'completed' || st === 'rejected' || st === 'failed') {
+              const endingId = liveCallIdRef.current;
+              if (endingId) void finishAndSaveCall(endingId);
+            }
+          })
+          .catch(() => {});
+      }, 2500);
+
+      // Start AI greeting immediately (inbound caller is already on the line!).
+      await new Promise((r) => setTimeout(r, 700));
+      if (!aiActiveRef.current) return;
+      if (aiRemoteStreamRef.current) {
+        const listener = new CallerListener();
+        await listener.open(aiRemoteStreamRef.current);
+        aiListenerRef.current = listener;
+        aiStartedLoopRef.current = true;
+      }
+      await triggerAiGreeting();
+    } catch (err) {
+      cleanupLiveCall();
+      toast.error(err instanceof Error ? err.message : 'Failed to auto-answer incoming call.');
+    }
+  }
+
+  // Auto-answer incoming WhatsApp calls when AI or Hybrid mode is active.
+  useEffect(() => {
+    const mode = settings.routingMode;
+    if (mode !== 'ai' && mode !== 'hybrid') return;
+    const timer = window.setInterval(() => {
+      if (livePcRef.current) return;
+      void fetch('/api/voice/calls', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { calls?: CallRow[] } | null) => {
+          const incoming = (data?.calls ?? []).find(
+            (c) =>
+              c.direction === 'inbound' &&
+              c.status === 'ringing' &&
+              Boolean(c.sdpOffer) &&
+              !autoAnsweredIdsRef.current.has(c.id)
+          );
+          if (incoming) {
+            void answerInboundCall(incoming);
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.routingMode]);
 
   useEffect(() => {
     void loadAll();
