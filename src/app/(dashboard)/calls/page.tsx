@@ -266,6 +266,30 @@ export default function CallsPage() {
   const [liveDetectedLang, setLiveDetectedLang] = useState<string>('');
   const [liveSttProvider, setLiveSttProvider] = useState<string>('');
   const sttWarnedRef = useRef(false);
+  const [selfTesting, setSelfTesting] = useState(false);
+  const [selfTest, setSelfTest] = useState<
+    Array<{ step: string; ok: boolean; detail: string; ms: number }> | null
+  >(null);
+
+  async function runSelfTest() {
+    setSelfTesting(true);
+    setSelfTest(null);
+    try {
+      const res = await fetch('/api/voice/self-test', { method: 'POST' });
+      const json = (await res.json().catch(() => ({}))) as {
+        checks?: Array<{ step: string; ok: boolean; detail: string; ms: number }>;
+        error?: string;
+      };
+      if (!res.ok || !json.checks) throw new Error(json.error || `Self-test failed (${res.status})`);
+      setSelfTest(json.checks);
+      if (json.checks.every((c) => c.ok)) toast.success('All AI call checks passed.');
+      else toast.error('Some AI call checks failed — see the results above the tabs.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Self-test failed.');
+    } finally {
+      setSelfTesting(false);
+    }
+  }
   const [liveTranscript, setLiveTranscript] = useState<
     Array<{ role: 'ai' | 'caller' | 'agent'; text: string; at: string }>
   >([]);
@@ -481,6 +505,8 @@ export default function CallsPage() {
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
+    let streamError: string | null = null;
+    let handoff = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -490,15 +516,35 @@ export default function CallsPage() {
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          const ev = JSON.parse(line) as { type?: string; text?: string };
+          const ev = JSON.parse(line) as {
+            type?: string;
+            text?: string;
+            error?: string;
+            handoff?: boolean;
+          };
           if (ev.type === 'text' && ev.text) full += ev.text;
+          else if (ev.type === 'error') streamError = ev.error || 'AI could not reply.';
+          else if (ev.type === 'done' && ev.handoff) handoff = true;
         } catch {
           // Ignore malformed chunk
         }
       }
     }
     window.clearTimeout(timeoutId);
-    const reply = full.trim();
+    let reply = full.trim();
+    // The AI chose to hand off to a human but said nothing: speak a short handoff line.
+    if (!reply && handoff) {
+      reply =
+        callerLanguage === 'Tanglish'
+          ? 'Seri, namma team ungala seekiram call pannuvaanga.'
+          : "Sure, our team will call you back shortly.";
+    }
+    if (!reply && streamError) {
+      throw new Error(`AI reply failed: ${streamError}`);
+    }
+    if (!reply) {
+      throw new Error('AI returned an empty reply. Check AI Agents → Setup or the Dedicated Voice AI Key.');
+    }
     if (reply) {
       aiMessagesRef.current = [
         ...aiMessagesRef.current,
@@ -1288,6 +1334,20 @@ export default function CallsPage() {
           <Button
             variant="outline"
             size="sm"
+            onClick={() => void runSelfTest()}
+            disabled={selfTesting}
+            title="Tests AI brain, ElevenLabs voice and ElevenLabs hearing without a phone call"
+          >
+            {selfTesting ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            Run AI Self-Test
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => void loadAll()}
             disabled={loading}
           >
@@ -1304,6 +1364,42 @@ export default function CallsPage() {
           <AlertCircle className="h-4 w-4 shrink-0" />
           {errorMsg}
         </div>
+      )}
+
+      {selfTest && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">AI Call Self-Test</CardTitle>
+            <CardDescription>
+              Checks the same AI brain, voice and hearing a live call uses — no phone call needed.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {selfTest.map((c) => (
+              <div
+                key={c.step}
+                className={cn(
+                  'flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-sm',
+                  c.ok
+                    ? 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-900/50 dark:bg-emerald-950/20'
+                    : 'border-red-200 bg-red-50/60 dark:border-red-900/50 dark:bg-red-950/20'
+                )}
+              >
+                {c.ok ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-foreground font-medium">
+                    {c.step} <span className="text-muted-foreground text-xs font-normal">· {c.ms} ms</span>
+                  </div>
+                  <div className="text-muted-foreground break-words text-xs">{c.detail}</div>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
       )}
 
       {/* Pill Tabs — matches AI Agents 1:1 */}
