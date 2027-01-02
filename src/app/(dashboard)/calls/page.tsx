@@ -264,6 +264,8 @@ export default function CallsPage() {
   const [liveAiMode, setLiveAiMode] = useState(false);
   const [liveAiSpeaking, setLiveAiSpeaking] = useState(false);
   const [liveDetectedLang, setLiveDetectedLang] = useState<string>('');
+  const [liveSttProvider, setLiveSttProvider] = useState<string>('');
+  const sttWarnedRef = useRef(false);
   const [liveTranscript, setLiveTranscript] = useState<
     Array<{ role: 'ai' | 'caller' | 'agent'; text: string; at: string }>
   >([]);
@@ -340,6 +342,8 @@ export default function CallsPage() {
     setLiveAiMode(false);
     setLiveAiSpeaking(false);
     setLiveDetectedLang('');
+    setLiveSttProvider('');
+    sttWarnedRef.current = false;
   }
 
   async function synthesizeTtsBytes(text: string): Promise<ArrayBuffer | null> {
@@ -515,6 +519,11 @@ export default function CallsPage() {
             aiAbortRef.current = controller;
             const tr = await transcribeCallerTurn(turn.blob, controller.signal);
             if (!aiActiveRef.current) return;
+            if (tr.provider) setLiveSttProvider(tr.provider);
+            if (tr.sttWarning && !sttWarnedRef.current) {
+              sttWarnedRef.current = true;
+              toast.warning(tr.sttWarning, { duration: 12000 });
+            }
             if (!tr.text) {
               aiBusyRef.current = false;
               scheduleNextCallerTurn();
@@ -1138,6 +1147,19 @@ export default function CallsPage() {
               {liveAiMode && liveDetectedLang && (
                 <span className="bg-primary/10 text-primary shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium">
                   {liveDetectedLang}
+                </span>
+              )}
+              {liveAiMode && liveSttProvider && (
+                <span
+                  className={cn(
+                    'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                    liveSttProvider === 'elevenlabs'
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                      : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                  )}
+                  title="Speech-to-text service hearing the caller"
+                >
+                  {liveSttProvider === 'elevenlabs' ? 'Ear: ElevenLabs' : 'Ear: Whisper'}
                 </span>
               )}
             </div>

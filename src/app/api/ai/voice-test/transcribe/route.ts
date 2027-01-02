@@ -113,6 +113,9 @@ async function transcribe(
     // 1. Prefer ElevenLabs Scribe v1 STT when an ElevenLabs key is configured
     //    (handles Indian accents, Tamil, and code-switched Tanglish much better than Whisper).
     const elCfg = await getDecryptedElevenLabsConfig(accountId).catch(() => null);
+    let sttWarning: string | null = elCfg?.apiKey
+      ? null
+      : 'ElevenLabs key not saved — using Whisper for hearing.';
     if (elCfg?.apiKey) {
       try {
         const elForm = new FormData();
@@ -154,9 +157,21 @@ async function transcribe(
               provider: 'elevenlabs',
             });
           }
+          sttWarning = 'ElevenLabs heard no speech in this clip.';
+        } else {
+          const errJson = (await elRes.json().catch(() => ({}))) as {
+            detail?: { message?: string; status?: string } | string;
+          };
+          const detail =
+            typeof errJson.detail === 'string'
+              ? errJson.detail
+              : errJson.detail?.message || errJson.detail?.status || '';
+          sttWarning = `ElevenLabs Speech-to-Text failed (${elRes.status})${detail ? `: ${detail}` : ''}`;
+          console.warn('[voice/transcribe]', sttWarning);
         }
-      } catch {
-        // Fall through cleanly to Groq/OpenAI Whisper below
+      } catch (err) {
+        sttWarning = `ElevenLabs Speech-to-Text error: ${err instanceof Error ? err.message : String(err)}`;
+        console.warn('[voice/transcribe]', sttWarning);
       }
     }
 
@@ -259,6 +274,7 @@ async function transcribe(
     return NextResponse.json({
       ...out,
       provider: 'whisper',
+      sttWarning,
     });
   } catch (err) {
     return toErrorResponse(err);

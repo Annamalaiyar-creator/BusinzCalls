@@ -254,6 +254,10 @@ export class CallerListener {
 /** The text and language a recording was transcribed as. */
 export interface Transcript {
   text: string;
+  /** Which speech-to-text service heard it: "elevenlabs" or "whisper". */
+  provider?: string | null;
+  /** Why ElevenLabs was skipped, when it fell back to Whisper. */
+  sttWarning?: string | null;
   /** Whisper's language name, such as "tamil"; null if not reported. */
   language: string | null;
 }
@@ -273,8 +277,15 @@ export async function transcribeCallerTurn(
   const data = (await res.json().catch(() => ({}))) as {
     text?: string;
     language?: string | null;
+    provider?: string | null;
+    sttWarning?: string | null;
     error?: string;
   };
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return { text: (data.text ?? '').trim(), language: data.language ?? null };
+  return {
+    text: (data.text ?? '').trim(),
+    language: data.language ?? null,
+    provider: data.provider ?? null,
+    sttWarning: data.sttWarning ?? null,
+  };
 }
