@@ -41,6 +41,7 @@ export function microphoneError(err: unknown): MicrophoneError {
 
 export class CallerListener {
   private stream: MediaStream | null = null;
+  private ownsStream = true;
   private context: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private samples: Float32Array<ArrayBuffer> | null = null;
@@ -56,17 +57,20 @@ export class CallerListener {
   private lastLoudAt = 0;
   private closed = false;
 
-  /** Opens the microphone once; later calls are free. Throws if refused. */
-  async open(): Promise<void> {
+  /** Opens the microphone (or attaches to an existing MediaStream, e.g. WebRTC caller audio). */
+  async open(externalStream?: MediaStream): Promise<void> {
     if (this.stream) return;
     this.closed = false;
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    const stream =
+      externalStream ??
+      (await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      }));
     if (this.closed) {
-      stream.getTracks().forEach((track) => track.stop());
+      if (!externalStream) stream.getTracks().forEach((track) => track.stop());
       return;
     }
+    this.ownsStream = !externalStream;
     this.stream = stream;
     this.context = new AudioContext();
     if (this.context.state === 'suspended') {
@@ -122,8 +126,11 @@ export class CallerListener {
     this.cancel();
     clearInterval(this.timer);
     this.timer = undefined;
-    this.stream?.getTracks().forEach((track) => track.stop());
+    if (this.ownsStream) {
+      this.stream?.getTracks().forEach((track) => track.stop());
+    }
     this.stream = null;
+    this.ownsStream = true;
     void this.context?.close().catch(() => {});
     this.context = null;
     this.analyser = null;

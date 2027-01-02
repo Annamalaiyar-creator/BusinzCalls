@@ -137,7 +137,11 @@ export async function recordWebhookLog(
         JSON.stringify(entry.summary ?? {}),
       ]
     );
-  } catch {
+  } catch (err) {
     // Non-fatal: logging must never disrupt webhook handling or tests.
+    console.warn(
+      '[webhook-logs] insert failed:',
+      err instanceof Error ? err.message : String(err)
+    );
   }
 }

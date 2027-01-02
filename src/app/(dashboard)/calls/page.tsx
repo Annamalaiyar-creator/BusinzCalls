@@ -38,6 +38,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+import {
+  CallerListener,
+  transcribeCallerTurn,
+} from '@/lib/voice/caller-listener';
 
 type RoutingMode = 'human' | 'ai' | 'hybrid';
 type FallbackMode = 'ai' | 'queue' | 'voicemail' | 'callback';
@@ -257,19 +261,313 @@ export default function CallsPage() {
   const [liveCallId, setLiveCallId] = useState<string | null>(null);
   const [liveCallStatus, setLiveCallStatus] = useState<string>('');
   const [liveMuted, setLiveMuted] = useState(false);
+  const [liveAiMode, setLiveAiMode] = useState(false);
+  const [liveAiSpeaking, setLiveAiSpeaking] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState<
+    Array<{ role: 'ai' | 'caller' | 'agent'; text: string; at: string }>
+  >([]);
   const livePcRef = useRef<RTCPeerConnection | null>(null);
   const liveStreamRef = useRef<MediaStream | null>(null);
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
+  const liveCallStartedAtRef = useRef<number | null>(null);
+  const liveTranscriptRef = useRef<
+    Array<{ role: 'ai' | 'caller' | 'agent'; text: string; at: string }>
+  >([]);
+  const aiAudioCtxRef = useRef<AudioContext | null>(null);
+  const aiDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const aiListenerRef = useRef<CallerListener | null>(null);
+  const aiMessagesRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const aiActiveRef = useRef(false);
+  const aiStartedLoopRef = useRef(false);
+  const aiRemoteStreamRef = useRef<MediaStream | null>(null);
+  const aiPurposeRef = useRef('');
+  const aiSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const aiCallerLangRef = useRef<string | null>(null);
+  const aiSenderRef = useRef<RTCRtpSender | null>(null);
+  const aiBusyRef = useRef(false);
+
+  function appendLiveTurn(role: 'ai' | 'caller' | 'agent', text: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    const entry = { role, text: clean, at: new Date().toLocaleTimeString() };
+    liveTranscriptRef.current = [...liveTranscriptRef.current, entry];
+    setLiveTranscript(liveTranscriptRef.current);
+  }
 
   function cleanupLiveCall() {
+    aiActiveRef.current = false;
+    aiStartedLoopRef.current = false;
+    aiBusyRef.current = false;
+    try {
+      aiSourceRef.current?.stop();
+    } catch {
+      // Already stopped
+    }
+    aiSourceRef.current = null;
+    aiListenerRef.current?.close();
+    aiListenerRef.current = null;
+    aiSenderRef.current = null;
+    aiRemoteStreamRef.current = null;
+    void aiAudioCtxRef.current?.close().catch(() => {});
+    aiAudioCtxRef.current = null;
+    aiDestRef.current = null;
     livePcRef.current?.close();
     livePcRef.current = null;
     liveStreamRef.current?.getTracks().forEach((t) => t.stop());
     liveStreamRef.current = null;
     if (liveAudioRef.current) liveAudioRef.current.srcObject = null;
+    liveCallStartedAtRef.current = null;
+    aiMessagesRef.current = [];
+    aiCallerLangRef.current = null;
     setLiveCallId(null);
     setLiveCallStatus('');
     setLiveMuted(false);
+    setLiveAiMode(false);
+    setLiveAiSpeaking(false);
+  }
+
+  async function synthesizeTtsBytes(text: string): Promise<ArrayBuffer | null> {
+    // Prefer Sarvam AI for natural Tamil/Tanglish/Indian voices, then ElevenLabs.
+    if (settings.hasSarvamApiKey) {
+      const res = await fetch('/api/voice/sarvam/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          speaker: settings.sarvamVoice || 'shubh',
+          language: settings.sarvamLanguage || 'ta-IN',
+          model: settings.sarvamModel || 'bulbul:v3',
+        }),
+      });
+      if (res.ok) return res.arrayBuffer();
+    }
+    if (settings.hasElevenLabsApiKey && settings.elevenLabsVoiceId) {
+      const res = await fetch('/api/voice/elevenlabs/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          voiceId: settings.elevenLabsVoiceId,
+          modelId: settings.elevenLabsModelId || 'eleven_multilingual_v2',
+        }),
+      });
+      if (res.ok) return res.arrayBuffer();
+    }
+    return null;
+  }
+
+  async function speakThroughBridge(text: string): Promise<void> {
+    const clean = text.trim();
+    if (!clean || !aiActiveRef.current) return;
+    const ctx = aiAudioCtxRef.current;
+    const dest = aiDestRef.current;
+    if (!ctx || !dest) return;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    setLiveAiSpeaking(true);
+    setLiveCallStatus('AI Speaking · Monitor (Muted)');
+    try {
+      const bytes = await synthesizeTtsBytes(clean);
+      if (!bytes || !aiActiveRef.current) return;
+      const audioBuf = await ctx.decodeAudioData(bytes.slice(0));
+      if (!aiActiveRef.current) return;
+      await new Promise<void>((resolve) => {
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        // Send to WhatsApp caller AND play locally so supervisor can listen silently.
+        src.connect(dest);
+        src.connect(ctx.destination);
+        aiSourceRef.current = src;
+        src.onended = () => {
+          if (aiSourceRef.current === src) aiSourceRef.current = null;
+          resolve();
+        };
+        src.start(0);
+      });
+    } catch {
+      // Non-fatal TTS error; continue listening
+    } finally {
+      setLiveAiSpeaking(false);
+    }
+  }
+
+  async function fetchAiReply(
+    userText: string,
+    callerLanguage: string | null
+  ): Promise<string> {
+    const nextMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...aiMessagesRef.current,
+      { role: 'user', content: userText },
+    ];
+    aiMessagesRef.current = nextMessages.slice(-20);
+    const res = await fetch('/api/ai/voice-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: aiMessagesRef.current,
+        business_info: aiPurposeRef.current || undefined,
+        caller_language: callerLanguage || undefined,
+      }),
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`AI reply failed (${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let full = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const ev = JSON.parse(line) as { type?: string; text?: string };
+          if (ev.type === 'text' && ev.text) full += ev.text;
+        } catch {
+          // Ignore malformed chunk
+        }
+      }
+    }
+    const reply = full.trim();
+    if (reply) {
+      aiMessagesRef.current = [
+        ...aiMessagesRef.current,
+        { role: 'assistant' as const, content: reply },
+      ].slice(-20);
+    }
+    return reply;
+  }
+
+  function scheduleNextCallerTurn() {
+    if (!aiActiveRef.current) return;
+    const listener = aiListenerRef.current;
+    if (!listener) return;
+    setLiveCallStatus('Listening to caller · Monitor (Muted)');
+    listener.listen({
+      onHearing: (heard) => {
+        if (!aiActiveRef.current || aiBusyRef.current) return;
+        if (heard) setLiveCallStatus('Caller speaking... · Monitor (Muted)');
+      },
+      onNoSpeech: () => {
+        if (!aiActiveRef.current) return;
+        scheduleNextCallerTurn();
+      },
+      onTurn: (turn) => {
+        if (!aiActiveRef.current || aiBusyRef.current) return;
+        aiBusyRef.current = true;
+        void (async () => {
+          try {
+            setLiveCallStatus('Thinking... · Monitor (Muted)');
+            const tr = await transcribeCallerTurn(turn.blob);
+            if (!aiActiveRef.current) return;
+            if (!tr.text) {
+              aiBusyRef.current = false;
+              scheduleNextCallerTurn();
+              return;
+            }
+            if (tr.language) aiCallerLangRef.current = tr.language;
+            appendLiveTurn('caller', tr.text);
+            const reply = await fetchAiReply(tr.text, aiCallerLangRef.current);
+            if (!aiActiveRef.current) return;
+            if (reply) {
+              appendLiveTurn('ai', reply);
+              await speakThroughBridge(reply);
+            }
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'AI turn error');
+          } finally {
+            aiBusyRef.current = false;
+            if (aiActiveRef.current) scheduleNextCallerTurn();
+          }
+        })();
+      },
+    });
+  }
+
+  async function maybeStartAiBridge() {
+    if (!aiActiveRef.current || aiStartedLoopRef.current) return;
+    const remote = aiRemoteStreamRef.current;
+    if (!remote) return;
+    aiStartedLoopRef.current = true;
+    try {
+      const listener = new CallerListener();
+      await listener.open(remote);
+      aiListenerRef.current = listener;
+
+      // Greet the caller right away using the saved Call Instructions + optional call purpose.
+      const greetingPrompt = aiPurposeRef.current
+        ? `The WhatsApp call just connected. Greet the caller warmly in 1 short sentence and mention: ${aiPurposeRef.current}`
+        : 'The WhatsApp call just connected. Greet the caller warmly in 1 short sentence and ask how you can help.';
+      const greeting = await fetchAiReply(greetingPrompt, null);
+      if (greeting && aiActiveRef.current) {
+        appendLiveTurn('ai', greeting);
+        await speakThroughBridge(greeting);
+      }
+      if (aiActiveRef.current) {
+        scheduleNextCallerTurn();
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Could not start AI voice bridge.'
+      );
+    }
+  }
+
+  async function takeOverHumanAudio() {
+    if (!livePcRef.current) return;
+    try {
+      aiActiveRef.current = false;
+      try {
+        aiSourceRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      aiListenerRef.current?.close();
+      aiListenerRef.current = null;
+      const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      liveStreamRef.current = micStream;
+      const micTrack = micStream.getAudioTracks()[0];
+      if (micTrack && aiSenderRef.current) {
+        await aiSenderRef.current.replaceTrack(micTrack);
+      }
+      setLiveAiMode(false);
+      setLiveAiSpeaking(false);
+      setLiveMuted(false);
+      setLiveCallStatus('Live human audio (you are speaking)');
+      toast.success('You took over the call! Your mic is now live.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not access microphone.');
+    }
+  }
+
+  async function finishAndSaveCall(callId: string | null) {
+    const turns = [...liveTranscriptRef.current];
+    const started = liveCallStartedAtRef.current;
+    const durationSeconds = started ? Math.round((Date.now() - started) / 1000) : undefined;
+    cleanupLiveCall();
+    if (!callId) return;
+    try {
+      if (turns.length > 0) {
+        const res = await fetch(`/api/voice/calls/${encodeURIComponent(callId)}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transcript: turns, durationSeconds }),
+        });
+        if (res.ok) {
+          toast.success('Call ended · transcript & AI summary saved.');
+        }
+      } else {
+        await runCallAction(callId, 'terminate');
+      }
+      await loadAll();
+    } catch {
+      await runCallAction(callId, 'terminate');
+    }
   }
 
   useEffect(() => {
@@ -516,32 +814,74 @@ export default function CallsPage() {
   }
 
   async function placeCall() {
-    if (!dialNumber.trim()) {
+    const rawNum = dialNumber.trim().replace(/[^\d+]/g, '');
+    const normalizedDial =
+      /^[6-9]\d{9}$/.test(rawNum) ? `+91${rawNum}` : rawNum.startsWith('+') ? rawNum : `+${rawNum}`;
+    if (!/^\+\d{7,15}$/.test(normalizedDial)) {
       toast.error(
-        'Enter a phone number with country code (e.g. +919876543210).'
+        'Enter a valid phone number (e.g. +917200156361 or 7200156361).'
       );
       return;
     }
+    const useAiBridge = settings.routingMode === 'ai' || settings.routingMode === 'hybrid';
     setCalling(true);
+    liveTranscriptRef.current = [];
+    setLiveTranscript([]);
+    aiPurposeRef.current = dialNote.trim();
+    aiMessagesRef.current = [];
+    aiCallerLangRef.current = null;
+    aiStartedLoopRef.current = false;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      liveStreamRef.current = stream;
-
       const pc = new RTCPeerConnection({
         iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
       });
       livePcRef.current = pc;
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      if (useAiBridge) {
+        // Silent Con-call Monitor: send AI TTS audio ONLY to WhatsApp (human mic stays completely OFF).
+        const ctx = new AudioContext();
+        const dest = ctx.createMediaStreamDestination();
+        aiAudioCtxRef.current = ctx;
+        aiDestRef.current = dest;
+        aiActiveRef.current = true;
+        setLiveAiMode(true);
+        const aiTrack = dest.stream.getAudioTracks()[0];
+        if (aiTrack) {
+          aiSenderRef.current = pc.addTrack(aiTrack, dest.stream);
+        }
+      } else {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        liveStreamRef.current = stream;
+        stream.getTracks().forEach((track) => {
+          aiSenderRef.current = pc.addTrack(track, stream);
+        });
+        setLiveAiMode(false);
+      }
+
       pc.ontrack = (ev) => {
-        if (liveAudioRef.current && ev.streams[0]) {
-          liveAudioRef.current.srcObject = ev.streams[0];
-          void liveAudioRef.current.play().catch(() => {});
+        if (ev.streams[0]) {
+          aiRemoteStreamRef.current = ev.streams[0];
+          if (liveAudioRef.current) {
+            liveAudioRef.current.srcObject = ev.streams[0];
+            void liveAudioRef.current.play().catch(() => {});
+          }
+          if (pc.currentRemoteDescription && useAiBridge) {
+            void maybeStartAiBridge();
+          }
         }
       };
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') setLiveCallStatus('Live call');
+        if (pc.connectionState === 'connected') {
+          liveCallStartedAtRef.current = Date.now();
+          if (useAiBridge) {
+            setLiveCallStatus('Connected · Starting AI Voice...');
+            void maybeStartAiBridge();
+          } else {
+            setLiveCallStatus('Live human audio');
+          }
+        }
         if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-          cleanupLiveCall();
+          void finishAndSaveCall(liveCallId);
         }
       };
 
@@ -566,7 +906,7 @@ export default function CallsPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          toNumber: dialNumber.trim(),
+          toNumber: normalizedDial,
           message: dialNote.trim() || 'Outbound WhatsApp call',
           handledBy: settings.routingMode,
           sdpOffer: pc.localDescription?.sdp ?? offer.sdp,
@@ -585,7 +925,9 @@ export default function CallsPage() {
       if (json.call?.id) setLiveCallId(json.call.id);
       if (json.sdpAnswer) {
         await pc.setRemoteDescription({ type: 'answer', sdp: json.sdpAnswer });
-        setLiveCallStatus('Ringing...');
+        liveCallStartedAtRef.current = Date.now();
+        setLiveCallStatus(useAiBridge ? 'AI Voice · Connecting...' : 'Ringing...');
+        if (useAiBridge) void maybeStartAiBridge();
         toast.success('WhatsApp call ringing!');
       } else if (json.call?.id) {
         setLiveCallStatus('Ringing... (waiting for answer)');
@@ -604,7 +946,7 @@ export default function CallsPage() {
                 call?: { status?: string | null; sdpAnswer?: string | null };
               };
               if (pj.call?.status === 'completed' || pj.call?.status === 'rejected') {
-                cleanupLiveCall();
+                void finishAndSaveCall(targetId);
                 return;
               }
               if (pj.call?.sdpAnswer && !pc.currentRemoteDescription) {
@@ -612,8 +954,15 @@ export default function CallsPage() {
                   type: 'answer',
                   sdp: pj.call.sdpAnswer,
                 });
-                setLiveCallStatus('Connected (human audio)');
-                toast.success('Call connected! You can speak now.');
+                liveCallStartedAtRef.current = Date.now();
+                if (useAiBridge) {
+                  setLiveCallStatus('Connected · Starting AI Voice...');
+                  toast.success('Call connected! AI is speaking (you are muted in monitor mode).');
+                  void maybeStartAiBridge();
+                } else {
+                  setLiveCallStatus('Connected (human audio)');
+                  toast.success('Call connected! You can speak now.');
+                }
                 return;
               }
             } catch {
@@ -665,33 +1014,83 @@ export default function CallsPage() {
     <div className="space-y-6">
       <audio ref={liveAudioRef} autoPlay playsInline className="hidden" />
       {liveCallStatus && (
-        <div className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-xl">
-          <Phone className="h-4 w-4 animate-pulse text-emerald-600" />
-          <span className="text-sm font-medium text-foreground">{liveCallStatus}</span>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              const next = !liveMuted;
-              liveStreamRef.current?.getAudioTracks().forEach((t) => {
-                t.enabled = !next;
-              });
-              setLiveMuted(next);
-            }}
-          >
-            {liveMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive"
-            onClick={() => {
-              const id = liveCallId;
-              cleanupLiveCall();
-              if (id) void runCallAction(id, 'terminate');
-            }}
-          >
-            <PhoneOff className="h-4 w-4" />
-          </Button>
+        <div className="fixed right-4 bottom-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {liveAiMode ? (
+                <Bot className={cn('h-4 w-4 shrink-0 text-primary', liveAiSpeaking && 'animate-pulse')} />
+              ) : (
+                <Phone className="h-4 w-4 shrink-0 animate-pulse text-emerald-600" />
+              )}
+              <span className="truncate text-xs font-semibold text-foreground">
+                {liveCallStatus}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {liveAiMode ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => void takeOverHumanAudio()}
+                  title="Switch from silent AI monitor to your mic"
+                >
+                  <Mic className="mr-1 h-3 w-3" />
+                  Take Over
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 w-7 p-0"
+                  onClick={() => {
+                    const next = !liveMuted;
+                    liveStreamRef.current?.getAudioTracks().forEach((t) => {
+                      t.enabled = !next;
+                    });
+                    setLiveMuted(next);
+                  }}
+                >
+                  {liveMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="destructive"
+                className="h-7 w-7 p-0"
+                title="End call & save summary"
+                onClick={() => void finishAndSaveCall(liveCallId)}
+              >
+                <PhoneOff className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+          {liveAiMode && (
+            <div className="bg-muted/30 max-h-48 space-y-2 overflow-y-auto px-3.5 py-2.5 text-xs">
+              {liveTranscript.length === 0 ? (
+                <p className="text-muted-foreground">
+                  Silent monitor active — you hear both sides while muted. Live transcript will appear here as the AI speaks.
+                </p>
+              ) : (
+                liveTranscript.map((turn, idx) => (
+                  <div
+                    key={idx}
+                    className={cn(
+                      'rounded-lg px-2.5 py-1.5',
+                      turn.role === 'ai'
+                        ? 'bg-primary/10 text-foreground'
+                        : 'bg-background border border-border text-foreground'
+                    )}
+                  >
+                    <span className="font-semibold">
+                      {turn.role === 'ai' ? 'AI' : 'Caller'}:
+                    </span>{' '}
+                    {turn.text}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       )}
       {/* Header — matches AI Agents & Reports layout 1:1 */}
