@@ -29,6 +29,21 @@ interface CallingSettings {
   consentText: string;
   consentAudioUrl: string | null;
   autoGrantCallbackPermission: boolean;
+  callInstructions: string | null;
+  voiceAiProvider: 'openai' | 'anthropic' | 'openai_compatible' | null;
+  voiceAiModel: string | null;
+  voiceAiBaseUrl: string | null;
+  hasVoiceAiApiKey?: boolean;
+  hasElevenLabsApiKey?: boolean;
+  elevenLabsVoiceId: string | null;
+  elevenLabsModelId: string;
+}
+
+interface ElevenVoice {
+  id: string;
+  name: string;
+  category: string;
+  previewUrl: string | null;
 }
 
 interface CallRow {
@@ -57,10 +72,27 @@ const DEFAULT_SETTINGS: CallingSettings = {
   consentText: 'This call may be recorded for quality and training purposes.',
   consentAudioUrl: null,
   autoGrantCallbackPermission: true,
+  callInstructions: '',
+  voiceAiProvider: null,
+  voiceAiModel: '',
+  voiceAiBaseUrl: '',
+  hasVoiceAiApiKey: false,
+  hasElevenLabsApiKey: false,
+  elevenLabsVoiceId: null,
+  elevenLabsModelId: 'eleven_multilingual_v2',
 };
 
 export default function CallsPage() {
-  const [tab, setTab] = useState<'history' | 'settings' | 'api'>('history');
+  const [tab, setTab] = useState<'history' | 'voice' | 'settings' | 'api'>('history');
+  const [voiceAiKeyInput, setVoiceAiKeyInput] = useState('');
+  const [elevenKeyInput, setElevenKeyInput] = useState('');
+  const [elevenVoices, setElevenVoices] = useState<ElevenVoice[]>([]);
+  const [loadingVoices, setLoadingVoices] = useState(false);
+  const [cloneName, setCloneName] = useState('');
+  const [cloneFile, setCloneFile] = useState<File | null>(null);
+  const [cloning, setCloning] = useState(false);
+  const [previewText, setPreviewText] = useState('Hello! Vanakkam, epdi irukinga? How can I help you today?');
+  const [previewing, setPreviewing] = useState(false);
   const [calls, setCalls] = useState<CallRow[]>([]);
   const [settings, setSettings] = useState<CallingSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -101,19 +133,92 @@ export default function CallsPage() {
   async function saveSettings() {
     setSaving(true);
     try {
+      const payload: Record<string, unknown> = { ...settings };
+      if (voiceAiKeyInput.trim()) payload.voiceAiApiKey = voiceAiKeyInput.trim();
+      if (elevenKeyInput.trim()) payload.elevenLabsApiKey = elevenKeyInput.trim();
       const res = await fetch('/api/voice/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings),
+        body: JSON.stringify(payload),
       });
       const json = (await res.json()) as { settings?: CallingSettings; error?: string };
       if (!res.ok) throw new Error(json.error || 'Could not save calling settings.');
       if (json.settings) setSettings(json.settings);
-      toast.success('Calling settings saved.');
+      setVoiceAiKeyInput('');
+      setElevenKeyInput('');
+      toast.success('Calling & Voice AI settings saved.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Save failed.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function loadElevenVoices() {
+    setLoadingVoices(true);
+    try {
+      const res = await fetch('/api/voice/elevenlabs/voices', { cache: 'no-store' });
+      const json = (await res.json()) as { voices?: ElevenVoice[]; error?: string };
+      if (!res.ok) throw new Error(json.error || 'Could not load ElevenLabs voices.');
+      setElevenVoices(json.voices ?? []);
+      toast.success(`Loaded ${json.voices?.length ?? 0} ElevenLabs voices.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load voices.');
+    } finally {
+      setLoadingVoices(false);
+    }
+  }
+
+  async function cloneVoice() {
+    if (!cloneName.trim() || !cloneFile) {
+      toast.error('Enter a voice name and choose a 10–30s audio sample.');
+      return;
+    }
+    setCloning(true);
+    try {
+      const fd = new FormData();
+      fd.append('name', cloneName.trim());
+      fd.append('sample', cloneFile);
+      const res = await fetch('/api/voice/elevenlabs/clone', { method: 'POST', body: fd });
+      const json = (await res.json()) as { voiceId?: string; name?: string; error?: string };
+      if (!res.ok || !json.voiceId) throw new Error(json.error || 'Voice cloning failed.');
+      setSettings((prev) => ({ ...prev, elevenLabsVoiceId: json.voiceId ?? null }));
+      setCloneName('');
+      setCloneFile(null);
+      toast.success(`Cloned voice "${json.name}" instantly! Click Save to keep it selected.`);
+      void loadElevenVoices();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Clone failed.');
+    } finally {
+      setCloning(false);
+    }
+  }
+
+  async function previewVoice() {
+    setPreviewing(true);
+    try {
+      const res = await fetch('/api/voice/elevenlabs/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: previewText,
+          voiceId: settings.elevenLabsVoiceId,
+          modelId: settings.elevenLabsModelId,
+        }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'Preview failed.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Preview failed.');
+    } finally {
+      setPreviewing(false);
     }
   }
 
@@ -193,6 +298,7 @@ export default function CallsPage() {
       <div className="flex gap-2 border-b border-border">
         {[
           { id: 'history', label: 'Call Log', icon: Phone },
+          { id: 'voice', label: 'Voice & AI Cloning', icon: Volume2 },
           { id: 'settings', label: 'Routing & Consent', icon: ShieldCheck },
           { id: 'api', label: 'API & Playground', icon: Code2 },
         ].map((item) => {
@@ -201,7 +307,7 @@ export default function CallsPage() {
           return (
             <button
               key={item.id}
-              onClick={() => setTab(item.id as 'history' | 'settings' | 'api')}
+              onClick={() => setTab(item.id as 'history' | 'voice' | 'settings' | 'api')}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
                 active
                   ? 'border-primary text-primary'
@@ -368,6 +474,205 @@ export default function CallsPage() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {tab === 'voice' && (
+        <div className="max-w-3xl space-y-6">
+          {/* Dedicated Voice AI API Key */}
+          <div className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm">
+            <div>
+              <h2 className="text-base font-semibold text-foreground">
+                Dedicated Voice AI Key (separate from chat Setup)
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Use a dedicated fast model/key just for Voice Test and phone calls. Leave blank to reuse AI Agents → Setup.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="text-xs font-medium text-foreground">Provider</label>
+                <select
+                  value={settings.voiceAiProvider ?? ''}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      voiceAiProvider: (e.target.value || null) as CallingSettings['voiceAiProvider'],
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="">Use default Setup key</option>
+                  <option value="openai_compatible">Groq / Gemini / OpenAI-Compatible</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-foreground">Model</label>
+                <input
+                  value={settings.voiceAiModel ?? ''}
+                  onChange={(e) => setSettings({ ...settings, voiceAiModel: e.target.value })}
+                  placeholder="e.g. openai/gpt-oss-20b or gemini-4-hydrogen"
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-foreground">Base URL (for Compatible)</label>
+                <input
+                  value={settings.voiceAiBaseUrl ?? ''}
+                  onChange={(e) => setSettings({ ...settings, voiceAiBaseUrl: e.target.value })}
+                  placeholder="https://api.groq.com/openai/v1"
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-foreground">
+                  API Key {settings.hasVoiceAiApiKey ? '(Saved — enter to replace)' : ''}
+                </label>
+                <input
+                  type="password"
+                  value={voiceAiKeyInput}
+                  onChange={(e) => setVoiceAiKeyInput(e.target.value)}
+                  placeholder={settings.hasVoiceAiApiKey ? '••••••••••••••••' : 'gsk_... / AIza... / sk-...'}
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Call Instructions */}
+          <div className="space-y-3 rounded-xl border border-border bg-card p-6 shadow-sm">
+            <div>
+              <h2 className="text-base font-semibold text-foreground">Call Instructions</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Specific rules the AI follows during Voice Test and live WhatsApp calls (greeting style, pricing rules, escalation, Tanglish/English tone).
+              </p>
+            </div>
+            <textarea
+              value={settings.callInstructions ?? ''}
+              onChange={(e) => setSettings({ ...settings, callInstructions: e.target.value })}
+              rows={5}
+              placeholder="Example: Greet warmly as VRM Structures. Keep answers short (1-2 sentences). Always use English numbers (1, 2, 3) and casual Tanglish if caller speaks Tamil..."
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+            />
+          </div>
+
+          {/* ElevenLabs 50-100+ Voices & Instant Voice Cloning */}
+          <div className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm">
+            <div>
+              <h2 className="text-base font-semibold text-foreground">
+                ElevenLabs Voices (50–100+) &amp; Instant Voice Cloning
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Connect your ElevenLabs API key to unlock 100+ lifelike multilingual voices and instant voice cloning from a 10–30 second audio sample.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="text-xs font-medium text-foreground">
+                  ElevenLabs API Key {settings.hasElevenLabsApiKey ? '(Saved)' : ''}
+                </label>
+                <input
+                  type="password"
+                  value={elevenKeyInput}
+                  onChange={(e) => setElevenKeyInput(e.target.value)}
+                  placeholder={settings.hasElevenLabsApiKey ? '••••••••••••••••' : 'sk_...'}
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-foreground">Voice Model</label>
+                <select
+                  value={settings.elevenLabsModelId}
+                  onChange={(e) => setSettings({ ...settings, elevenLabsModelId: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="eleven_multilingual_v2">Multilingual v2 (English, Hindi, Tamil+)</option>
+                  <option value="eleven_flash_v2_5">Flash v2.5 (Ultra-fast, lowest latency)</option>
+                  <option value="eleven_turbo_v2_5">Turbo v2.5 (Balanced speed &amp; quality)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => void loadElevenVoices()}
+                disabled={loadingVoices}
+                className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted disabled:opacity-50"
+              >
+                {loadingVoices && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Load All Voices ({elevenVoices.length})
+              </button>
+              <select
+                value={settings.elevenLabsVoiceId ?? ''}
+                onChange={(e) => setSettings({ ...settings, elevenLabsVoiceId: e.target.value || null })}
+                className="min-w-[220px] flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
+              >
+                <option value="">Select an ElevenLabs voice...</option>
+                {elevenVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ({v.category})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                value={previewText}
+                onChange={(e) => setPreviewText(e.target.value)}
+                className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                placeholder="Type sample text to preview voice..."
+              />
+              <button
+                onClick={() => void previewVoice()}
+                disabled={previewing}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Volume2 className="h-3.5 w-3.5" />}
+                Preview
+              </button>
+            </div>
+
+            <div className="space-y-2 border-t border-border pt-4">
+              <div className="text-sm font-semibold text-foreground">Instant Voice Cloning</div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  value={cloneName}
+                  onChange={(e) => setCloneName(e.target.value)}
+                  placeholder="New voice name (e.g. VRM Sales Voice)"
+                  className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                />
+                <input
+                  type="file"
+                  accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/ogg"
+                  onChange={(e) => setCloneFile(e.target.files?.[0] ?? null)}
+                  className="text-xs file:mr-2 file:rounded-md file:border file:border-border file:bg-muted file:px-3 file:py-1.5"
+                />
+                <button
+                  onClick={() => void cloneVoice()}
+                  disabled={cloning}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {cloning && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Clone Instantly
+                </button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Upload a clean 10–30 second recording (MP3, WAV, M4A, or OGG, max 16 MB). Only clone voices you have explicit consent to use.
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={() => void saveSettings()}
+            disabled={saving}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          >
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+            Save Voice &amp; AI Settings
+          </button>
         </div>
       )}
 

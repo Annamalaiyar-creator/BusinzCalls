@@ -1,6 +1,6 @@
 import { query } from '@/lib/db/pool';
 import { runServiceQuery } from '@/lib/db/tenant-query';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import { encrypt, decrypt } from '@/lib/whatsapp/encryption';
 import { normalizePhone, isValidE164 } from '@/lib/whatsapp/phone-utils';
 import { resolveConversationByPhone } from '@/lib/whatsapp/resolve-conversation';
 
@@ -20,6 +20,14 @@ export interface WhatsAppCallingSettings {
   consentText: string;
   consentAudioUrl: string | null;
   autoGrantCallbackPermission: boolean;
+  callInstructions: string | null;
+  voiceAiProvider: 'openai' | 'anthropic' | 'openai_compatible' | null;
+  voiceAiModel: string | null;
+  voiceAiBaseUrl: string | null;
+  hasVoiceAiApiKey: boolean;
+  hasElevenLabsApiKey: boolean;
+  elevenLabsVoiceId: string | null;
+  elevenLabsModelId: string;
   updatedAt: string | null;
 }
 
@@ -84,6 +92,15 @@ export async function ensureWhatsAppCallingSchema(): Promise<void> {
        auto_grant_callback_permission boolean NOT NULL DEFAULT true,
        updated_at timestamptz NOT NULL DEFAULT now()
      );
+     ALTER TABLE public.whatsapp_calling_settings
+       ADD COLUMN IF NOT EXISTS call_instructions text,
+       ADD COLUMN IF NOT EXISTS voice_ai_provider text,
+       ADD COLUMN IF NOT EXISTS voice_ai_model text,
+       ADD COLUMN IF NOT EXISTS voice_ai_base_url text,
+       ADD COLUMN IF NOT EXISTS voice_ai_api_key text,
+       ADD COLUMN IF NOT EXISTS elevenlabs_api_key text,
+       ADD COLUMN IF NOT EXISTS elevenlabs_voice_id text,
+       ADD COLUMN IF NOT EXISTS elevenlabs_model_id text NOT NULL DEFAULT 'eleven_multilingual_v2';
      ALTER TABLE public.contacts
        ADD COLUMN IF NOT EXISTS do_not_call boolean NOT NULL DEFAULT false,
        ADD COLUMN IF NOT EXISTS is_vip boolean NOT NULL DEFAULT false,
@@ -124,11 +141,23 @@ export async function getCallingSettings(
     consent_text: string;
     consent_audio_url: string | null;
     auto_grant_callback_permission: boolean;
+    call_instructions: string | null;
+    voice_ai_provider: 'openai' | 'anthropic' | 'openai_compatible' | null;
+    voice_ai_model: string | null;
+    voice_ai_base_url: string | null;
+    voice_ai_api_key: string | null;
+    elevenlabs_api_key: string | null;
+    elevenlabs_voice_id: string | null;
+    elevenlabs_model_id: string | null;
     updated_at: string;
   }>(
     `SELECT account_id, routing_mode, no_agent_fallback, default_ai_agent_id,
             consent_enabled, consent_text, consent_audio_url,
-            auto_grant_callback_permission, updated_at::text
+            auto_grant_callback_permission,
+            call_instructions, voice_ai_provider, voice_ai_model,
+            voice_ai_base_url, voice_ai_api_key,
+            elevenlabs_api_key, elevenlabs_voice_id, elevenlabs_model_id,
+            updated_at::text
      FROM public.whatsapp_calling_settings
      WHERE account_id = $1
      LIMIT 1`,
@@ -146,6 +175,14 @@ export async function getCallingSettings(
       consentText: 'This call may be recorded for quality and training purposes.',
       consentAudioUrl: null,
       autoGrantCallbackPermission: true,
+      callInstructions: null,
+      voiceAiProvider: null,
+      voiceAiModel: null,
+      voiceAiBaseUrl: null,
+      hasVoiceAiApiKey: false,
+      hasElevenLabsApiKey: false,
+      elevenLabsVoiceId: null,
+      elevenLabsModelId: 'eleven_multilingual_v2',
       updatedAt: null,
     };
   }
@@ -159,8 +196,92 @@ export async function getCallingSettings(
     consentText: row.consent_text,
     consentAudioUrl: row.consent_audio_url,
     autoGrantCallbackPermission: row.auto_grant_callback_permission,
+    callInstructions: row.call_instructions ?? null,
+    voiceAiProvider: row.voice_ai_provider ?? null,
+    voiceAiModel: row.voice_ai_model ?? null,
+    voiceAiBaseUrl: row.voice_ai_base_url ?? null,
+    hasVoiceAiApiKey: Boolean(row.voice_ai_api_key),
+    hasElevenLabsApiKey: Boolean(row.elevenlabs_api_key),
+    elevenLabsVoiceId: row.elevenlabs_voice_id ?? null,
+    elevenLabsModelId: row.elevenlabs_model_id || 'eleven_multilingual_v2',
     updatedAt: row.updated_at,
   };
+}
+
+export async function getDecryptedVoiceAiConfig(accountId: string): Promise<{
+  provider: 'openai' | 'anthropic' | 'openai_compatible';
+  model: string;
+  baseUrl: string | null;
+  apiKey: string;
+  callInstructions: string | null;
+} | null> {
+  await ensureWhatsAppCallingSchema();
+  const { rows } = await query<{
+    voice_ai_provider: 'openai' | 'anthropic' | 'openai_compatible' | null;
+    voice_ai_model: string | null;
+    voice_ai_base_url: string | null;
+    voice_ai_api_key: string | null;
+    call_instructions: string | null;
+  }>(
+    `SELECT voice_ai_provider, voice_ai_model, voice_ai_base_url, voice_ai_api_key, call_instructions
+     FROM public.whatsapp_calling_settings
+     WHERE account_id = $1
+     LIMIT 1`,
+    [accountId]
+  ).catch(() => ({ rows: [] }));
+  const r = rows[0];
+  if (!r?.voice_ai_provider || !r.voice_ai_model || !r.voice_ai_api_key) return null;
+  try {
+    return {
+      provider: r.voice_ai_provider,
+      model: r.voice_ai_model,
+      baseUrl: r.voice_ai_base_url,
+      apiKey: decrypt(r.voice_ai_api_key),
+      callInstructions: r.call_instructions,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getCallInstructions(accountId: string): Promise<string | null> {
+  await ensureWhatsAppCallingSchema();
+  const { rows } = await query<{ call_instructions: string | null }>(
+    `SELECT call_instructions FROM public.whatsapp_calling_settings WHERE account_id = $1 LIMIT 1`,
+    [accountId]
+  ).catch(() => ({ rows: [] }));
+  const v = rows[0]?.call_instructions?.trim();
+  return v || null;
+}
+
+export async function getDecryptedElevenLabsConfig(accountId: string): Promise<{
+  apiKey: string;
+  voiceId: string | null;
+  modelId: string;
+} | null> {
+  await ensureWhatsAppCallingSchema();
+  const { rows } = await query<{
+    elevenlabs_api_key: string | null;
+    elevenlabs_voice_id: string | null;
+    elevenlabs_model_id: string | null;
+  }>(
+    `SELECT elevenlabs_api_key, elevenlabs_voice_id, elevenlabs_model_id
+     FROM public.whatsapp_calling_settings
+     WHERE account_id = $1
+     LIMIT 1`,
+    [accountId]
+  ).catch(() => ({ rows: [] }));
+  const r = rows[0];
+  if (!r?.elevenlabs_api_key) return null;
+  try {
+    return {
+      apiKey: decrypt(r.elevenlabs_api_key),
+      voiceId: r.elevenlabs_voice_id,
+      modelId: r.elevenlabs_model_id || 'eleven_multilingual_v2',
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function updateCallingSettings(
@@ -173,10 +294,26 @@ export async function updateCallingSettings(
     consentText: string;
     consentAudioUrl: string | null;
     autoGrantCallbackPermission: boolean;
+    callInstructions: string | null;
+    voiceAiProvider: 'openai' | 'anthropic' | 'openai_compatible' | null;
+    voiceAiModel: string | null;
+    voiceAiBaseUrl: string | null;
+    voiceAiApiKey: string | null;
+    elevenLabsApiKey: string | null;
+    elevenLabsVoiceId: string | null;
+    elevenLabsModelId: string;
   }>
 ): Promise<WhatsAppCallingSettings> {
   await ensureWhatsAppCallingSchema();
   const current = await getCallingSettings(accountId);
+  const existingKeys = await query<{
+    voice_ai_api_key: string | null;
+    elevenlabs_api_key: string | null;
+  }>(
+    `SELECT voice_ai_api_key, elevenlabs_api_key FROM public.whatsapp_calling_settings WHERE account_id = $1 LIMIT 1`,
+    [accountId]
+  ).catch(() => ({ rows: [] }));
+
   const next = {
     routingMode: patch.routingMode ?? current.routingMode,
     noAgentFallback: patch.noAgentFallback ?? current.noAgentFallback,
@@ -188,14 +325,42 @@ export async function updateCallingSettings(
       patch.consentAudioUrl !== undefined ? patch.consentAudioUrl : current.consentAudioUrl,
     autoGrantCallbackPermission:
       patch.autoGrantCallbackPermission ?? current.autoGrantCallbackPermission,
+    callInstructions:
+      patch.callInstructions !== undefined ? patch.callInstructions : current.callInstructions,
+    voiceAiProvider:
+      patch.voiceAiProvider !== undefined ? patch.voiceAiProvider : current.voiceAiProvider,
+    voiceAiModel:
+      patch.voiceAiModel !== undefined ? patch.voiceAiModel : current.voiceAiModel,
+    voiceAiBaseUrl:
+      patch.voiceAiBaseUrl !== undefined ? patch.voiceAiBaseUrl : current.voiceAiBaseUrl,
+    voiceAiApiKey:
+      patch.voiceAiApiKey === null
+        ? null
+        : typeof patch.voiceAiApiKey === 'string' && patch.voiceAiApiKey.trim()
+          ? encrypt(patch.voiceAiApiKey.trim())
+          : (existingKeys.rows[0]?.voice_ai_api_key ?? null),
+    elevenLabsApiKey:
+      patch.elevenLabsApiKey === null
+        ? null
+        : typeof patch.elevenLabsApiKey === 'string' && patch.elevenLabsApiKey.trim()
+          ? encrypt(patch.elevenLabsApiKey.trim())
+          : (existingKeys.rows[0]?.elevenlabs_api_key ?? null),
+    elevenLabsVoiceId:
+      patch.elevenLabsVoiceId !== undefined ? patch.elevenLabsVoiceId : current.elevenLabsVoiceId,
+    elevenLabsModelId:
+      patch.elevenLabsModelId?.trim() || current.elevenLabsModelId || 'eleven_multilingual_v2',
   };
 
   await query(
     `INSERT INTO public.whatsapp_calling_settings (
        account_id, routing_mode, no_agent_fallback, default_ai_agent_id,
        consent_enabled, consent_text, consent_audio_url,
-       auto_grant_callback_permission, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+       auto_grant_callback_permission,
+       call_instructions, voice_ai_provider, voice_ai_model,
+       voice_ai_base_url, voice_ai_api_key,
+       elevenlabs_api_key, elevenlabs_voice_id, elevenlabs_model_id,
+       updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
      ON CONFLICT (account_id) DO UPDATE SET
        routing_mode = EXCLUDED.routing_mode,
        no_agent_fallback = EXCLUDED.no_agent_fallback,
@@ -204,6 +369,14 @@ export async function updateCallingSettings(
        consent_text = EXCLUDED.consent_text,
        consent_audio_url = EXCLUDED.consent_audio_url,
        auto_grant_callback_permission = EXCLUDED.auto_grant_callback_permission,
+       call_instructions = EXCLUDED.call_instructions,
+       voice_ai_provider = EXCLUDED.voice_ai_provider,
+       voice_ai_model = EXCLUDED.voice_ai_model,
+       voice_ai_base_url = EXCLUDED.voice_ai_base_url,
+       voice_ai_api_key = EXCLUDED.voice_ai_api_key,
+       elevenlabs_api_key = EXCLUDED.elevenlabs_api_key,
+       elevenlabs_voice_id = EXCLUDED.elevenlabs_voice_id,
+       elevenlabs_model_id = EXCLUDED.elevenlabs_model_id,
        updated_at = now()`,
     [
       accountId,
@@ -214,6 +387,14 @@ export async function updateCallingSettings(
       next.consentText,
       next.consentAudioUrl,
       next.autoGrantCallbackPermission,
+      next.callInstructions,
+      next.voiceAiProvider,
+      next.voiceAiModel,
+      next.voiceAiBaseUrl,
+      next.voiceAiApiKey,
+      next.elevenLabsApiKey,
+      next.elevenLabsVoiceId,
+      next.elevenLabsModelId,
     ]
   );
 

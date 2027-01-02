@@ -39,6 +39,15 @@ export async function PUT(request: Request) {
           ? (body.noAgentFallback as NoAgentFallback)
           : undefined;
 
+      const voiceAiProvider =
+        body.voiceAiProvider === null
+          ? null
+          : body.voiceAiProvider === 'openai' ||
+              body.voiceAiProvider === 'anthropic' ||
+              body.voiceAiProvider === 'openai_compatible'
+            ? body.voiceAiProvider
+            : undefined;
+
       const settings = await updateCallingSettings(accountId, {
         routingMode,
         noAgentFallback,
@@ -60,6 +69,47 @@ export async function PUT(request: Request) {
         autoGrantCallbackPermission:
           typeof body.autoGrantCallbackPermission === 'boolean'
             ? body.autoGrantCallbackPermission
+            : undefined,
+        callInstructions:
+          body.callInstructions === null
+            ? null
+            : typeof body.callInstructions === 'string'
+              ? body.callInstructions
+              : undefined,
+        voiceAiProvider,
+        voiceAiModel:
+          body.voiceAiModel === null
+            ? null
+            : typeof body.voiceAiModel === 'string'
+              ? body.voiceAiModel.trim() || null
+              : undefined,
+        voiceAiBaseUrl:
+          body.voiceAiBaseUrl === null
+            ? null
+            : typeof body.voiceAiBaseUrl === 'string'
+              ? body.voiceAiBaseUrl.trim() || null
+              : undefined,
+        voiceAiApiKey:
+          body.voiceAiApiKey === null
+            ? null
+            : typeof body.voiceAiApiKey === 'string' && body.voiceAiApiKey.trim()
+              ? body.voiceAiApiKey.trim()
+              : undefined,
+        elevenLabsApiKey:
+          body.elevenLabsApiKey === null
+            ? null
+            : typeof body.elevenLabsApiKey === 'string' && body.elevenLabsApiKey.trim()
+              ? body.elevenLabsApiKey.trim()
+              : undefined,
+        elevenLabsVoiceId:
+          body.elevenLabsVoiceId === null
+            ? null
+            : typeof body.elevenLabsVoiceId === 'string'
+              ? body.elevenLabsVoiceId.trim() || null
+              : undefined,
+        elevenLabsModelId:
+          typeof body.elevenLabsModelId === 'string'
+            ? body.elevenLabsModelId.trim() || undefined
             : undefined,
       });
       return NextResponse.json({ settings });

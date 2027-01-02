@@ -15,6 +15,10 @@ import { streamReply } from '@/lib/ai/stream';
 import { AiError } from '@/lib/ai/types';
 import { phonePrompt } from '@/lib/voice/phone-prompt';
 import {
+  getCallInstructions,
+  getDecryptedVoiceAiConfig,
+} from '@/lib/voice/whatsapp-calling';
+import {
   answerStream,
   readCallerLanguage,
   readFacts,
@@ -124,6 +128,29 @@ async function answer(
         : null,
     ]);
     let config = useLocal ? localTestConfig(saved) : saved;
+    let dedicatedCallInstructions: string | null = null;
+    if (!useLocal) {
+      const [voiceAi, callInstr] = await Promise.all([
+        getDecryptedVoiceAiConfig(accountId),
+        getCallInstructions(accountId),
+      ]);
+      dedicatedCallInstructions = callInstr;
+      if (voiceAi) {
+        config = {
+          provider: voiceAi.provider,
+          model: voiceAi.model,
+          baseUrl: voiceAi.baseUrl,
+          apiKey: voiceAi.apiKey,
+          systemPrompt: voiceAi.callInstructions ?? saved?.systemPrompt ?? null,
+          isActive: true,
+          autoReplyEnabled: true,
+          replyMode: 'live',
+          autoReplyMaxPerConversation: 3,
+          handoffAgentId: null,
+          embeddingsApiKey: saved?.embeddingsApiKey ?? null,
+        };
+      }
+    }
     if (!config && !useLocal) {
       // Automatically fall back to an active key in the Multi-Key Pool if Setup's single key isn't saved.
       const poolKeys = await resolveAiPoolKeysForTask(accountId, 'replies');
@@ -134,7 +161,7 @@ async function answer(
           model: pk.model,
           baseUrl: pk.baseUrl,
           apiKey: pk.apiKey,
-          systemPrompt: null,
+          systemPrompt: dedicatedCallInstructions ?? null,
           isActive: true,
           autoReplyEnabled: true,
           replyMode: 'live',
@@ -154,11 +181,15 @@ async function answer(
         { status: 400 }
       );
     }
+    const baseFacts = readFacts(body);
+    const mergedFacts = dedicatedCallInstructions
+      ? `CALL INSTRUCTIONS:\n${dedicatedCallInstructions}\n\n${baseFacts}`.trim()
+      : baseFacts;
     const knowledge =
       localKnowledge ?? (await retrieveKnowledge(accountId, config, question));
     return answerStream({
       config,
-      facts: readFacts(body),
+      facts: mergedFacts,
       callerLanguage: readCallerLanguage(body),
       knowledge,
       messages,
