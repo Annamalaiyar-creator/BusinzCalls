@@ -44,9 +44,11 @@ export async function resolveGeminiKey(accountId: string): Promise<string | null
     }
   }
 
-  const pool = await resolveAiPoolKeysForTask(accountId).catch(() => []);
-  for (const pk of pool) {
-    if (isGeminiKey(pk.baseUrl, pk.apiKey.trim())) return pk.apiKey.trim();
+  for (const task of [undefined, 'replies', 'routing', 'outreach'] as const) {
+    const pool = await resolveAiPoolKeysForTask(accountId, task).catch(() => []);
+    for (const pk of pool) {
+      if (isGeminiKey(pk.baseUrl, pk.apiKey.trim())) return pk.apiKey.trim();
+    }
   }
   const envKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   return envKey || null;
