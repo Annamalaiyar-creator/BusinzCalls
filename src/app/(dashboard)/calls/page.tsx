@@ -16,11 +16,31 @@ import {
   AlertCircle,
   Volume2,
   FileText,
+  Sparkles,
+  Copy,
+  Save,
+  Mic,
+  ChevronDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { cn } from '@/lib/utils';
 
 type RoutingMode = 'human' | 'ai' | 'hybrid';
 type FallbackMode = 'ai' | 'queue' | 'voicemail' | 'callback';
+type Tab = 'history' | 'voice' | 'settings' | 'api';
 
 interface CallingSettings {
   routingMode: RoutingMode;
@@ -82,17 +102,39 @@ const DEFAULT_SETTINGS: CallingSettings = {
   elevenLabsModelId: 'eleven_multilingual_v2',
 };
 
+const SELECT_CLS =
+  'border-input bg-background text-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full appearance-none rounded-md border pl-3 pr-9 text-sm outline-none focus-visible:ring-2';
+
+function SelectField({
+  id,
+  value,
+  onChange,
+  className,
+  children,
+}: {
+  id?: string;
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={cn('relative w-full', className)}>
+      <select
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={SELECT_CLS}
+      >
+        {children}
+      </select>
+      <ChevronDown className="text-muted-foreground pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2" />
+    </div>
+  );
+}
+
 export default function CallsPage() {
-  const [tab, setTab] = useState<'history' | 'voice' | 'settings' | 'api'>('history');
-  const [voiceAiKeyInput, setVoiceAiKeyInput] = useState('');
-  const [elevenKeyInput, setElevenKeyInput] = useState('');
-  const [elevenVoices, setElevenVoices] = useState<ElevenVoice[]>([]);
-  const [loadingVoices, setLoadingVoices] = useState(false);
-  const [cloneName, setCloneName] = useState('');
-  const [cloneFile, setCloneFile] = useState<File | null>(null);
-  const [cloning, setCloning] = useState(false);
-  const [previewText, setPreviewText] = useState('Hello! Vanakkam, epdi irukinga? How can I help you today?');
-  const [previewing, setPreviewing] = useState(false);
+  const [tab, setTab] = useState<Tab>('voice');
   const [calls, setCalls] = useState<CallRow[]>([]);
   const [settings, setSettings] = useState<CallingSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -102,6 +144,18 @@ export default function CallsPage() {
   const [dialNumber, setDialNumber] = useState('');
   const [dialNote, setDialNote] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [voiceAiKeyInput, setVoiceAiKeyInput] = useState('');
+  const [elevenKeyInput, setElevenKeyInput] = useState('');
+  const [elevenVoices, setElevenVoices] = useState<ElevenVoice[]>([]);
+  const [loadingVoices, setLoadingVoices] = useState(false);
+  const [cloneName, setCloneName] = useState('');
+  const [cloneFile, setCloneFile] = useState<File | null>(null);
+  const [cloning, setCloning] = useState(false);
+  const [previewText, setPreviewText] = useState(
+    'Hello! Vanakkam, epdi irukinga? How can I help you today?'
+  );
+  const [previewing, setPreviewing] = useState(false);
 
   async function loadAll() {
     setLoading(true);
@@ -120,7 +174,9 @@ export default function CallsPage() {
         if (sJson.settings) setSettings(sJson.settings);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load calling data');
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to load calling data'
+      );
     } finally {
       setLoading(false);
     }
@@ -141,8 +197,12 @@ export default function CallsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json()) as { settings?: CallingSettings; error?: string };
-      if (!res.ok) throw new Error(json.error || 'Could not save calling settings.');
+      const json = (await res.json()) as {
+        settings?: CallingSettings;
+        error?: string;
+      };
+      if (!res.ok)
+        throw new Error(json.error || 'Could not save calling settings.');
       if (json.settings) setSettings(json.settings);
       setVoiceAiKeyInput('');
       setElevenKeyInput('');
@@ -157,13 +217,21 @@ export default function CallsPage() {
   async function loadElevenVoices() {
     setLoadingVoices(true);
     try {
-      const res = await fetch('/api/voice/elevenlabs/voices', { cache: 'no-store' });
-      const json = (await res.json()) as { voices?: ElevenVoice[]; error?: string };
-      if (!res.ok) throw new Error(json.error || 'Could not load ElevenLabs voices.');
+      const res = await fetch('/api/voice/elevenlabs/voices', {
+        cache: 'no-store',
+      });
+      const json = (await res.json()) as {
+        voices?: ElevenVoice[];
+        error?: string;
+      };
+      if (!res.ok)
+        throw new Error(json.error || 'Could not load ElevenLabs voices.');
       setElevenVoices(json.voices ?? []);
-      toast.success(`Loaded ${json.voices?.length ?? 0} ElevenLabs voices.`);
+      toast.success(`Loaded ${json.voices?.length ?? 0} voices.`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load voices.');
+      toast.error(
+        err instanceof Error ? err.message : 'Failed to load voices.'
+      );
     } finally {
       setLoadingVoices(false);
     }
@@ -179,13 +247,26 @@ export default function CallsPage() {
       const fd = new FormData();
       fd.append('name', cloneName.trim());
       fd.append('sample', cloneFile);
-      const res = await fetch('/api/voice/elevenlabs/clone', { method: 'POST', body: fd });
-      const json = (await res.json()) as { voiceId?: string; name?: string; error?: string };
-      if (!res.ok || !json.voiceId) throw new Error(json.error || 'Voice cloning failed.');
-      setSettings((prev) => ({ ...prev, elevenLabsVoiceId: json.voiceId ?? null }));
+      const res = await fetch('/api/voice/elevenlabs/clone', {
+        method: 'POST',
+        body: fd,
+      });
+      const json = (await res.json()) as {
+        voiceId?: string;
+        name?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.voiceId)
+        throw new Error(json.error || 'Voice cloning failed.');
+      setSettings((prev) => ({
+        ...prev,
+        elevenLabsVoiceId: json.voiceId ?? null,
+      }));
       setCloneName('');
       setCloneFile(null);
-      toast.success(`Cloned voice "${json.name}" instantly! Click Save to keep it selected.`);
+      toast.success(
+        `Cloned voice "${json.name}" instantly! Click Save to keep it selected.`
+      );
       void loadElevenVoices();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Clone failed.');
@@ -224,7 +305,9 @@ export default function CallsPage() {
 
   async function placeCall() {
     if (!dialNumber.trim()) {
-      toast.error('Enter a phone number with country code (e.g. +919876543210).');
+      toast.error(
+        'Enter a phone number with country code (e.g. +919876543210).'
+      );
       return;
     }
     setCalling(true);
@@ -255,7 +338,10 @@ export default function CallsPage() {
     }
   }
 
-  async function runCallAction(callId: string, action: 'accept' | 'reject' | 'terminate' | 'transfer') {
+  async function runCallAction(
+    callId: string,
+    action: 'accept' | 'reject' | 'terminate' | 'transfer'
+  ) {
     try {
       const res = await fetch(`/api/voice/calls/${callId}/action`, {
         method: 'POST',
@@ -263,7 +349,8 @@ export default function CallsPage() {
         body: JSON.stringify({ action }),
       });
       const json = (await res.json()) as { call?: CallRow; error?: string };
-      if (!res.ok) throw new Error(json.error || `Failed to ${action} call.`);
+      if (!res.ok)
+        throw new Error(json.error || `Failed to ${action} call.`);
       toast.success(`Call ${action}ed.`);
       if (json.call) {
         setCalls((prev) => prev.map((c) => (c.id === callId ? json.call! : c)));
@@ -274,532 +361,823 @@ export default function CallsPage() {
     }
   }
 
+  function copyText(value: string, label: string) {
+    void navigator.clipboard.writeText(value);
+    toast.success(`${label} copied.`);
+  }
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6">
+      {/* Header — matches AI Agents & Reports layout 1:1 */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          <h1 className="text-foreground text-2xl font-semibold tracking-tight">
             WhatsApp Call Center
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Inbound &amp; outbound WhatsApp Cloud Calling, Hybrid AI routing, recordings, and REST API.
+          <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
+            Inbound &amp; outbound WhatsApp Cloud Calling, Hybrid AI routing,
+            voice cloning, and REST API.
           </p>
         </div>
-        <button
-          onClick={() => void loadAll()}
-          className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-2 border-b border-border">
-        {[
-          { id: 'history', label: 'Call Log', icon: Phone },
-          { id: 'voice', label: 'Voice & AI Cloning', icon: Volume2 },
-          { id: 'settings', label: 'Routing & Consent', icon: ShieldCheck },
-          { id: 'api', label: 'API & Playground', icon: Code2 },
-        ].map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => setTab(item.id as 'history' | 'voice' | 'settings' | 'api')}
-              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-                active
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              {item.label}
-            </button>
-          );
-        })}
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="bg-primary/10 text-primary inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium">
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>
+              Mode:{' '}
+              {settings.routingMode === 'hybrid'
+                ? 'Hybrid AI'
+                : settings.routingMode === 'ai'
+                  ? 'AI Agent'
+                  : 'Human'}
+            </span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void loadAll()}
+            disabled={loading}
+          >
+            <RefreshCw
+              className={cn('mr-1.5 h-3.5 w-3.5', loading && 'animate-spin')}
+            />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
           <AlertCircle className="h-4 w-4 shrink-0" />
           {errorMsg}
         </div>
       )}
 
-      {tab === 'history' && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-4 lg:col-span-2">
-            {/* Quick Outbound Dialer */}
-            <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
-              <h2 className="text-sm font-semibold text-foreground">Place Outbound WhatsApp Call</h2>
-              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                <input
-                  value={dialNumber}
-                  onChange={(e) => setDialNumber(e.target.value)}
-                  placeholder="+919876543210"
-                  className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-                <input
-                  value={dialNote}
-                  onChange={(e) => setDialNote(e.target.value)}
-                  placeholder="Purpose / AI instructions (optional)"
-                  className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-                <button
-                  onClick={() => void placeCall()}
-                  disabled={calling}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                >
-                  {calling ? <Loader2 className="h-4 w-4 animate-spin" /> : <PhoneOutgoing className="h-4 w-4" />}
-                  Call
-                </button>
-              </div>
-            </div>
+      {/* Pill Tabs — matches AI Agents 1:1 */}
+      <Tabs
+        value={tab}
+        onValueChange={(v) => setTab(v as Tab)}
+        className="mt-2 space-y-6"
+      >
+        <div className="[scrollbar-width:none] overflow-x-auto">
+          <TabsList className="bg-muted/60 border-border inline-flex h-auto gap-1 rounded-xl border p-1">
+            <TabsTrigger
+              value="history"
+              className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
+            >
+              <Phone className="mr-1.5 h-3.5 w-3.5" />
+              Call Log
+            </TabsTrigger>
+            <TabsTrigger
+              value="voice"
+              className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
+            >
+              <Mic className="mr-1.5 h-3.5 w-3.5" />
+              Voice &amp; AI Cloning
+            </TabsTrigger>
+            <TabsTrigger
+              value="settings"
+              className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
+            >
+              <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
+              Routing &amp; Consent
+            </TabsTrigger>
+            <TabsTrigger
+              value="api"
+              className="data-active:bg-background data-active:text-foreground data-active:shadow-xs rounded-lg px-3.5 py-1.5 text-sm font-medium"
+            >
+              <Code2 className="mr-1.5 h-3.5 w-3.5" />
+              API &amp; Playground
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-            {/* Call List */}
-            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-              <div className="border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
-                Recent Calls ({calls.length})
-              </div>
-              {loading ? (
-                <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading calls...
-                </div>
-              ) : calls.length === 0 ? (
-                <div className="px-4 py-12 text-center text-sm text-muted-foreground">
-                  No WhatsApp calls logged yet. Inbound calls and outbound calls will appear here automatically.
-                </div>
-              ) : (
-                <div className="divide-y divide-border">
-                  {calls.map((call) => (
-                    <button
-                      key={call.id}
-                      onClick={() => setSelectedCall(call)}
-                      className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted/50 ${
-                        selectedCall?.id === call.id ? 'bg-primary-soft/50' : ''
-                      }`}
+        {/* ==================== CALL LOG ==================== */}
+        <TabsContent value="history" className="mt-0 space-y-6">
+          <div className="grid gap-6 lg:grid-cols-3">
+            <div className="space-y-4 lg:col-span-2">
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">
+                    Place Outbound WhatsApp Call
+                  </CardTitle>
+                  <CardDescription>
+                    Dial a contact directly using your connected WhatsApp Cloud
+                    API number.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      value={dialNumber}
+                      onChange={(e) => setDialNumber(e.target.value)}
+                      placeholder="+919876543210"
+                      className="flex-1"
+                    />
+                    <Input
+                      value={dialNote}
+                      onChange={(e) => setDialNote(e.target.value)}
+                      placeholder="Purpose / AI instructions (optional)"
+                      className="flex-1"
+                    />
+                    <Button
+                      onClick={() => void placeCall()}
+                      disabled={calling}
                     >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted">
-                          {call.direction === 'inbound' ? (
-                            <PhoneIncoming className="h-4 w-4 text-emerald-600" />
-                          ) : (
-                            <PhoneOutgoing className="h-4 w-4 text-primary" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 truncate text-sm font-medium text-foreground">
-                            <span>{call.contactName || call.toNumber}</span>
-                            {call.isVip && (
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                VIP
-                              </span>
+                      {calling ? (
+                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                      ) : (
+                        <PhoneOutgoing className="mr-1.5 h-4 w-4" />
+                      )}
+                      Call
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card className="overflow-hidden">
+                <CardHeader className="border-b border-border pb-3">
+                  <CardTitle className="text-base">
+                    Recent Calls ({calls.length})
+                  </CardTitle>
+                </CardHeader>
+                {loading ? (
+                  <div className="text-muted-foreground flex items-center justify-center py-12 text-sm">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Loading calls...
+                  </div>
+                ) : calls.length === 0 ? (
+                  <div className="text-muted-foreground px-6 py-12 text-center text-sm">
+                    No WhatsApp calls logged yet. Inbound and outbound calls
+                    will appear here automatically.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border">
+                    {calls.map((call) => (
+                      <button
+                        key={call.id}
+                        type="button"
+                        onClick={() => setSelectedCall(call)}
+                        className={cn(
+                          'hover:bg-muted/50 flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors',
+                          selectedCall?.id === call.id && 'bg-primary/5'
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="bg-muted flex h-9 w-9 shrink-0 items-center justify-center rounded-full">
+                            {call.direction === 'inbound' ? (
+                              <PhoneIncoming className="h-4 w-4 text-emerald-600" />
+                            ) : (
+                              <PhoneOutgoing className="text-primary h-4 w-4" />
                             )}
                           </div>
-                          <div className="truncate text-xs text-muted-foreground">
-                            {call.channel.toUpperCase()} · {call.handledBy.toUpperCase()} · {call.status || 'unknown'}
+                          <div className="min-w-0">
+                            <div className="text-foreground flex items-center gap-2 truncate text-sm font-medium">
+                              <span>{call.contactName || call.toNumber}</span>
+                              {call.isVip && (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                                  VIP
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-muted-foreground truncate text-xs">
+                              {call.channel.toUpperCase()} ·{' '}
+                              {call.handledBy.toUpperCase()} ·{' '}
+                              {call.status || 'unknown'}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="shrink-0 text-right text-xs text-muted-foreground">
-                        <div>{call.durationSeconds ? `${call.durationSeconds}s` : '-'}</div>
-                        <div>{new Date(call.createdAt).toLocaleString()}</div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Detail Panel */}
-          <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
-            <h2 className="text-sm font-semibold text-foreground">Call Details</h2>
-            {!selectedCall ? (
-              <p className="mt-4 text-sm text-muted-foreground">
-                Select a call to view recording, Whisper transcript, AI summary, and live call actions.
-              </p>
-            ) : (
-              <div className="mt-4 space-y-4 text-sm">
-                <div>
-                  <div className="font-medium text-foreground">
-                    {selectedCall.contactName || selectedCall.toNumber}
-                  </div>
-                  <div className="text-xs text-muted-foreground">{selectedCall.toNumber}</div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={() => void runCallAction(selectedCall.id, 'accept')}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
-                  >
-                    Accept
-                  </button>
-                  <button
-                    onClick={() => void runCallAction(selectedCall.id, 'transfer')}
-                    className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-                  >
-                    Transfer
-                  </button>
-                  <button
-                    onClick={() => void runCallAction(selectedCall.id, 'terminate')}
-                    className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
-                  >
-                    <PhoneOff className="h-3.5 w-3.5" /> End
-                  </button>
-                </div>
-                {selectedCall.recordingUrl && (
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                      <Volume2 className="h-3.5 w-3.5" /> Recording
-                    </div>
-                    <audio controls src={selectedCall.recordingUrl} className="w-full" />
+                        <div className="text-muted-foreground shrink-0 text-right text-xs">
+                          <div>
+                            {call.durationSeconds
+                              ? `${call.durationSeconds}s`
+                              : '-'}
+                          </div>
+                          <div>{new Date(call.createdAt).toLocaleString()}</div>
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 )}
-                <div className="space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                    <FileText className="h-3.5 w-3.5" /> AI Summary
+              </Card>
+            </div>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Call Details</CardTitle>
+                <CardDescription>
+                  Recording playback, AI summary, transcript &amp; actions.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {!selectedCall ? (
+                  <p className="text-muted-foreground text-sm">
+                    Select a call from the list to inspect details and live call
+                    controls.
+                  </p>
+                ) : (
+                  <div className="space-y-4 text-sm">
+                    <div>
+                      <div className="text-foreground font-medium">
+                        {selectedCall.contactName || selectedCall.toNumber}
+                      </div>
+                      <div className="text-muted-foreground text-xs">
+                        {selectedCall.toNumber}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        className="bg-emerald-600 text-white hover:bg-emerald-700"
+                        onClick={() =>
+                          void runCallAction(selectedCall.id, 'accept')
+                        }
+                      >
+                        Accept
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void runCallAction(selectedCall.id, 'transfer')
+                        }
+                      >
+                        Transfer
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() =>
+                          void runCallAction(selectedCall.id, 'terminate')
+                        }
+                      >
+                        <PhoneOff className="mr-1 h-3.5 w-3.5" />
+                        End
+                      </Button>
+                    </div>
+                    {selectedCall.recordingUrl && (
+                      <div className="space-y-1.5">
+                        <div className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
+                          <Volume2 className="h-3.5 w-3.5" /> Recording
+                        </div>
+                        <audio
+                          controls
+                          src={selectedCall.recordingUrl}
+                          className="w-full"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <div className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
+                        <FileText className="h-3.5 w-3.5" /> AI Summary
+                      </div>
+                      <p className="bg-muted text-foreground rounded-lg p-3 text-xs">
+                        {selectedCall.summary || 'No summary generated yet.'}
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="text-muted-foreground text-xs font-medium">
+                        Transcript
+                      </div>
+                      <p className="bg-muted text-foreground max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg p-3 text-xs">
+                        {selectedCall.transcript ||
+                          'No transcript available yet.'}
+                      </p>
+                    </div>
                   </div>
-                  <p className="rounded-lg bg-muted p-2.5 text-xs text-foreground">
-                    {selectedCall.summary || 'No summary generated yet.'}
-                  </p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* ==================== VOICE & AI CLONING ==================== */}
+        <TabsContent value="voice" className="mt-0 space-y-6">
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Left column: Dedicated Voice AI Key + Call Instructions */}
+            <div className="space-y-6">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Dedicated Voice AI Key
+                  </CardTitle>
+                  <CardDescription>
+                    Separate from chat Setup. Leave blank to reuse AI Agents →
+                    Setup automatically.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="voice-provider">Provider</Label>
+                    <SelectField
+                      id="voice-provider"
+                      value={settings.voiceAiProvider ?? ''}
+                      onChange={(val) =>
+                        setSettings({
+                          ...settings,
+                          voiceAiProvider: (val ||
+                            null) as CallingSettings['voiceAiProvider'],
+                        })
+                      }
+                    >
+                      <option value="">Use default Setup key</option>
+                      <option value="openai_compatible">
+                        Groq / Gemini / Compatible
+                      </option>
+                      <option value="openai">OpenAI</option>
+                      <option value="anthropic">Anthropic Claude</option>
+                    </SelectField>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="voice-model">Model</Label>
+                    <Input
+                      id="voice-model"
+                      value={settings.voiceAiModel ?? ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          voiceAiModel: e.target.value,
+                        })
+                      }
+                      placeholder="openai/gpt-oss-20b"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="voice-base-url">Base URL</Label>
+                    <Input
+                      id="voice-base-url"
+                      value={settings.voiceAiBaseUrl ?? ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          voiceAiBaseUrl: e.target.value,
+                        })
+                      }
+                      placeholder="https://api.groq.com/openai/v1"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="voice-api-key">
+                      API Key{' '}
+                      {settings.hasVoiceAiApiKey ? (
+                        <span className="text-emerald-600">(Saved)</span>
+                      ) : null}
+                    </Label>
+                    <Input
+                      id="voice-api-key"
+                      type="password"
+                      value={voiceAiKeyInput}
+                      onChange={(e) => setVoiceAiKeyInput(e.target.value)}
+                      placeholder={
+                        settings.hasVoiceAiApiKey
+                          ? '••••••••••••••••'
+                          : 'gsk_... / AIza... / sk-...'
+                      }
+                    />
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Call Instructions</CardTitle>
+                  <CardDescription>
+                    Rules the AI follows during Voice Test and live WhatsApp
+                    calls (greeting, tone, pricing rules, escalation).
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Textarea
+                    value={settings.callInstructions ?? ''}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        callInstructions: e.target.value,
+                      })
+                    }
+                    rows={6}
+                    placeholder="Example: Greet warmly as VRM Structures. Keep answers short (1–2 sentences). Always use English numbers (1, 2, 3) and casual Tanglish if caller speaks Tamil..."
+                  />
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Right column: ElevenLabs 50-100+ Voices & Instant Voice Cloning */}
+            <div className="space-y-6">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Voices Library (ElevenLabs)
+                  </CardTitle>
+                  <CardDescription>
+                    Connect your ElevenLabs API key for 50–100+ realistic
+                    multilingual voices (English, Hindi, Tamil, and more).
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="eleven-key">
+                        API Key{' '}
+                        {settings.hasElevenLabsApiKey ? (
+                          <span className="text-emerald-600">(Saved)</span>
+                        ) : null}
+                      </Label>
+                      <Input
+                        id="eleven-key"
+                        type="password"
+                        value={elevenKeyInput}
+                        onChange={(e) => setElevenKeyInput(e.target.value)}
+                        placeholder={
+                          settings.hasElevenLabsApiKey
+                            ? '••••••••••••••••'
+                            : 'sk_...'
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="eleven-model">Voice Model</Label>
+                      <SelectField
+                        id="eleven-model"
+                        value={settings.elevenLabsModelId}
+                        onChange={(val) =>
+                          setSettings({
+                            ...settings,
+                            elevenLabsModelId: val,
+                          })
+                        }
+                      >
+                        <option value="eleven_multilingual_v2">
+                          Multilingual v2 (EN, HI, TA+)
+                        </option>
+                        <option value="eleven_flash_v2_5">
+                          Flash v2.5 (Ultra-fast)
+                        </option>
+                        <option value="eleven_turbo_v2_5">
+                          Turbo v2.5 (Balanced)
+                        </option>
+                      </SelectField>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void loadElevenVoices()}
+                      disabled={loadingVoices}
+                    >
+                      {loadingVoices && (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Load All Voices ({elevenVoices.length})
+                    </Button>
+                    <SelectField
+                      value={settings.elevenLabsVoiceId ?? ''}
+                      onChange={(val) =>
+                        setSettings({
+                          ...settings,
+                          elevenLabsVoiceId: val || null,
+                        })
+                      }
+                      className="min-w-[200px] flex-1"
+                    >
+                      <option value="">Select a voice...</option>
+                      {elevenVoices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} ({v.category})
+                        </option>
+                      ))}
+                    </SelectField>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <Input
+                      value={previewText}
+                      onChange={(e) => setPreviewText(e.target.value)}
+                      placeholder="Type sample text to preview voice..."
+                      className="flex-1"
+                    />
+                    <Button
+                      size="sm"
+                      onClick={() => void previewVoice()}
+                      disabled={previewing}
+                    >
+                      {previewing ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Volume2 className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      Preview
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Instant Voice Cloning
+                  </CardTitle>
+                  <CardDescription>
+                    Upload a clear 10–30s recording (MP3, WAV, M4A, or OGG, max
+                    16 MB). Only clone voices with explicit consent.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="clone-name">New Voice Name</Label>
+                    <Input
+                      id="clone-name"
+                      value={cloneName}
+                      onChange={(e) => setCloneName(e.target.value)}
+                      placeholder="e.g. VRM Sales Voice"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <Input
+                      type="file"
+                      accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/ogg"
+                      onChange={(e) =>
+                        setCloneFile(e.target.files?.[0] ?? null)
+                      }
+                      className="flex-1"
+                    />
+                    <Button
+                      className="bg-emerald-600 text-white hover:bg-emerald-700"
+                      onClick={() => void cloneVoice()}
+                      disabled={cloning}
+                    >
+                      {cloning ? (
+                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Mic className="mr-1.5 h-4 w-4" />
+                      )}
+                      Clone Instantly
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <Button onClick={() => void saveSettings()} disabled={saving}>
+              {saving ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="mr-1.5 h-4 w-4" />
+              )}
+              Save Voice &amp; AI Settings
+            </Button>
+          </div>
+        </TabsContent>
+
+        {/* ==================== ROUTING & CONSENT ==================== */}
+        <TabsContent value="settings" className="mt-0 space-y-6">
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Call Routing Mode</CardTitle>
+                <CardDescription>
+                  Choose who answers incoming WhatsApp calls first.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {[
+                    {
+                      id: 'human',
+                      label: 'Human',
+                      desc: 'Ring online agents',
+                      icon: Users,
+                    },
+                    {
+                      id: 'ai',
+                      label: 'AI Agent',
+                      desc: 'Autonomous AI',
+                      icon: Bot,
+                    },
+                    {
+                      id: 'hybrid',
+                      label: 'Hybrid',
+                      desc: 'AI first → transfer',
+                      icon: CheckCircle2,
+                    },
+                  ].map((mode) => {
+                    const Icon = mode.icon;
+                    const active = settings.routingMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() =>
+                          setSettings({
+                            ...settings,
+                            routingMode: mode.id as RoutingMode,
+                          })
+                        }
+                        className={cn(
+                          'rounded-xl border p-3.5 text-left transition',
+                          active
+                            ? 'border-primary bg-primary/5 ring-primary/20 ring-1'
+                            : 'border-border hover:bg-muted/40'
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            'h-4 w-4',
+                            active ? 'text-primary' : 'text-muted-foreground'
+                          )}
+                        />
+                        <div className="text-foreground mt-2 text-sm font-semibold">
+                          {mode.label}
+                        </div>
+                        <div className="text-muted-foreground text-xs">
+                          {mode.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="space-y-1">
-                  <div className="text-xs font-medium text-muted-foreground">Transcript</div>
-                  <p className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted p-2.5 text-xs text-foreground">
-                    {selectedCall.transcript || 'No transcript available yet.'}
-                  </p>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
-      {tab === 'voice' && (
-        <div className="max-w-3xl space-y-6">
-          {/* Dedicated Voice AI API Key */}
-          <div className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm">
-            <div>
-              <h2 className="text-base font-semibold text-foreground">
-                Dedicated Voice AI Key (separate from chat Setup)
-              </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Use a dedicated fast model/key just for Voice Test and phone calls. Leave blank to reuse AI Agents → Setup.
-              </p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="text-xs font-medium text-foreground">Provider</label>
-                <select
-                  value={settings.voiceAiProvider ?? ''}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      voiceAiProvider: (e.target.value || null) as CallingSettings['voiceAiProvider'],
-                    })
-                  }
-                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                >
-                  <option value="">Use default Setup key</option>
-                  <option value="openai_compatible">Groq / Gemini / OpenAI-Compatible</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic Claude</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-foreground">Model</label>
-                <input
-                  value={settings.voiceAiModel ?? ''}
-                  onChange={(e) => setSettings({ ...settings, voiceAiModel: e.target.value })}
-                  placeholder="e.g. openai/gpt-oss-20b or gemini-4-hydrogen"
-                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-foreground">Base URL (for Compatible)</label>
-                <input
-                  value={settings.voiceAiBaseUrl ?? ''}
-                  onChange={(e) => setSettings({ ...settings, voiceAiBaseUrl: e.target.value })}
-                  placeholder="https://api.groq.com/openai/v1"
-                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-foreground">
-                  API Key {settings.hasVoiceAiApiKey ? '(Saved — enter to replace)' : ''}
-                </label>
-                <input
-                  type="password"
-                  value={voiceAiKeyInput}
-                  onChange={(e) => setVoiceAiKeyInput(e.target.value)}
-                  placeholder={settings.hasVoiceAiApiKey ? '••••••••••••••••' : 'gsk_... / AIza... / sk-...'}
-                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Call Instructions */}
-          <div className="space-y-3 rounded-xl border border-border bg-card p-6 shadow-sm">
-            <div>
-              <h2 className="text-base font-semibold text-foreground">Call Instructions</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Specific rules the AI follows during Voice Test and live WhatsApp calls (greeting style, pricing rules, escalation, Tanglish/English tone).
-              </p>
-            </div>
-            <textarea
-              value={settings.callInstructions ?? ''}
-              onChange={(e) => setSettings({ ...settings, callInstructions: e.target.value })}
-              rows={5}
-              placeholder="Example: Greet warmly as VRM Structures. Keep answers short (1-2 sentences). Always use English numbers (1, 2, 3) and casual Tanglish if caller speaks Tamil..."
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-            />
-          </div>
-
-          {/* ElevenLabs 50-100+ Voices & Instant Voice Cloning */}
-          <div className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm">
-            <div>
-              <h2 className="text-base font-semibold text-foreground">
-                ElevenLabs Voices (50–100+) &amp; Instant Voice Cloning
-              </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Connect your ElevenLabs API key to unlock 100+ lifelike multilingual voices and instant voice cloning from a 10–30 second audio sample.
-              </p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="text-xs font-medium text-foreground">
-                  ElevenLabs API Key {settings.hasElevenLabsApiKey ? '(Saved)' : ''}
-                </label>
-                <input
-                  type="password"
-                  value={elevenKeyInput}
-                  onChange={(e) => setElevenKeyInput(e.target.value)}
-                  placeholder={settings.hasElevenLabsApiKey ? '••••••••••••••••' : 'sk_...'}
-                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-foreground">Voice Model</label>
-                <select
-                  value={settings.elevenLabsModelId}
-                  onChange={(e) => setSettings({ ...settings, elevenLabsModelId: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                >
-                  <option value="eleven_multilingual_v2">Multilingual v2 (English, Hindi, Tamil+)</option>
-                  <option value="eleven_flash_v2_5">Flash v2.5 (Ultra-fast, lowest latency)</option>
-                  <option value="eleven_turbo_v2_5">Turbo v2.5 (Balanced speed &amp; quality)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => void loadElevenVoices()}
-                disabled={loadingVoices}
-                className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted disabled:opacity-50"
-              >
-                {loadingVoices && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Load All Voices ({elevenVoices.length})
-              </button>
-              <select
-                value={settings.elevenLabsVoiceId ?? ''}
-                onChange={(e) => setSettings({ ...settings, elevenLabsVoiceId: e.target.value || null })}
-                className="min-w-[220px] flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              >
-                <option value="">Select an ElevenLabs voice...</option>
-                {elevenVoices.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} ({v.category})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex gap-2">
-              <input
-                value={previewText}
-                onChange={(e) => setPreviewText(e.target.value)}
-                className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs"
-                placeholder="Type sample text to preview voice..."
-              />
-              <button
-                onClick={() => void previewVoice()}
-                disabled={previewing}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Volume2 className="h-3.5 w-3.5" />}
-                Preview
-              </button>
-            </div>
-
-            <div className="space-y-2 border-t border-border pt-4">
-              <div className="text-sm font-semibold text-foreground">Instant Voice Cloning</div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  value={cloneName}
-                  onChange={(e) => setCloneName(e.target.value)}
-                  placeholder="New voice name (e.g. VRM Sales Voice)"
-                  className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
-                />
-                <input
-                  type="file"
-                  accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/ogg"
-                  onChange={(e) => setCloneFile(e.target.files?.[0] ?? null)}
-                  className="text-xs file:mr-2 file:rounded-md file:border file:border-border file:bg-muted file:px-3 file:py-1.5"
-                />
-                <button
-                  onClick={() => void cloneVoice()}
-                  disabled={cloning}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-                >
-                  {cloning && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Clone Instantly
-                </button>
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                Upload a clean 10–30 second recording (MP3, WAV, M4A, or OGG, max 16 MB). Only clone voices you have explicit consent to use.
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={() => void saveSettings()}
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            Save Voice &amp; AI Settings
-          </button>
-        </div>
-      )}
-
-      {tab === 'settings' && (
-        <div className="max-w-2xl space-y-6 rounded-xl border border-border bg-card p-6 shadow-sm">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">Call Routing Mode</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Choose who answers incoming WhatsApp calls first.
-            </p>
-            <div className="mt-3 grid gap-3 sm:grid-cols-3">
-              {[
-                { id: 'human', label: 'Human', desc: 'Ring online agents', icon: Users },
-                { id: 'ai', label: 'AI Agent', desc: 'Fully autonomous AI', icon: Bot },
-                { id: 'hybrid', label: 'Hybrid', desc: 'AI first, transfer to human', icon: CheckCircle2 },
-              ].map((mode) => {
-                const Icon = mode.icon;
-                const active = settings.routingMode === mode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    onClick={() => setSettings({ ...settings, routingMode: mode.id as RoutingMode })}
-                    className={`rounded-xl border p-3 text-left transition ${
-                      active ? 'border-primary bg-primary-soft/40' : 'border-border hover:bg-muted/40'
-                    }`}
+                <div className="space-y-1.5">
+                  <Label htmlFor="fallback">No-Agent Fallback</Label>
+                  <SelectField
+                    id="fallback"
+                    value={settings.noAgentFallback}
+                    onChange={(val) =>
+                      setSettings({
+                        ...settings,
+                        noAgentFallback: val as FallbackMode,
+                      })
+                    }
                   >
-                    <Icon className={`h-4 w-4 ${active ? 'text-primary' : 'text-muted-foreground'}`} />
-                    <div className="mt-2 text-sm font-semibold text-foreground">{mode.label}</div>
-                    <div className="text-xs text-muted-foreground">{mode.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
+                    <option value="ai">AI Agent</option>
+                    <option value="queue">Wait in Queue</option>
+                    <option value="voicemail">Voicemail</option>
+                    <option value="callback">Callback Request</option>
+                  </SelectField>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-3">
+                  <div>
+                    <div className="text-foreground text-sm font-medium">
+                      Auto-grant 7-day callback permission
+                    </div>
+                    <div className="text-muted-foreground text-xs">
+                      Automatically allow callbacks when a customer calls you.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={settings.autoGrantCallbackPermission}
+                    onCheckedChange={(checked) =>
+                      setSettings({
+                        ...settings,
+                        autoGrantCallbackPermission: checked,
+                      })
+                    }
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  Recording Consent Announcement
+                </CardTitle>
+                <CardDescription>
+                  Played before connecting recorded WhatsApp calls.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-3">
+                  <div>
+                    <div className="text-foreground text-sm font-medium">
+                      Enable consent notice
+                    </div>
+                    <div className="text-muted-foreground text-xs">
+                      Mandatory for recorded calls in most regions.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={settings.consentEnabled}
+                    onCheckedChange={(checked) =>
+                      setSettings({ ...settings, consentEnabled: checked })
+                    }
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="consent-text">Announcement Text</Label>
+                  <Textarea
+                    id="consent-text"
+                    value={settings.consentText}
+                    onChange={(e) =>
+                      setSettings({ ...settings, consentText: e.target.value })
+                    }
+                    rows={3}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="consent-audio">
+                    Custom Audio URL (optional)
+                  </Label>
+                  <Input
+                    id="consent-audio"
+                    value={settings.consentAudioUrl ?? ''}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        consentAudioUrl: e.target.value || null,
+                      })
+                    }
+                    placeholder="https://.../consent.mp3 (MP3/WAV/OGG)"
+                  />
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="text-xs font-medium text-foreground">No-Agent Fallback</label>
-              <select
-                value={settings.noAgentFallback}
-                onChange={(e) =>
-                  setSettings({ ...settings, noAgentFallback: e.target.value as FallbackMode })
-                }
-                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              >
-                <option value="ai">AI Agent</option>
-                <option value="queue">Wait in Queue</option>
-                <option value="voicemail">Voicemail</option>
-                <option value="callback">Callback Request</option>
-              </select>
-            </div>
-            <label className="flex items-center gap-2 pt-5 text-sm text-foreground">
-              <input
-                type="checkbox"
-                checked={settings.autoGrantCallbackPermission}
-                onChange={(e) =>
-                  setSettings({ ...settings, autoGrantCallbackPermission: e.target.checked })
-                }
-              />
-              Auto-grant 7-day callback permission
-            </label>
+          <div className="flex justify-end">
+            <Button onClick={() => void saveSettings()} disabled={saving}>
+              {saving ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="mr-1.5 h-4 w-4" />
+              )}
+              Save Routing &amp; Consent
+            </Button>
           </div>
+        </TabsContent>
 
-          <div className="space-y-3 border-t border-border pt-4">
-            <label className="flex items-center gap-2 text-sm font-medium text-foreground">
-              <input
-                type="checkbox"
-                checked={settings.consentEnabled}
-                onChange={(e) => setSettings({ ...settings, consentEnabled: e.target.checked })}
-              />
-              Mandatory Recording-Consent Announcement
-            </label>
-            <textarea
-              value={settings.consentText}
-              onChange={(e) => setSettings({ ...settings, consentText: e.target.value })}
-              rows={2}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              placeholder="This call may be recorded..."
-            />
-            <input
-              value={settings.consentAudioUrl ?? ''}
-              onChange={(e) =>
-                setSettings({ ...settings, consentAudioUrl: e.target.value || null })
-              }
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              placeholder="Optional custom audio URL (MP3/WAV/OGG, https://...)"
-            />
-          </div>
-
-          <button
-            onClick={() => void saveSettings()}
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            Save Calling Settings
-          </button>
-        </div>
-      )}
-
-      {tab === 'api' && (
-        <div className="space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm">
-          <h2 className="text-base font-semibold text-foreground">External Voice REST API</h2>
-          <p className="text-sm text-muted-foreground">
-            Authenticate with your workspace API key (`Authorization: Bearer &lt;API_KEY&gt;`).
-          </p>
-          <div className="space-y-2">
-            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Outbound AI / Human Call
-            </div>
-            <pre className="overflow-x-auto rounded-lg bg-muted p-3 text-xs text-foreground">
+        {/* ==================== API & PLAYGROUND ==================== */}
+        <TabsContent value="api" className="mt-0 space-y-6">
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">
+                    Outbound AI / Human Call
+                  </CardTitle>
+                  <CardDescription>
+                    POST /api/v1/calls/outbound
+                  </CardDescription>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    copyText(
+                      `curl -X POST https://calls.businz.com/api/v1/calls/outbound \\\n  -H "Authorization: Bearer YOUR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"toNumber":"+919876543210","agentType":"ai","instructions":"Confirm delivery slot","callerLanguage":"auto"}'`,
+                      'cURL snippet'
+                    )
+                  }
+                >
+                  <Copy className="mr-1.5 h-3.5 w-3.5" />
+                  Copy
+                </Button>
+              </CardHeader>
+              <CardContent>
+                <pre className="bg-muted text-foreground overflow-x-auto rounded-lg p-4 text-xs">
 {`curl -X POST https://calls.businz.com/api/v1/calls/outbound \\
   -H "Authorization: Bearer YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
     "toNumber": "+919876543210",
     "agentType": "ai",
-    "instructions": "Confirm the customer delivery slot",
+    "instructions": "Confirm delivery slot",
     "callerLanguage": "auto"
   }'`}
-            </pre>
-          </div>
-          <div className="space-y-2">
-            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Announcement Call (Audio URL up to 16 MB or Script)
-            </div>
-            <pre className="overflow-x-auto rounded-lg bg-muted p-3 text-xs text-foreground">
+                </pre>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">Announcement Call</CardTitle>
+                  <CardDescription>
+                    POST /api/v1/calls/announce
+                  </CardDescription>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    copyText(
+                      `curl -X POST https://calls.businz.com/api/v1/calls/announce \\\n  -H "Authorization: Bearer YOUR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"toNumber":"+919876543210","script":"Your order has been dispatched today.","afterPlayback":"hangup"}'`,
+                      'cURL snippet'
+                    )
+                  }
+                >
+                  <Copy className="mr-1.5 h-3.5 w-3.5" />
+                  Copy
+                </Button>
+              </CardHeader>
+              <CardContent>
+                <pre className="bg-muted text-foreground overflow-x-auto rounded-lg p-4 text-xs">
 {`curl -X POST https://calls.businz.com/api/v1/calls/announce \\
   -H "Authorization: Bearer YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
@@ -808,10 +1186,12 @@ export default function CallsPage() {
     "script": "Your order has been dispatched today.",
     "afterPlayback": "hangup"
   }'`}
-            </pre>
+                </pre>
+              </CardContent>
+            </Card>
           </div>
-        </div>
-      )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
