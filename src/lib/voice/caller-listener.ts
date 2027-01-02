@@ -7,7 +7,7 @@
 
 const SAMPLE_MS = 20;
 /** Quiet this long after speech ends the caller's turn. */
-const SILENCE_MS = 1050;
+const SILENCE_MS = 750;
 /** Shorter sounds are a cough or a click, not a question. */
 const MIN_SPEECH_MS = 280;
 /** A caller who talks longer than this is cut off and answered. */

@@ -19,7 +19,8 @@ from fastapi.responses import Response  # type: ignore[import-not-found]
 from pydantic import BaseModel  # type: ignore[import-not-found]
 
 MODELS_DIR = Path(os.environ.get("PIPER_MODELS_DIR", "/opt/businz-voice/models"))
-WHISPER_MODEL_NAME = os.environ.get("WHISPER_MODEL", "small")
+WHISPER_MODEL_NAME = os.environ.get("WHISPER_MODEL", "base")
+WHISPER_THREADS = int(os.environ.get("WHISPER_THREADS", "4"))
 EN_MODEL_NAME = os.environ.get("PIPER_EN_MODEL", "en_US-lessac-medium.onnx")
 TA_MODEL_NAME = os.environ.get("PIPER_TA_MODEL", "ta_IN-google-medium.onnx")
 
@@ -38,6 +39,7 @@ def get_whisper():
             WHISPER_MODEL_NAME,
             device="cpu",
             compute_type="int8",
+            cpu_threads=WHISPER_THREADS,
         )
     return _whisper_model
 
@@ -163,11 +165,17 @@ async def transcribe(
             audio_np,
             language=lang_hint,
             beam_size=1,
-            vad_filter=True,
+            best_of=1,
+            temperature=0.0,
+            condition_on_previous_text=False,
+            vad_filter=False,
             initial_prompt=(
-                "Business phone call in India. English or Tanglish: "
-                "hello, hi, vanakkam, ok, seri, yes, no, illa, venum, konjam, "
-                "sollunga, epdi irukinga, quotation, price, rate, delivery, order."
+                "VRM Structures India business phone call about solar and steel. "
+                "Common terms: BOS kit, solar BOS kit, 1 kW, 3 kilowatt, 5 kW, 10 kW, "
+                "solar structure, mounting structure, ACDB, DCDB, earthing kit, "
+                "lightning arrestor, MC4 connector, solar cable, GI structure, roof sheet, "
+                "quotation, price, rate, delivery, quantity, set, numbers, VRM Structures. "
+                "English or Tanglish: hello, hi, vanakkam, ok, seri, venum, illa, sollunga."
             ),
         )
         text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()

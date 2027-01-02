@@ -40,7 +40,7 @@ fi
 
 echo "=== 5. Starting businz-voice via PM2 on 127.0.0.1:8090 ==="
 pm2 delete businz-voice >/dev/null 2>&1 || true
-PIPER_MODELS_DIR="$MODELS_DIR" WHISPER_MODEL="${WHISPER_MODEL:-small}" \
+PIPER_MODELS_DIR="$MODELS_DIR" WHISPER_MODEL="${WHISPER_MODEL:-base}" \
   pm2 start "$VENV_DIR/bin/uvicorn" \
   --name businz-voice \
   --interpreter none \
