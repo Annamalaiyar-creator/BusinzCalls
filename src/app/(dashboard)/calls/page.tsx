@@ -327,6 +327,7 @@ export default function CallsPage() {
   }
 
   async function synthesizeTtsBytes(text: string): Promise<ArrayBuffer | null> {
+    const errors: string[] = [];
     // Prefer Sarvam AI for natural Tamil/Tanglish/Indian voices, then ElevenLabs.
     if (settings.hasSarvamApiKey) {
       const res = await fetch('/api/voice/sarvam/speak', {
@@ -340,6 +341,8 @@ export default function CallsPage() {
         }),
       });
       if (res.ok) return res.arrayBuffer();
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      errors.push(`Sarvam: ${errJson.error || res.status}`);
     }
     if (settings.hasElevenLabsApiKey && settings.elevenLabsVoiceId) {
       const res = await fetch('/api/voice/elevenlabs/speak', {
@@ -352,6 +355,15 @@ export default function CallsPage() {
         }),
       });
       if (res.ok) return res.arrayBuffer();
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      errors.push(`ElevenLabs: ${errJson.error || res.status}`);
+    }
+    if (errors.length > 0) {
+      toast.error(`AI voice TTS failed — ${errors.join(' | ')}`);
+    } else {
+      toast.error(
+        'No AI voice key configured. Save a Sarvam AI or ElevenLabs API key in Calls → Voice & AI Cloning.'
+      );
     }
     return null;
   }
@@ -385,8 +397,10 @@ export default function CallsPage() {
         };
         src.start(0);
       });
-    } catch {
-      // Non-fatal TTS error; continue listening
+    } catch (err) {
+      toast.error(
+        `Could not play AI audio: ${err instanceof Error ? err.message : String(err)}`
+      );
     } finally {
       setLiveAiSpeaking(false);
     }
@@ -551,8 +565,19 @@ export default function CallsPage() {
     const durationSeconds = started ? Math.round((Date.now() - started) / 1000) : undefined;
     cleanupLiveCall();
     if (!callId) return;
+    // ALWAYS tell Meta Graph API to hang up the real WhatsApp call first!
     try {
-      if (turns.length > 0) {
+      await fetch(`/api/voice/calls/${encodeURIComponent(callId)}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'terminate' }),
+      });
+    } catch {
+      // Ignore if Meta already terminated the call
+    }
+    // Then save the transcript & generate AI summary + post Inbox card.
+    if (turns.length > 0) {
+      try {
         const res = await fetch(`/api/voice/calls/${encodeURIComponent(callId)}/complete`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -561,13 +586,11 @@ export default function CallsPage() {
         if (res.ok) {
           toast.success('Call ended · transcript & AI summary saved.');
         }
-      } else {
-        await runCallAction(callId, 'terminate');
+      } catch {
+        // Non-fatal
       }
-      await loadAll();
-    } catch {
-      await runCallAction(callId, 'terminate');
     }
+    await loadAll();
   }
 
   useEffect(() => {
@@ -840,7 +863,16 @@ export default function CallsPage() {
       if (useAiBridge) {
         // Silent Con-call Monitor: send AI TTS audio ONLY to WhatsApp (human mic stays completely OFF).
         const ctx = new AudioContext();
+        // Unlock AudioContext immediately inside the user's Call button click gesture.
+        await ctx.resume().catch(() => {});
         const dest = ctx.createMediaStreamDestination();
+        // Keep the outbound WebRTC audio track continuously clocked with near-silent signal.
+        const keepOsc = ctx.createOscillator();
+        const keepGain = ctx.createGain();
+        keepGain.gain.value = 0.0001;
+        keepOsc.connect(keepGain);
+        keepGain.connect(dest);
+        keepOsc.start();
         aiAudioCtxRef.current = ctx;
         aiDestRef.current = dest;
         aiActiveRef.current = true;
