@@ -118,6 +118,34 @@ async function transcribe(
       );
     }
 
+    // -1. Prefer Self-Hosted faster-whisper (100% free, unlimited, zero API credits)
+    //     when LOCAL_VOICE_URL is configured on this server.
+    const localVoiceUrl = (process.env.LOCAL_VOICE_URL || '').trim().replace(/\/+$/, '');
+    if (localVoiceUrl) {
+      try {
+        const localForm = new FormData();
+        localForm.append('file', file, file.name || 'recording.webm');
+        const lr = await fetch(`${localVoiceUrl}/transcribe`, {
+          method: 'POST',
+          body: localForm,
+          signal: AbortSignal.timeout(25000),
+        });
+        if (lr.ok) {
+          const ld = (await lr.json().catch(() => ({}))) as {
+            text?: string;
+            language?: string;
+          };
+          const out = sanitizePhoneTranscript(ld.text ?? '', ld.language);
+          return NextResponse.json({ ...out, provider: 'local' });
+        }
+      } catch (err) {
+        console.warn(
+          '[voice/transcribe] local faster-whisper unreachable:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
     // 0. Prefer Gemini (free tier on the account's existing Gemini key): hears
     //    English/Tanglish and writes Tamil words in English letters.
     let geminiWarning: string | null = null;

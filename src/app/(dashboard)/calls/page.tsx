@@ -372,6 +372,20 @@ export default function CallsPage() {
 
   async function synthesizeTtsBytes(text: string): Promise<ArrayBuffer | null> {
     const errors: string[] = [];
+    // 0. Self-Hosted Piper TTS (100% free, unlimited, zero API credits) when running on VPS.
+    {
+      const res = await fetch('/api/voice/local/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, language: aiCallerLangRef.current || 'English' }),
+      });
+      if (res.ok) return res.arrayBuffer();
+      // Ignore 503 ("not configured") silently; report real Piper errors.
+      if (res.status !== 503) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        errors.push(`Local Piper: ${errJson.error || res.status}`);
+      }
+    }
     // 1. Gemini voice (free tier on your Gemini key). Tanglish is spoken in a native Tamil accent.
     {
       const res = await fetch('/api/voice/gemini/speak', {
@@ -1227,17 +1241,21 @@ export default function CallsPage() {
                 <span
                   className={cn(
                     'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
-                    liveSttProvider === 'elevenlabs' || liveSttProvider === 'gemini'
+                    liveSttProvider === 'local' ||
+                    liveSttProvider === 'elevenlabs' ||
+                    liveSttProvider === 'gemini'
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
                       : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
                   )}
                   title="Speech-to-text service hearing the caller"
                 >
-                  {liveSttProvider === 'gemini'
-                    ? 'Ear: Gemini'
-                    : liveSttProvider === 'elevenlabs'
-                      ? 'Ear: ElevenLabs'
-                      : 'Ear: Whisper'}
+                  {liveSttProvider === 'local'
+                    ? 'Ear: Local Whisper'
+                    : liveSttProvider === 'gemini'
+                      ? 'Ear: Gemini'
+                      : liveSttProvider === 'elevenlabs'
+                        ? 'Ear: ElevenLabs'
+                        : 'Ear: Whisper'}
                 </span>
               )}
               </div>

@@ -106,7 +106,40 @@ export async function POST(request: Request) {
         return `${source} · ${config.model} → "${text.slice(0, 120)}"`;
       });
 
-      // 2 & 3. Gemini voice + hearing (free tier, main path).
+      // 2. Self-Hosted Piper TTS + faster-whisper (100% free unlimited, when LOCAL_VOICE_URL is set).
+      const localUrl = (process.env.LOCAL_VOICE_URL || '').trim().replace(/\/+$/, '');
+      if (localUrl) {
+        let localWav: ArrayBuffer | null = null;
+        await timed('Self-Hosted voice (Piper TTS)', async () => {
+          const r = await fetch(`${localUrl}/speak`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: 'Hello! Calling from VRM Structures. How can I help you today?',
+              language: 'en',
+            }),
+            signal: AbortSignal.timeout(20000),
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text().catch(() => '')}`);
+          localWav = await r.arrayBuffer();
+          return `Piper WAV · ${Math.round(localWav.byteLength / 1024)} KB audio (free unlimited)`;
+        });
+        await timed('Self-Hosted ears (faster-whisper)', async () => {
+          if (!localWav) throw new Error('Skipped: no audio from Piper TTS.');
+          const form = new FormData();
+          form.append('file', new Blob([localWav], { type: 'audio/wav' }), 'selftest.wav');
+          const r = await fetch(`${localUrl}/transcribe`, {
+            method: 'POST',
+            body: form,
+            signal: AbortSignal.timeout(25000),
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text().catch(() => '')}`);
+          const d = (await r.json().catch(() => ({}))) as { text?: string; language?: string };
+          return `Heard (${d.language ?? '?'}): "${(d.text ?? '').trim()}"`;
+        });
+      }
+
+      // 3 & 4. Gemini voice + hearing (free tier, optional backup when local voice is active).
       const geminiKey = await resolveGeminiKey(accountId).catch(() => null);
       let geminiWav: Buffer | null = null;
       await timed('Gemini voice (Tanglish → Tamil accent)', async () => {
