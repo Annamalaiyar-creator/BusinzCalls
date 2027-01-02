@@ -452,18 +452,30 @@ export default function CallsPage() {
     aiMessagesRef.current = nextMessages.slice(-20);
     const controller = new AbortController();
     aiAbortRef.current = controller;
-    const res = await fetch('/api/ai/voice-test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        messages: aiMessagesRef.current,
-        business_info: aiPurposeRef.current || undefined,
-        caller_language: callerLanguage || undefined,
-      }),
-    });
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    let res: Response;
+    try {
+      res = await fetch('/api/ai/voice-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          messages: aiMessagesRef.current,
+          business_info: aiPurposeRef.current || undefined,
+          caller_language: callerLanguage || undefined,
+        }),
+      });
+    } catch (err) {
+      window.clearTimeout(timeoutId);
+      if (aiActiveRef.current && err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('AI took too long to reply (25s). Check AI Agents → Setup key.');
+      }
+      throw err;
+    }
     if (!res.ok || !res.body) {
-      throw new Error(`AI reply failed (${res.status})`);
+      window.clearTimeout(timeoutId);
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(`AI reply failed (${res.status})${errJson.error ? `: ${errJson.error}` : ''}`);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -485,6 +497,7 @@ export default function CallsPage() {
         }
       }
     }
+    window.clearTimeout(timeoutId);
     const reply = full.trim();
     if (reply) {
       aiMessagesRef.current = [
@@ -1135,15 +1148,19 @@ export default function CallsPage() {
       {liveCallStatus && (
         <div className="fixed right-4 bottom-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
           <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+             <div className="flex min-w-0 items-center gap-2">
               {liveAiMode ? (
                 <Bot className={cn('h-4 w-4 shrink-0 text-primary', liveAiSpeaking && 'animate-pulse')} />
               ) : (
                 <Phone className="h-4 w-4 shrink-0 animate-pulse text-emerald-600" />
               )}
-              <span className="truncate text-xs font-semibold text-foreground">
+              <span className="truncate text-xs font-semibold text-foreground" title={liveCallStatus}>
                 {liveCallStatus}
               </span>
+             </div>
+             {liveAiMode && (liveDetectedLang || liveSttProvider) && (
+              <div className="flex items-center gap-1.5 pl-6">
               {liveAiMode && liveDetectedLang && (
                 <span className="bg-primary/10 text-primary shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium">
                   {liveDetectedLang}
@@ -1162,6 +1179,8 @@ export default function CallsPage() {
                   {liveSttProvider === 'elevenlabs' ? 'Ear: ElevenLabs' : 'Ear: Whisper'}
                 </span>
               )}
+              </div>
+             )}
             </div>
             <div className="flex items-center gap-1.5">
               {liveAiMode ? (

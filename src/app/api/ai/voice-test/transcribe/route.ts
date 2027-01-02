@@ -39,17 +39,19 @@ function matchWhisperProvider(
   return null;
 }
 
+/** Scripts we never accept on calls: everything except Latin (English/Tanglish) and Tamil. */
+const DISALLOWED_SCRIPT =
+  /[\u0900-\u0B7F\u0C00-\u0D7F\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/;
+
 function sanitizePhoneTranscript(
   rawText: string,
   rawLanguage: string | null | undefined
-): { text: string; language: string | null } {
+): { text: string; language: string | null; rejectedScript: boolean } {
   const trimmed = rawText.trim();
   const cleaned = trimmed.replace(/^[\s.,!?'"-]+|[\s.,!?'"-]+$/g, '');
-  // Reject non-Indian/non-Latin scripts (e.g. Chinese/Japanese/Korean/Cyrillic/Arabic)
-  // occasionally hallucinated on noisy compressed phone clips.
-  const hasUnexpectedScript = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(
-    cleaned
-  );
+  // Only English letters or Tamil script are allowed. Hindi, Malayalam, Telugu,
+  // Kannada, Chinese, etc. are mis-hearings of Tanglish on phone audio.
+  const rejectedScript = DISALLOWED_SCRIPT.test(cleaned);
   const HALLUCINATIONS = new Set([
     '',
     'you',
@@ -61,15 +63,20 @@ function sanitizePhoneTranscript(
     'subtitles by',
   ]);
   const text =
-    hasUnexpectedScript ||
+    rejectedScript ||
     cleaned.length < 2 ||
     HALLUCINATIONS.has(cleaned.toLowerCase())
       ? ''
       : trimmed;
-  return {
-    text,
-    language: text ? (classifyCallerSpeech(text, rawLanguage) ?? null) : null,
-  };
+  if (!text) return { text: '', language: null, rejectedScript };
+  // Collapse every detection to just two call languages: Tanglish or English.
+  const cls = classifyCallerSpeech(text, rawLanguage);
+  const isTamil =
+    /[\u0B80-\u0BFF]/.test(text) ||
+    cls === 'tamil' ||
+    cls === 'tanglish' ||
+    (rawLanguage ?? '').toLowerCase() === 'tamil';
+  return { text, language: isTamil ? 'tanglish' : 'english', rejectedScript };
 }
 
 /**
@@ -117,21 +124,36 @@ async function transcribe(
       ? null
       : 'ElevenLabs key not saved — using Whisper for hearing.';
     if (elCfg?.apiKey) {
-      try {
+      const runScribe = async (languageCode?: string) => {
         const elForm = new FormData();
         elForm.append('file', file, file.name || 'recording.webm');
         elForm.append('model_id', 'scribe_v1');
-        const elRes = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
+        if (languageCode) elForm.append('language_code', languageCode);
+        return fetch('https://api.elevenlabs.io/v1/speech-to-text', {
           method: 'POST',
           headers: { 'xi-api-key': elCfg.apiKey },
           body: elForm,
           signal: AbortSignal.timeout(20000),
         });
+      };
+      try {
+        let elRes = await runScribe();
         if (elRes.ok) {
-          const elData = (await elRes.json().catch(() => ({}))) as {
+          let elData = (await elRes.json().catch(() => ({}))) as {
             text?: string;
             language_code?: string;
           };
+          // Heard as Hindi/Malayalam/Telugu/etc.? Re-hear it as Tamil, since
+          // callers here speak only English or Tanglish.
+          if (
+            typeof elData.text === 'string' &&
+            DISALLOWED_SCRIPT.test(elData.text)
+          ) {
+            elRes = await runScribe('tam');
+            if (elRes.ok) {
+              elData = (await elRes.json().catch(() => ({}))) as typeof elData;
+            }
+          }
           if (typeof elData.text === 'string' && elData.text.trim()) {
             const langMap: Record<string, string> = {
               tam: 'tamil',
@@ -240,25 +262,32 @@ async function transcribe(
       );
     }
 
-    const upstream = new FormData();
-    upstream.append('file', file, file.name || 'recording.webm');
-    upstream.append('model', model);
-    upstream.append('response_format', 'verbose_json');
-    upstream.append('prompt', SPEECH_HINT);
-    // Intentionally omit `language` so Whisper auto-detects the spoken language.
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: upstream,
-      signal: AbortSignal.timeout(25000),
-    });
-
-    const data = (await res.json().catch(() => ({}))) as {
-      text?: string;
-      language?: string;
-      error?: { message?: string };
+    const runWhisper = async (language?: string) => {
+      const upstream = new FormData();
+      upstream.append('file', file, file.name || 'recording.webm');
+      upstream.append('model', model);
+      upstream.append('response_format', 'verbose_json');
+      upstream.append('prompt', SPEECH_HINT);
+      if (language) upstream.append('language', language);
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: upstream,
+        signal: AbortSignal.timeout(25000),
+      });
+      const d = (await r.json().catch(() => ({}))) as {
+        text?: string;
+        language?: string;
+        error?: { message?: string };
+      };
+      return { res: r, data: d };
     };
+
+    let { res, data } = await runWhisper();
+    // Heard as Hindi/Malayalam/etc.? Re-hear it as Tamil (callers speak only English/Tanglish).
+    if (res.ok && data.text && DISALLOWED_SCRIPT.test(data.text)) {
+      ({ res, data } = await runWhisper('ta'));
+    }
 
     if (!res.ok) {
       return NextResponse.json(
