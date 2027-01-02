@@ -175,6 +175,11 @@ async function transcribe(
 
     const rawText = (data.text || '').trim();
     const cleaned = rawText.replace(/^[\s.,!?'"-]+|[\s.,!?'"-]+$/g, '');
+    // Reject non-Indian/non-Latin scripts (e.g. Chinese/Japanese/Korean/Cyrillic/Arabic)
+    // that Whisper occasionally hallucinates on noisy compressed phone clips.
+    const hasUnexpectedScript = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(
+      cleaned
+    );
     // Ignore obvious Whisper silence/noise hallucinations on short phone clips.
     const HALLUCINATIONS = new Set([
       '',
@@ -187,7 +192,9 @@ async function transcribe(
       'subtitles by',
     ]);
     const text =
-      cleaned.length < 2 || HALLUCINATIONS.has(cleaned.toLowerCase())
+      hasUnexpectedScript ||
+      cleaned.length < 2 ||
+      HALLUCINATIONS.has(cleaned.toLowerCase())
         ? ''
         : rawText;
     return NextResponse.json({
