@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Phone,
   PhoneIncoming,
@@ -156,6 +156,73 @@ export default function CallsPage() {
     'Hello! Vanakkam, epdi irukinga? How can I help you today?'
   );
   const [previewing, setPreviewing] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [recordedPreviewUrl, setRecordedPreviewUrl] = useState<string | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+      if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
+    };
+  }, [recordedPreviewUrl]);
+
+  async function toggleRecordSample() {
+    if (recording) {
+      recorderRef.current?.stop();
+      setRecording(false);
+      if (recordTimerRef.current) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      recordStreamRef.current = stream;
+      recordChunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+      const rec = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      recorderRef.current = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        recordStreamRef.current = null;
+        const type = rec.mimeType || 'audio/webm';
+        const ext = type.includes('mp4') ? 'm4a' : 'webm';
+        const blob = new Blob(recordChunksRef.current, { type });
+        const file = new File([blob], `voice-sample.${ext}`, { type });
+        setCloneFile(file);
+        if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
+        setRecordedPreviewUrl(URL.createObjectURL(blob));
+        toast.success('Voice sample recorded! Listen below, then click Clone Instantly.');
+      };
+      rec.start();
+      setRecordSeconds(0);
+      setRecording(true);
+      recordTimerRef.current = window.setInterval(
+        () => setRecordSeconds((s) => s + 1),
+        1000
+      );
+    } catch {
+      toast.error('Microphone access denied. Allow mic permission in your browser.');
+    }
+  }
 
   async function loadAll() {
     setLoading(true);
@@ -894,18 +961,33 @@ export default function CallsPage() {
                     />
                   </div>
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <Button
+                      type="button"
+                      variant={recording ? 'destructive' : 'outline'}
+                      onClick={() => void toggleRecordSample()}
+                    >
+                      <Mic className={cn('mr-1.5 h-4 w-4', recording && 'animate-pulse')} />
+                      {recording
+                        ? `Stop (${String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:${String(recordSeconds % 60).padStart(2, '0')})`
+                        : 'Record Sample'}
+                    </Button>
                     <Input
                       type="file"
-                      accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/ogg"
-                      onChange={(e) =>
-                        setCloneFile(e.target.files?.[0] ?? null)
-                      }
+                      accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/ogg,audio/webm"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        setCloneFile(f);
+                        if (recordedPreviewUrl) {
+                          URL.revokeObjectURL(recordedPreviewUrl);
+                          setRecordedPreviewUrl(null);
+                        }
+                      }}
                       className="flex-1"
                     />
                     <Button
                       className="bg-emerald-600 text-white hover:bg-emerald-700"
                       onClick={() => void cloneVoice()}
-                      disabled={cloning}
+                      disabled={cloning || recording}
                     >
                       {cloning ? (
                         <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
@@ -915,6 +997,9 @@ export default function CallsPage() {
                       Clone Instantly
                     </Button>
                   </div>
+                  {recordedPreviewUrl && (
+                    <audio controls src={recordedPreviewUrl} className="w-full" />
+                  )}
                 </CardContent>
               </Card>
             </div>
