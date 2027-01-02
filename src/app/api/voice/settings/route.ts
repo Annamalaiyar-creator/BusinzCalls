@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { withRole, toErrorResponse } from '@/lib/auth/account';
+import { withRole } from '@/lib/auth/account';
 import { verifyCsrfOrigin } from '@/lib/auth/csrf';
 import {
   getCallingSettings,
@@ -18,7 +18,9 @@ export async function GET() {
       return NextResponse.json({ settings });
     });
   } catch (err) {
-    return toErrorResponse(err);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[voice/settings] PUT failed:', message);
+    return NextResponse.json({ error: message || 'Internal server error' }, { status: 500 });
   }
 }
 
@@ -115,6 +117,8 @@ export async function PUT(request: Request) {
       return NextResponse.json({ settings });
     });
   } catch (err) {
-    return toErrorResponse(err);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[voice/settings] PUT failed:', message);
+    return NextResponse.json({ error: message || 'Internal server error' }, { status: 500 });
   }
 }
