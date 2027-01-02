@@ -113,6 +113,24 @@ export async function PUT(request: Request) {
           typeof body.elevenLabsModelId === 'string'
             ? body.elevenLabsModelId.trim() || undefined
             : undefined,
+        sarvamApiKey:
+          body.sarvamApiKey === null
+            ? null
+            : typeof body.sarvamApiKey === 'string' && body.sarvamApiKey.trim()
+              ? body.sarvamApiKey.trim()
+              : undefined,
+        sarvamVoice:
+          typeof body.sarvamVoice === 'string'
+            ? body.sarvamVoice.trim() || undefined
+            : undefined,
+        sarvamLanguage:
+          typeof body.sarvamLanguage === 'string'
+            ? body.sarvamLanguage.trim() || undefined
+            : undefined,
+        sarvamModel:
+          typeof body.sarvamModel === 'string'
+            ? body.sarvamModel.trim() || undefined
+            : undefined,
       });
       return NextResponse.json({ settings });
     });

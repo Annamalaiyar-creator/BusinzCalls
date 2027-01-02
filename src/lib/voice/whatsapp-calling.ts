@@ -28,6 +28,10 @@ export interface WhatsAppCallingSettings {
   hasElevenLabsApiKey: boolean;
   elevenLabsVoiceId: string | null;
   elevenLabsModelId: string;
+  hasSarvamApiKey: boolean;
+  sarvamVoice: string;
+  sarvamLanguage: string;
+  sarvamModel: string;
   updatedAt: string | null;
 }
 
@@ -100,7 +104,11 @@ export async function ensureWhatsAppCallingSchema(): Promise<void> {
        ADD COLUMN IF NOT EXISTS voice_ai_api_key text,
        ADD COLUMN IF NOT EXISTS elevenlabs_api_key text,
        ADD COLUMN IF NOT EXISTS elevenlabs_voice_id text,
-       ADD COLUMN IF NOT EXISTS elevenlabs_model_id text NOT NULL DEFAULT 'eleven_multilingual_v2';
+       ADD COLUMN IF NOT EXISTS elevenlabs_model_id text NOT NULL DEFAULT 'eleven_multilingual_v2',
+       ADD COLUMN IF NOT EXISTS sarvam_api_key text,
+       ADD COLUMN IF NOT EXISTS sarvam_voice text NOT NULL DEFAULT 'shubh',
+       ADD COLUMN IF NOT EXISTS sarvam_language text NOT NULL DEFAULT 'ta-IN',
+       ADD COLUMN IF NOT EXISTS sarvam_model text NOT NULL DEFAULT 'bulbul:v3';
      ALTER TABLE public.contacts
        ADD COLUMN IF NOT EXISTS do_not_call boolean NOT NULL DEFAULT false,
        ADD COLUMN IF NOT EXISTS is_vip boolean NOT NULL DEFAULT false,
@@ -149,6 +157,10 @@ export async function getCallingSettings(
     elevenlabs_api_key: string | null;
     elevenlabs_voice_id: string | null;
     elevenlabs_model_id: string | null;
+    sarvam_api_key: string | null;
+    sarvam_voice: string | null;
+    sarvam_language: string | null;
+    sarvam_model: string | null;
     updated_at: string;
   }>(
     `SELECT account_id, routing_mode, no_agent_fallback, default_ai_agent_id,
@@ -157,6 +169,7 @@ export async function getCallingSettings(
             call_instructions, voice_ai_provider, voice_ai_model,
             voice_ai_base_url, voice_ai_api_key,
             elevenlabs_api_key, elevenlabs_voice_id, elevenlabs_model_id,
+            sarvam_api_key, sarvam_voice, sarvam_language, sarvam_model,
             updated_at::text
      FROM public.whatsapp_calling_settings
      WHERE account_id = $1
@@ -183,6 +196,10 @@ export async function getCallingSettings(
       hasElevenLabsApiKey: false,
       elevenLabsVoiceId: null,
       elevenLabsModelId: 'eleven_multilingual_v2',
+      hasSarvamApiKey: false,
+      sarvamVoice: 'shubh',
+      sarvamLanguage: 'ta-IN',
+      sarvamModel: 'bulbul:v3',
       updatedAt: null,
     };
   }
@@ -204,8 +221,45 @@ export async function getCallingSettings(
     hasElevenLabsApiKey: Boolean(row.elevenlabs_api_key),
     elevenLabsVoiceId: row.elevenlabs_voice_id ?? null,
     elevenLabsModelId: row.elevenlabs_model_id || 'eleven_multilingual_v2',
+    hasSarvamApiKey: Boolean(row.sarvam_api_key),
+    sarvamVoice: row.sarvam_voice || 'shubh',
+    sarvamLanguage: row.sarvam_language || 'ta-IN',
+    sarvamModel: row.sarvam_model || 'bulbul:v3',
     updatedAt: row.updated_at,
   };
+}
+
+export async function getDecryptedSarvamConfig(accountId: string): Promise<{
+  apiKey: string;
+  voice: string;
+  language: string;
+  model: string;
+} | null> {
+  await ensureWhatsAppCallingSchema();
+  const { rows } = await query<{
+    sarvam_api_key: string | null;
+    sarvam_voice: string | null;
+    sarvam_language: string | null;
+    sarvam_model: string | null;
+  }>(
+    `SELECT sarvam_api_key, sarvam_voice, sarvam_language, sarvam_model
+     FROM public.whatsapp_calling_settings
+     WHERE account_id = $1
+     LIMIT 1`,
+    [accountId]
+  ).catch(() => ({ rows: [] }));
+  const r = rows[0];
+  if (!r?.sarvam_api_key) return null;
+  try {
+    return {
+      apiKey: decrypt(r.sarvam_api_key),
+      voice: r.sarvam_voice || 'shubh',
+      language: r.sarvam_language || 'ta-IN',
+      model: r.sarvam_model || 'bulbul:v3',
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function getDecryptedVoiceAiConfig(accountId: string): Promise<{
@@ -302,6 +356,10 @@ export async function updateCallingSettings(
     elevenLabsApiKey: string | null;
     elevenLabsVoiceId: string | null;
     elevenLabsModelId: string;
+    sarvamApiKey: string | null;
+    sarvamVoice: string;
+    sarvamLanguage: string;
+    sarvamModel: string;
   }>
 ): Promise<WhatsAppCallingSettings> {
   await ensureWhatsAppCallingSchema();
@@ -309,8 +367,9 @@ export async function updateCallingSettings(
   const existingKeys = await query<{
     voice_ai_api_key: string | null;
     elevenlabs_api_key: string | null;
+    sarvam_api_key: string | null;
   }>(
-    `SELECT voice_ai_api_key, elevenlabs_api_key FROM public.whatsapp_calling_settings WHERE account_id = $1 LIMIT 1`,
+    `SELECT voice_ai_api_key, elevenlabs_api_key, sarvam_api_key FROM public.whatsapp_calling_settings WHERE account_id = $1 LIMIT 1`,
     [accountId]
   ).catch(() => ({ rows: [] }));
 
@@ -349,6 +408,15 @@ export async function updateCallingSettings(
       patch.elevenLabsVoiceId !== undefined ? patch.elevenLabsVoiceId : current.elevenLabsVoiceId,
     elevenLabsModelId:
       patch.elevenLabsModelId?.trim() || current.elevenLabsModelId || 'eleven_multilingual_v2',
+    sarvamApiKey:
+      patch.sarvamApiKey === null
+        ? null
+        : typeof patch.sarvamApiKey === 'string' && patch.sarvamApiKey.trim()
+          ? encrypt(patch.sarvamApiKey.trim())
+          : (existingKeys.rows[0]?.sarvam_api_key ?? null),
+    sarvamVoice: patch.sarvamVoice?.trim() || current.sarvamVoice || 'shubh',
+    sarvamLanguage: patch.sarvamLanguage?.trim() || current.sarvamLanguage || 'ta-IN',
+    sarvamModel: patch.sarvamModel?.trim() || current.sarvamModel || 'bulbul:v3',
   };
 
   await query(
@@ -359,8 +427,9 @@ export async function updateCallingSettings(
        call_instructions, voice_ai_provider, voice_ai_model,
        voice_ai_base_url, voice_ai_api_key,
        elevenlabs_api_key, elevenlabs_voice_id, elevenlabs_model_id,
+       sarvam_api_key, sarvam_voice, sarvam_language, sarvam_model,
        updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, now())
      ON CONFLICT (account_id) DO UPDATE SET
        routing_mode = EXCLUDED.routing_mode,
        no_agent_fallback = EXCLUDED.no_agent_fallback,
@@ -377,6 +446,10 @@ export async function updateCallingSettings(
        elevenlabs_api_key = EXCLUDED.elevenlabs_api_key,
        elevenlabs_voice_id = EXCLUDED.elevenlabs_voice_id,
        elevenlabs_model_id = EXCLUDED.elevenlabs_model_id,
+       sarvam_api_key = EXCLUDED.sarvam_api_key,
+       sarvam_voice = EXCLUDED.sarvam_voice,
+       sarvam_language = EXCLUDED.sarvam_language,
+       sarvam_model = EXCLUDED.sarvam_model,
        updated_at = now()`,
     [
       accountId,
@@ -395,6 +468,10 @@ export async function updateCallingSettings(
       next.elevenLabsApiKey,
       next.elevenLabsVoiceId,
       next.elevenLabsModelId,
+      next.sarvamApiKey,
+      next.sarvamVoice,
+      next.sarvamLanguage,
+      next.sarvamModel,
     ]
   );
 

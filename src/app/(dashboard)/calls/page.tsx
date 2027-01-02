@@ -57,6 +57,10 @@ interface CallingSettings {
   hasElevenLabsApiKey?: boolean;
   elevenLabsVoiceId: string | null;
   elevenLabsModelId: string;
+  hasSarvamApiKey?: boolean;
+  sarvamVoice: string;
+  sarvamLanguage: string;
+  sarvamModel: string;
 }
 
 interface ElevenVoice {
@@ -100,6 +104,10 @@ const DEFAULT_SETTINGS: CallingSettings = {
   hasElevenLabsApiKey: false,
   elevenLabsVoiceId: null,
   elevenLabsModelId: 'eleven_multilingual_v2',
+  hasSarvamApiKey: false,
+  sarvamVoice: 'shubh',
+  sarvamLanguage: 'ta-IN',
+  sarvamModel: 'bulbul:v3',
 };
 
 const VOICE_AI_PRESETS = [
@@ -227,6 +235,8 @@ export default function CallsPage() {
 
   const [voiceAiKeyInput, setVoiceAiKeyInput] = useState('');
   const [elevenKeyInput, setElevenKeyInput] = useState('');
+  const [sarvamKeyInput, setSarvamKeyInput] = useState('');
+  const [sarvamPreviewing, setSarvamPreviewing] = useState(false);
   const [elevenVoices, setElevenVoices] = useState<ElevenVoice[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(false);
   const [cloneName, setCloneName] = useState('');
@@ -339,6 +349,7 @@ export default function CallsPage() {
       const payload: Record<string, unknown> = { ...settings };
       if (voiceAiKeyInput.trim()) payload.voiceAiApiKey = voiceAiKeyInput.trim();
       if (elevenKeyInput.trim()) payload.elevenLabsApiKey = elevenKeyInput.trim();
+      if (sarvamKeyInput.trim()) payload.sarvamApiKey = sarvamKeyInput.trim();
       const res = await fetch('/api/voice/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -353,6 +364,7 @@ export default function CallsPage() {
       if (json.settings) setSettings(json.settings);
       setVoiceAiKeyInput('');
       setElevenKeyInput('');
+      setSarvamKeyInput('');
       toast.success('Calling & Voice AI settings saved.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Save failed.');
@@ -419,6 +431,35 @@ export default function CallsPage() {
       toast.error(err instanceof Error ? err.message : 'Clone failed.');
     } finally {
       setCloning(false);
+    }
+  }
+
+  async function previewSarvamVoice() {
+    setSarvamPreviewing(true);
+    try {
+      const res = await fetch('/api/voice/sarvam/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: previewText,
+          speaker: settings.sarvamVoice,
+          language: settings.sarvamLanguage,
+          model: settings.sarvamModel,
+        }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'Sarvam preview failed.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Sarvam preview failed.');
+    } finally {
+      setSarvamPreviewing(false);
     }
   }
 
@@ -944,6 +985,107 @@ export default function CallsPage() {
                     rows={6}
                     placeholder="Example: Greet warmly as VRM Structures. Keep answers short (1–2 sentences). Always use English numbers (1, 2, 3) and casual Tanglish if caller speaks Tamil..."
                   />
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Sarvam AI (Native Tamil / Indian Voices)
+                  </CardTitle>
+                  <CardDescription>
+                    Built specifically for natural Tamil, Tanglish, Hindi,
+                    Telugu, Malayalam, Kannada, and Indian English voices.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sarvam-key">
+                        API Key{' '}
+                        {settings.hasSarvamApiKey ? (
+                          <span className="text-emerald-600">(Saved)</span>
+                        ) : null}
+                      </Label>
+                      <Input
+                        id="sarvam-key"
+                        type="password"
+                        value={sarvamKeyInput}
+                        onChange={(e) => setSarvamKeyInput(e.target.value)}
+                        placeholder={
+                          settings.hasSarvamApiKey
+                            ? '••••••••••••••••'
+                            : 'sk_...'
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sarvam-model">Model</Label>
+                      <SelectField
+                        id="sarvam-model"
+                        value={settings.sarvamModel}
+                        onChange={(val) =>
+                          setSettings({ ...settings, sarvamModel: val })
+                        }
+                      >
+                        <option value="bulbul:v3">Bulbul v3 (Default)</option>
+                        <option value="bulbul:v4-flash">
+                          Bulbul v4 Flash (200+ voices)
+                        </option>
+                      </SelectField>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sarvam-lang">Language</Label>
+                      <SelectField
+                        id="sarvam-lang"
+                        value={settings.sarvamLanguage}
+                        onChange={(val) =>
+                          setSettings({ ...settings, sarvamLanguage: val })
+                        }
+                      >
+                        <option value="ta-IN">Tamil (ta-IN)</option>
+                        <option value="en-IN">English India (en-IN)</option>
+                        <option value="hi-IN">Hindi (hi-IN)</option>
+                        <option value="te-IN">Telugu (te-IN)</option>
+                        <option value="ml-IN">Malayalam (ml-IN)</option>
+                        <option value="kn-IN">Kannada (kn-IN)</option>
+                      </SelectField>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sarvam-voice">Speaker</Label>
+                      <Input
+                        id="sarvam-voice"
+                        value={settings.sarvamVoice}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            sarvamVoice: e.target.value,
+                          })
+                        }
+                        placeholder="shubh / anbu_ta_news"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Input
+                      value={previewText}
+                      onChange={(e) => setPreviewText(e.target.value)}
+                      placeholder="Type Tamil / Tanglish / English text to preview..."
+                      className="flex-1"
+                    />
+                    <Button
+                      size="sm"
+                      onClick={() => void previewSarvamVoice()}
+                      disabled={sarvamPreviewing}
+                    >
+                      {sarvamPreviewing ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Volume2 className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      Preview
+                    </Button>
+                  </div>
                 </CardContent>
               </Card>
             </div>
