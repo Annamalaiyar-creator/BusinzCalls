@@ -9,6 +9,13 @@ import {
   getDecryptedElevenLabsConfig,
   getDecryptedVoiceAiConfig,
 } from '@/lib/voice/whatsapp-calling';
+import {
+  geminiSpeak,
+  geminiTanglishToTamilScript,
+  geminiTranscribe,
+  resolveGeminiKey,
+} from '@/lib/voice/gemini-voice';
+import { runWithTenantScopeSafe } from '@/lib/db/tenant-query';
 
 export const maxDuration = 60;
 
@@ -50,7 +57,8 @@ export async function POST(request: Request) {
     if (!verifyCsrfOrigin(request)) {
       return NextResponse.json({ error: 'Invalid origin' }, { status: 403 });
     }
-    return await withRole('agent', async ({ accountId }) => {
+    return await withRole('agent', async ({ accountId }) =>
+     runWithTenantScopeSafe({ accountId }, async () => {
       const checks: Check[] = [];
       const timed = async (step: string, fn: () => Promise<string>) => {
         const t0 = Date.now();
@@ -98,10 +106,31 @@ export async function POST(request: Request) {
         return `${source} · ${config.model} → "${text.slice(0, 120)}"`;
       });
 
-      // 2 & 3. ElevenLabs voice (TTS) and ears (STT).
+      // 2 & 3. Gemini voice + hearing (free tier, main path).
+      const geminiKey = await resolveGeminiKey(accountId).catch(() => null);
+      let geminiWav: Buffer | null = null;
+      await timed('Gemini voice (Tanglish → Tamil accent)', async () => {
+        if (!geminiKey) throw new Error('No Gemini API key found in AI Agents → Setup or Key Pool.');
+        const tamil = await geminiTanglishToTamilScript(
+          geminiKey,
+          'Vanakkam! Quotation venum na sollunga, naan help panren.'
+        );
+        const wav = await geminiSpeak(geminiKey, tamil, 'Kore', true);
+        geminiWav = wav;
+        return `Spoke "${tamil.slice(0, 80)}" · ${Math.round(wav.byteLength / 1024)} KB audio`;
+      });
+      await timed('Gemini ears (hearing)', async () => {
+        if (!geminiKey) throw new Error('No Gemini API key found.');
+        if (!geminiWav) throw new Error('Skipped: no audio from the Gemini voice step.');
+        const heard = await geminiTranscribe(geminiKey, geminiWav, 'audio/wav');
+        if (!heard) throw new Error('Heard nothing.');
+        return `Heard: "${heard.slice(0, 120)}"`;
+      });
+
+      // 4 & 5. ElevenLabs voice (TTS) and ears (STT) — optional backup.
       const el = await getDecryptedElevenLabsConfig(accountId).catch(() => null);
       let ttsAudio: ArrayBuffer | null = null;
-      await timed('ElevenLabs voice (Text-to-Speech)', async () => {
+      await timed('ElevenLabs voice (backup)', async () => {
         if (!el?.apiKey) throw new Error('ElevenLabs API key not saved in Calls → Voice & AI Cloning.');
         if (!el.voiceId) throw new Error('No ElevenLabs voice selected. Pick one in Calls → Voice & AI Cloning and Save.');
         const res = await fetch(
@@ -132,7 +161,7 @@ export async function POST(request: Request) {
         return `Voice ${el.voiceId} · model ${el.modelId} · ${Math.round(ttsAudio.byteLength / 1024)} KB audio`;
       });
 
-      await timed('ElevenLabs ears (Speech-to-Text)', async () => {
+      await timed('ElevenLabs ears (backup)', async () => {
         if (!el?.apiKey) throw new Error('ElevenLabs API key not saved.');
         if (!ttsAudio) throw new Error('Skipped: no audio from the voice step to listen to.');
         const form = new FormData();
@@ -156,11 +185,12 @@ export async function POST(request: Request) {
         return `Heard (${j.language_code ?? '?'}): "${j.text.trim().slice(0, 120)}"`;
       });
 
+      const required = checks.filter((c) => !c.step.includes('(backup)'));
       return NextResponse.json({
-        ok: checks.every((c) => c.ok),
+        ok: required.every((c) => c.ok),
         checks,
       });
-    });
+    }));
   } catch (err) {
     return toErrorResponse(err);
   }

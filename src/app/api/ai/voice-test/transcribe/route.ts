@@ -6,6 +6,7 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveAiPoolKeysForTask } from '@/lib/ai/key-pool';
 import { classifyCallerSpeech } from '@/lib/voice/language';
 import { getDecryptedElevenLabsConfig } from '@/lib/voice/whatsapp-calling';
+import { geminiTranscribe, resolveGeminiKey } from '@/lib/voice/gemini-voice';
 
 /**
  * Tells Whisper what to expect, so Tamil typed or spoken in English letters
@@ -115,6 +116,25 @@ async function transcribe(
         { error: 'Recording is too large (max 10 MB).' },
         { status: 400 }
       );
+    }
+
+    // 0. Prefer Gemini (free tier on the account's existing Gemini key): hears
+    //    English/Tanglish and writes Tamil words in English letters.
+    let geminiWarning: string | null = null;
+    const geminiKey = await resolveGeminiKey(accountId).catch(() => null);
+    if (geminiKey) {
+      try {
+        const heard = await geminiTranscribe(
+          geminiKey,
+          Buffer.from(await file.arrayBuffer()),
+          file.type || 'audio/webm'
+        );
+        const out = sanitizePhoneTranscript(heard, null);
+        return NextResponse.json({ ...out, provider: 'gemini' });
+      } catch (err) {
+        geminiWarning = `Gemini hearing failed: ${err instanceof Error ? err.message : String(err)}`;
+        console.warn('[voice/transcribe]', geminiWarning);
+      }
     }
 
     // 1. Prefer ElevenLabs Scribe v1 STT when an ElevenLabs key is configured
@@ -303,7 +323,7 @@ async function transcribe(
     return NextResponse.json({
       ...out,
       provider: 'whisper',
-      sttWarning,
+      sttWarning: geminiWarning ?? sttWarning,
     });
   } catch (err) {
     return toErrorResponse(err);

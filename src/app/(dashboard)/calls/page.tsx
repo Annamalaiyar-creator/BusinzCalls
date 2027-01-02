@@ -282,7 +282,7 @@ export default function CallsPage() {
       };
       if (!res.ok || !json.checks) throw new Error(json.error || `Self-test failed (${res.status})`);
       setSelfTest(json.checks);
-      if (json.checks.every((c) => c.ok)) toast.success('All AI call checks passed.');
+      if (json.checks.filter((c) => !c.step.includes('(backup)')).every((c) => c.ok)) toast.success('All AI call checks passed.');
       else toast.error('Some AI call checks failed — see the results above the tabs.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Self-test failed.');
@@ -372,7 +372,18 @@ export default function CallsPage() {
 
   async function synthesizeTtsBytes(text: string): Promise<ArrayBuffer | null> {
     const errors: string[] = [];
-    // Prefer Sarvam AI for natural Tamil/Tanglish/Indian voices, then ElevenLabs.
+    // 1. Gemini voice (free tier on your Gemini key). Tanglish is spoken in a native Tamil accent.
+    {
+      const res = await fetch('/api/voice/gemini/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, language: aiCallerLangRef.current || 'English' }),
+      });
+      if (res.ok) return res.arrayBuffer();
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      errors.push(`Gemini: ${errJson.error || res.status}`);
+    }
+    // 2. Sarvam AI, then 3. ElevenLabs, when they have credits.
     if (settings.hasSarvamApiKey) {
       const res = await fetch('/api/voice/sarvam/speak', {
         method: 'POST',
@@ -1216,13 +1227,17 @@ export default function CallsPage() {
                 <span
                   className={cn(
                     'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
-                    liveSttProvider === 'elevenlabs'
+                    liveSttProvider === 'elevenlabs' || liveSttProvider === 'gemini'
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
                       : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
                   )}
                   title="Speech-to-text service hearing the caller"
                 >
-                  {liveSttProvider === 'elevenlabs' ? 'Ear: ElevenLabs' : 'Ear: Whisper'}
+                  {liveSttProvider === 'gemini'
+                    ? 'Ear: Gemini'
+                    : liveSttProvider === 'elevenlabs'
+                      ? 'Ear: ElevenLabs'
+                      : 'Ear: Whisper'}
                 </span>
               )}
               </div>
