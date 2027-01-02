@@ -175,6 +175,9 @@ async def transcribe(
                 "solar structure, mounting structure, ACDB, DCDB, earthing kit, "
                 "lightning arrestor, MC4 connector, solar cable, GI structure, roof sheet, "
                 "quotation, price, rate, delivery, quantity, set, numbers, VRM Structures. "
+                "Locations: Chennai, Coimbatore, Madurai, Trichy, Salem, Erode, Tiruppur, "
+                "Vellore, Hosur, Thanjavur, Tirunelveli, Nagercoil, Kanchipuram, Karur, "
+                "Dindigul, Namakkal, Pondicherry, Bengaluru, Bangalore, Hyderabad, Kochi. "
                 "English or Tanglish: hello, hi, vanakkam, ok, seri, venum, illa, sollunga."
             ),
         )
