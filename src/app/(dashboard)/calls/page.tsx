@@ -536,6 +536,11 @@ export default function CallsPage() {
       await listener.open(remote);
       aiListenerRef.current = listener;
 
+      // Wait briefly so the caller has the phone to their ear after picking up.
+      setLiveCallStatus('Connected · Greeting in a moment...');
+      await new Promise((r) => setTimeout(r, 1200));
+      if (!aiActiveRef.current) return;
+
       // Greet the caller right away using the saved Call Instructions + optional call purpose.
       const greetingPrompt = aiPurposeRef.current
         ? `The WhatsApp call just connected. Greet the caller warmly in 1 short sentence and mention: ${aiPurposeRef.current}`
@@ -920,7 +925,8 @@ export default function CallsPage() {
             liveAudioRef.current.srcObject = ev.streams[0];
             void liveAudioRef.current.play().catch(() => {});
           }
-          if (pc.currentRemoteDescription && useAiBridge) {
+          // Only start the AI greeting once the peer connection is actually connected (user answered).
+          if (pc.connectionState === 'connected' && useAiBridge) {
             void maybeStartAiBridge();
           }
         }
@@ -980,9 +986,7 @@ export default function CallsPage() {
       if (json.call?.id) setLiveCallId(json.call.id);
       if (json.sdpAnswer) {
         await pc.setRemoteDescription({ type: 'answer', sdp: json.sdpAnswer });
-        liveCallStartedAtRef.current = Date.now();
-        setLiveCallStatus(useAiBridge ? 'AI Voice · Connecting...' : 'Ringing...');
-        if (useAiBridge) void maybeStartAiBridge();
+        setLiveCallStatus('Ringing... (waiting for caller to answer)');
         toast.success('WhatsApp call ringing!');
       } else if (json.call?.id) {
         setLiveCallStatus('Ringing... (waiting for answer)');
@@ -1009,15 +1013,7 @@ export default function CallsPage() {
                   type: 'answer',
                   sdp: pj.call.sdpAnswer,
                 });
-                liveCallStartedAtRef.current = Date.now();
-                if (useAiBridge) {
-                  setLiveCallStatus('Connected · Starting AI Voice...');
-                  toast.success('Call connected! AI is speaking (you are muted in monitor mode).');
-                  void maybeStartAiBridge();
-                } else {
-                  setLiveCallStatus('Connected (human audio)');
-                  toast.success('Call connected! You can speak now.');
-                }
+                setLiveCallStatus('Connecting audio... (waiting for caller)');
                 return;
               }
             } catch {
