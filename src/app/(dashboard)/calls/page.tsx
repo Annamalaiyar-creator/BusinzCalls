@@ -102,6 +102,86 @@ const DEFAULT_SETTINGS: CallingSettings = {
   elevenLabsModelId: 'eleven_multilingual_v2',
 };
 
+const VOICE_AI_PRESETS = [
+  {
+    id: 'groq',
+    label: 'Groq (Free & Fast)',
+    provider: 'openai_compatible' as const,
+    baseUrl: 'https://api.groq.com/openai/v1',
+    models: [
+      'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b',
+      'llama-3.1-8b-instant',
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'qwen/qwen3-32b',
+    ],
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini (Free Tier)',
+    provider: 'openai_compatible' as const,
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'],
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI (GPT)',
+    provider: 'openai' as const,
+    baseUrl: '',
+    models: ['gpt-5.4-mini', 'gpt-4o-mini', 'gpt-4o'],
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    provider: 'anthropic' as const,
+    baseUrl: '',
+    models: [
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4-5-20250929',
+      'claude-opus-4-5-20251101',
+    ],
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    provider: 'openai_compatible' as const,
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral',
+    provider: 'openai_compatible' as const,
+    baseUrl: 'https://api.mistral.ai/v1',
+    models: ['mistral-small-latest', 'mistral-large-latest'],
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    provider: 'openai_compatible' as const,
+    baseUrl: 'https://openrouter.ai/api/v1',
+    models: [],
+  },
+  {
+    id: 'custom',
+    label: 'Custom OpenAI-Compatible API',
+    provider: 'openai_compatible' as const,
+    baseUrl: '',
+    models: [],
+  },
+] as const;
+
+function matchVoicePreset(settings: CallingSettings): string {
+  if (!settings.voiceAiProvider) return '';
+  if (settings.voiceAiProvider === 'openai') return 'openai';
+  if (settings.voiceAiProvider === 'anthropic') return 'anthropic';
+  const url = (settings.voiceAiBaseUrl ?? '').replace(/\/+$/, '').toLowerCase();
+  const found = VOICE_AI_PRESETS.find(
+    (p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '').toLowerCase() === url
+  );
+  return found?.id ?? 'custom';
+}
+
 const SELECT_CLS =
   'border-input bg-background text-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full appearance-none rounded-md border pl-3 pr-9 text-sm outline-none focus-visible:ring-2';
 
@@ -737,21 +817,34 @@ export default function CallsPage() {
                     <Label htmlFor="voice-provider">Provider</Label>
                     <SelectField
                       id="voice-provider"
-                      value={settings.voiceAiProvider ?? ''}
-                      onChange={(val) =>
+                      value={matchVoicePreset(settings)}
+                      onChange={(val) => {
+                        if (!val) {
+                          setSettings({
+                            ...settings,
+                            voiceAiProvider: null,
+                            voiceAiModel: '',
+                            voiceAiBaseUrl: '',
+                          });
+                          return;
+                        }
+                        const preset = VOICE_AI_PRESETS.find((p) => p.id === val);
+                        if (!preset) return;
                         setSettings({
                           ...settings,
-                          voiceAiProvider: (val ||
-                            null) as CallingSettings['voiceAiProvider'],
-                        })
-                      }
+                          voiceAiProvider: preset.provider,
+                          voiceAiBaseUrl: preset.baseUrl,
+                          voiceAiModel: preset.models[0] ?? '',
+                        });
+                        setVoiceAiKeyInput('');
+                      }}
                     >
                       <option value="">Use default Setup key</option>
-                      <option value="openai_compatible">
-                        Groq / Gemini / Compatible
-                      </option>
-                      <option value="openai">OpenAI</option>
-                      <option value="anthropic">Anthropic Claude</option>
+                      {VOICE_AI_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
                     </SelectField>
                   </div>
                   <div className="space-y-1.5">
@@ -768,6 +861,33 @@ export default function CallsPage() {
                       placeholder="openai/gpt-oss-20b"
                     />
                   </div>
+                  {(() => {
+                    const activePreset = VOICE_AI_PRESETS.find(
+                      (p) => p.id === matchVoicePreset(settings)
+                    );
+                    if (!activePreset || activePreset.models.length === 0) return null;
+                    return (
+                      <div className="flex flex-wrap gap-1.5 sm:col-span-2">
+                        {activePreset.models.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() =>
+                              setSettings({ ...settings, voiceAiModel: m })
+                            }
+                            className={cn(
+                              'rounded-md border px-2.5 py-1 text-xs font-medium transition',
+                              settings.voiceAiModel === m
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-muted/50 text-foreground hover:bg-muted'
+                            )}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   <div className="space-y-1.5">
                     <Label htmlFor="voice-base-url">Base URL</Label>
                     <Input
