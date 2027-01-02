@@ -139,9 +139,14 @@ interface WhatsAppMessage {
    * to advance the per-contact run.
    */
   interactive?: {
-    type: 'button_reply' | 'list_reply';
+    type: 'button_reply' | 'list_reply' | 'call_permission_reply';
     button_reply?: { id: string; title: string };
     list_reply?: { id: string; title: string; description?: string };
+    call_permission_reply?: {
+      response?: string;
+      is_permanent?: boolean;
+      expiration_timestamp?: number;
+    };
   };
   /**
    * Set when the customer taps a QUICK_REPLY button on a *template*
@@ -995,6 +1000,30 @@ async function processMessage(
     return;
   }
 
+  // Persist Meta call permission approvals/declines sent as interactive replies.
+  if (message.interactive?.type === 'call_permission_reply') {
+    const cpr = message.interactive.call_permission_reply;
+    const response = String(cpr?.response ?? '').toLowerCase();
+    const granted = response === 'accept' || response === 'granted';
+    const isPermanent = Boolean(cpr?.is_permanent);
+    const expTs = Number(cpr?.expiration_timestamp ?? 0);
+    const expiresIso =
+      granted && !isPermanent
+        ? expTs > 0
+          ? new Date(expTs * 1000).toISOString()
+          : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+        : null;
+    await runServiceQuery(
+      'worker',
+      `UPDATE public.contacts
+       SET call_permission_status = $3,
+           call_permission_permanent = $4,
+           call_permission_expires_at = $5
+       WHERE id = $1 AND account_id = $2`,
+      [conversation.contact_id, accountId, granted ? 'granted' : 'denied', isPermanent, expiresIso]
+    ).catch((e) => console.error('[webhook] call_permission_reply update failed:', e));
+  }
+
   // Parse message content based on type
   const {
     contentText,
@@ -1473,6 +1502,18 @@ async function parseMessageContent(
       return { ...empty, contentText: message.reaction?.emoji || null };
 
     case 'interactive': {
+      if (message.interactive?.type === 'call_permission_reply') {
+        const resp = String(
+          message.interactive.call_permission_reply?.response ?? ''
+        ).toLowerCase();
+        const granted = resp === 'accept' || resp === 'granted';
+        return {
+          ...empty,
+          contentText: granted
+            ? 'Call permission approved'
+            : 'Call permission declined',
+        };
+      }
       // The customer tapped a reply button or a list row on a message
       // we previously sent. Meta delivers `interactive.button_reply` for
       // 3-button messages and `interactive.list_reply` for list messages.
