@@ -153,8 +153,14 @@ async def transcribe(
             if l in ("en", "ta", "hi", "te", "ml", "kn"):
                 lang_hint = l
 
+        # Read the 16kHz mono PCM WAV directly to bypass PyAV compatibility issues on Python 3.14.
+        import numpy as np  # type: ignore[import-not-found]
+        with wave.open(wav_path, "rb") as wf:
+            pcm = wf.readframes(wf.getnframes())
+        audio_np = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+
         segments, info = model.transcribe(
-            wav_path,
+            audio_np,
             language=lang_hint,
             beam_size=1,
             vad_filter=True,
