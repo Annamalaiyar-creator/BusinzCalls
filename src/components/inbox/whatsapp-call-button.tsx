@@ -202,9 +202,38 @@ export function WhatsAppCallButton({
       if (json.sdpAnswer) {
         await pc.setRemoteDescription({ type: 'answer', sdp: json.sdpAnswer });
         setCallStatus('Ringing...');
-      } else {
-        setCallStatus('Signaling sent (waiting for Meta SDP answer)');
-        toast.info('Call signaled — enable Calling API on Meta to receive live audio.');
+      } else if (json.call?.id) {
+        setCallStatus('Ringing...');
+        const targetId = json.call.id;
+        void (async () => {
+          for (let attempt = 0; attempt < 40; attempt++) {
+            await new Promise((r) => setTimeout(r, 750));
+            if (pcRef.current !== pc) return;
+            try {
+              const pr = await fetch(`/api/voice/calls/${encodeURIComponent(targetId)}`, {
+                cache: 'no-store',
+              });
+              if (!pr.ok) continue;
+              const pj = (await pr.json()) as {
+                call?: { status?: string | null; sdpAnswer?: string | null };
+              };
+              if (pj.call?.status === 'completed' || pj.call?.status === 'rejected') {
+                cleanupCall();
+                return;
+              }
+              if (pj.call?.sdpAnswer && !pc.currentRemoteDescription) {
+                await pc.setRemoteDescription({
+                  type: 'answer',
+                  sdp: pj.call.sdpAnswer,
+                });
+                setCallStatus('Connected');
+                return;
+              }
+            } catch {
+              // Retry silently
+            }
+          }
+        })();
       }
     } catch (err) {
       cleanupCall();

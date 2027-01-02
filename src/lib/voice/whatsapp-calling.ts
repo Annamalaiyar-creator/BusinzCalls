@@ -58,6 +58,7 @@ export interface VoiceCallRecord {
   summary: string | null;
   durationSeconds: number | null;
   callbackMeta: Record<string, unknown> | null;
+  sdpAnswer?: string | null;
   endedAt: string | null;
   createdAt: string;
   contactName?: string | null;
@@ -729,6 +730,12 @@ function mapCallRow(row: Record<string, unknown>): VoiceCallRecord {
       row.callback_meta && typeof row.callback_meta === 'object'
         ? (row.callback_meta as Record<string, unknown>)
         : null,
+    sdpAnswer:
+      row.callback_meta &&
+      typeof row.callback_meta === 'object' &&
+      typeof (row.callback_meta as Record<string, unknown>).sdpAnswer === 'string'
+        ? String((row.callback_meta as Record<string, unknown>).sdpAnswer)
+        : null,
     endedAt: row.ended_at ? String(row.ended_at) : null,
     createdAt: String(row.created_at),
     contactName: row.contact_name ? String(row.contact_name) : null,
@@ -1007,7 +1014,31 @@ export async function handleMetaCallsWebhookEvent(
       ? 'outbound'
       : 'inbound';
 
-    if (event === 'connect' && fromRaw) {
+    if (event === 'connect') {
+      const sessionObj =
+        call.session && typeof call.session === 'object'
+          ? (call.session as Record<string, unknown>)
+          : null;
+      const incomingSdpType = String(sessionObj?.sdp_type ?? '').toLowerCase();
+      const incomingSdp =
+        typeof sessionObj?.sdp === 'string' ? sessionObj.sdp : null;
+
+      // For business-initiated (outbound) calls, Meta sends the SDP ANSWER asynchronously
+      // via this webhook event. Store it on callback_meta so the browser can complete WebRTC!
+      if (direction === 'outbound' && callId && incomingSdp && incomingSdpType === 'answer') {
+        await runServiceQuery(
+          'worker',
+          `UPDATE public.voice_calls
+           SET status = 'in-progress',
+               callback_meta = COALESCE(callback_meta, '{}'::jsonb) || jsonb_build_object('sdpAnswer', $2::text)
+           WHERE provider_call_sid = $1 AND account_id = $3`,
+          [callId, incomingSdp, accountId]
+        ).catch(() => {});
+        processed++;
+        continue;
+      }
+
+      if (!fromRaw) continue;
       const digits = normalizePhone(direction === 'inbound' ? fromRaw : toRaw || fromRaw);
       if (isValidE164(digits)) {
         const resolved = await resolveConversationByPhone(accountId, `+${digits}`, null, {

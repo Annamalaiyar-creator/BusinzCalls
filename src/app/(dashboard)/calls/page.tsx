@@ -587,11 +587,40 @@ export default function CallsPage() {
         await pc.setRemoteDescription({ type: 'answer', sdp: json.sdpAnswer });
         setLiveCallStatus('Ringing...');
         toast.success('WhatsApp call ringing!');
-      } else {
-        setLiveCallStatus('Signaling sent (waiting for Meta SDP answer)');
-        toast.info(
-          'Call sent to Meta — if the phone does not ring, verify Calling API & calls webhook are enabled in Meta.'
-        );
+      } else if (json.call?.id) {
+        setLiveCallStatus('Ringing... (waiting for answer)');
+        const targetId = json.call.id;
+        // Poll briefly for Meta's async SDP answer delivered via the `calls` webhook.
+        void (async () => {
+          for (let attempt = 0; attempt < 40; attempt++) {
+            await new Promise((r) => setTimeout(r, 750));
+            if (livePcRef.current !== pc) return;
+            try {
+              const pr = await fetch(`/api/voice/calls/${encodeURIComponent(targetId)}`, {
+                cache: 'no-store',
+              });
+              if (!pr.ok) continue;
+              const pj = (await pr.json()) as {
+                call?: { status?: string | null; sdpAnswer?: string | null };
+              };
+              if (pj.call?.status === 'completed' || pj.call?.status === 'rejected') {
+                cleanupLiveCall();
+                return;
+              }
+              if (pj.call?.sdpAnswer && !pc.currentRemoteDescription) {
+                await pc.setRemoteDescription({
+                  type: 'answer',
+                  sdp: pj.call.sdpAnswer,
+                });
+                setLiveCallStatus('Connected (human audio)');
+                toast.success('Call connected! You can speak now.');
+                return;
+              }
+            } catch {
+              // Retry silently
+            }
+          }
+        })();
       }
       setDialNumber('');
       setDialNote('');
