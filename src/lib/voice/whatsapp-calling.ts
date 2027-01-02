@@ -1014,6 +1014,18 @@ export async function handleMetaCallsWebhookEvent(
       ? 'outbound'
       : 'inbound';
 
+    console.log('[calls-webhook]', {
+      callId: callId ? `${callId.slice(0, 16)}...` : null,
+      event,
+      direction: call.direction ?? null,
+      hasSession: Boolean(call.session),
+      sdpType:
+        call.session && typeof call.session === 'object'
+          ? (call.session as Record<string, unknown>).sdp_type ?? null
+          : null,
+      keys: Object.keys(call),
+    });
+
     if (event === 'connect') {
       const sessionObj =
         call.session && typeof call.session === 'object'
@@ -1023,9 +1035,8 @@ export async function handleMetaCallsWebhookEvent(
       const incomingSdp =
         typeof sessionObj?.sdp === 'string' ? sessionObj.sdp : null;
 
-      // For business-initiated (outbound) calls, Meta sends the SDP ANSWER asynchronously
-      // via this webhook event. Store it on callback_meta so the browser can complete WebRTC!
-      if (direction === 'outbound' && callId && incomingSdp && incomingSdpType === 'answer') {
+      // Save Meta's SDP answer for any matching call_id (regardless of direction label casing).
+      if (callId && incomingSdp && (incomingSdpType === 'answer' || direction === 'outbound')) {
         await runServiceQuery(
           'worker',
           `UPDATE public.voice_calls
